@@ -3,6 +3,7 @@
 import { arr, bool, int, map, nullable, num, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
 import { bps, entity, guestTools, integer, link, names, natural, positive, record, verb } from "./authoring";
+import { officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { books } from "./ledger";
 import { economyViews } from "./views";
 import { guidanceFragments } from "../sheets/authoring";
@@ -74,13 +75,42 @@ const lens = oneOf(["legal_omniscient","presumed_self"]);
 const summary = obj({ actorEntityId: text, lens, spendableNowByCurrency: buckets, legalNetWorthByCurrency: buckets });
 const estateRefs = [entity("heldInTrustForEntityId")];
 
+const contractTerms = {
+  title: text, termsSummary: text, valueMinor: natural, currency, effectiveClockMs: integer, expiryClockMs: integer,
+};
+const parties = arr(text, { minItems: 2, uniqueItems: true });
+const contract_record = obj({
+  contractId: text, partyEntityIds: parties, ...contractTerms, status: oneOf(["proposed","signed","expired","terminated"]),
+  signedPartyEntityIds: opt(names),
+});
+const flowReceipt = obj({ flowId: text, status: text, paidAhead: opt(bool()) });
+
+export const economyCoreV53Meta: PackV53Meta = {
+  workspaceAppId: "finances-holdings", suiteId: "material_economy",
+  epistemicLenses: ["presumed_self"], povAuthorityGrants: ["treasury_spend"],
+  hostEngines: ["WorkspaceShell"],
+  mapOverlayProjections: [],
+  pressureEmitters: [
+    { emitterId: "material_pressure", lens: "presumed_self", templateKey: "money_strain",
+      tableId: "accounts", fields: ["currency", "availableMinor", "holdsMinor"] },
+    { emitterId: "material_pressure", lens: "presumed_self", templateKey: "debt_strain",
+      tableId: "recurring_flows", fields: ["label", "currency", "arrearsMinor", "dueAtClockMs"] },
+  ],
+};
+export { economyCoreV53Meta as v53Meta };
+
 export const economyCoreBlueprint = defineBlueprint({
-  id: "economy-core", semver: "2.0.0", title: "Money & Property", dependencies: [],
+  id: "economy-core", semver: "2.1.0", title: "Money & Property", dependencies: [],
   description: "Track balances, payments, property and spending rights in each currency.",
   defaultGranularity: "detailed", defaultRuleBindingPolicy: "log_and_reconcile",
-  components: [], relations: [], archetypes: [], guidanceFragments: guidanceFragments("economy-core"), guestSource: guestTools + books,
+  components: [], relations: [], archetypes: [], guidanceFragments: guidanceFragments("economy-core"), guestSource: guestTools + officeAuthorityGuestHelper + books,
   salienceEmitters: [{emitterId:"material_pressure",maxSlotsPerActor:3}],
   tables: [
+    defineBlueprintTable({
+      tableId: "contracts", schema: contract_record, uniqueBy: "contractId",
+      indexMap: { tags: "partyEntityIds", statusKey: "status", sortText: "title",
+        sortNum: "effectiveClockMs", numB: "expiryClockMs" },
+    }),
     defineBlueprintTable({
       tableId: "accounts", schema: account, public: true, uniqueBy: "accountId",
       indexMap: { ownerEntityId: "ownerEntityId", targetEntityId: "collectiveEntityId", parentRecordId: "currency",
@@ -118,6 +148,20 @@ export const economyCoreBlueprint = defineBlueprint({
     }),
   ],
   verbs: [
+    povVerb("transfer_funds","Transfer funds","Send money with your own or delegated spending rights.",{
+      sourceAccountId:text,destAccountId:text,amountMinor:positive,currency:opt(currency),memo:opt(text),
+      fxRate:opt(num({exclusiveMinimum:0})),cardAuthorizationId:opt(text),
+      channel:opt(oneOf(["card_present","card_not_present","account_transfer"])),
+    },result,true),
+    povVerb("pay_obligation","Pay a bill","Pay the outstanding balance or next installment.",{flowId:text},flowReceipt),
+    povVerb("log_purchase_expense","Record a purchase","Record an outside expense against your account.",
+      {accountId:text,amountMinor:positive,currency:opt(currency),memo:text},result),
+    povVerb("sign_or_amend_contract","Sign or amend a contract","Sign the current terms or propose revised terms for everyone to sign.",
+      {contractId:opt(text),partyEntityId:opt(text),partyEntityIds:opt(parties),terms:opt(obj(contractTerms))},contract_record),
+    povVerb("calibrate_vague_note","Count an estimate","Replace your estimate with a counted balance.",
+      {accountId:text,balanceMinor:integer,memo:opt(text)},obj({accountId:text,balanceLabel:text})),
+    povVerb("dispute_obligation","Dispute a bill","Suspend collection and late fees while the bill is in dispute.",
+      {flowId:text},flowReceipt),
     verb("createAccount","Open an account","Record an opening balance against the currency reserve.",
       openAccount,account,true),
     verb("calibrateVagueToExact","Count an estimated balance","Replace an estimate with a counted balance and a matching entry.",

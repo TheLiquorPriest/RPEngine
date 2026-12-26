@@ -2,6 +2,7 @@
 // a single calculation. Only a committed trial supplies a timeline projection.
 import { arr, bool, int, map, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
+import { povVerb, type PackV53Meta } from "../v53-domain";
 import { castAudiences, companion, workspaceAudiences, details, form, ledger, metrics, ownerRef, pageSource, parentRef,
   rules, timeline, training, verb } from "../sheets/authoring";
 
@@ -13,7 +14,7 @@ const fields = {
   abilities: obj({ might: int(), agility: int(), stamina: int(), reason: int(), intuition: int(), presence: int() }),
   skills: map(obj({ rank: int({ minimum: 0 }), ability, misc: int() })),
   saves: obj({ fortitude: int(), reflex: int(), will: int() }),
-  modifiers: arr(obj({ id: text, source: text, target: text, value: int(), kind: oneOf(["bonus", "penalty"]) })),
+  modifiers: arr(obj({ id: text, source: text, target: text, value: int(), kind: oneOf(["bonus", "penalty"]), situational: opt(bool()) })),
   conditions: arr(text, { uniqueItems: true }), proficiencyBonus: int({ minimum: 0 }),
 };
 const sheet = obj({ ...fields, conditionLabel: opt(text), skillSummary: opt(text) });
@@ -27,7 +28,9 @@ const card = obj({
   outcome: oneOf(["critical_success", "success", "failure", "critical_failure"]), wordedSummary: text,
 });
 const identity = { ownerEntityId: text, status: text, label: text };
-const profile = obj({ ...identity, ...fields, skillSummary: text, conditionLabel: text, abilitySummary: text, slotSummary: text });
+const stance = oneOf(["normal","advantage","disadvantage"]);
+const profile = obj({ ...identity, ...fields, preparedStance: opt(stance), disabledModifiers: opt(arr(text,{uniqueItems:true})),
+  skillSummary: text, conditionLabel: text, abilitySummary: text, slotSummary: text });
 const level = int({ minimum: 1 }), capacity = int({ minimum: 0 });
 const slot = obj({ ...identity, profileId: text, level, remaining: capacity, capacity });
 const receipt = obj({ ...identity, profileId: text, sequence: int(), trial: card, body: text, breakdown: text });
@@ -81,8 +84,17 @@ function dossier(hostSlot: BlueprintViewSpecTemplate["hostSlot"], specId: string
           { kind: "number", key: "value", label: "Modifier", step: 1 }, { kind: "toggle", key: "remove", label: "Remove" }],"Save effect")] : [])] };
 }
 
+export const d20V53Meta: PackV53Meta = {
+  workspaceAppId: "character-vitality-endeavors", suiteId: "character_rules",
+  epistemicLenses: ["personal"], povAuthorityGrants: [],
+  hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
+  mapOverlayProjections: [],
+  pressureEmitters: [],
+};
+export { d20V53Meta as v53Meta };
+
 export const d20Blueprint: BlueprintBundle = defineBlueprint({
-  ...rules("d20", "Trials and training", "Abilities, skills, saving throws and the odds of a trial."), semver: "2.0.0",
+  ...rules("d20", "Trials and training", "Abilities, skills, saving throws and the odds of a trial."), semver: "2.1.0",
   competenceContributors: ["d20.skills"],
   components: [{ componentId: "d20Sheet", schema: sheet }, { componentId: "trialCard", schema: card }],
   tables: [
@@ -95,6 +107,10 @@ export const d20Blueprint: BlueprintBundle = defineBlueprint({
       ...(tableId === "spell_slots" && { uniqueBy: ["ownerEntityId","level"] }), omnibarIndex: { label: "label" } })),
   ],
   verbs: [setup,check,resist,spend,rest,effect,
+    povVerb("prepare_trial_stance","Prepare for a trial","Set your stance for the next roll.",
+      {stance},obj({stance})),
+    povVerb("toggle_situational_modifier","Change circumstances","Apply or set aside an available situational modifier.",
+      {modifierId:text,enabled:bool()},obj({modifierId:text,enabled:bool()})),
     verb("preview_odds", "Check the odds", "Chance of success with each contribution.", "pov_actor", trial, odds, "preview")],
   viewSpecs: [dossier("world.systems.workspace","abilities"),dossier("cast.dossier.tab","training"),dossier("play.pov.folio","attempt"),
     { hostSlot: "timeline.receipt.card", specId: "trial", title: "Trial results", audiences: castAudiences, ...companion,
@@ -105,16 +121,35 @@ export const d20Blueprint: BlueprintBundle = defineBlueprint({
         timeline("No rolls yet","Committed checks and saving throws appear here.")] }],
   guestSource: training + pageSource + `
 async function current() {
-  const row = await bp.get("ability_profiles",args.entityId);
-  if (!row) throw Error("Set training first.");
+  const id=args.entityId ?? args.actorId;
+  const row = await bp.get("ability_profiles",id);
+  if (row?.data.ownerEntityId!==id || row.data.status!=="active") throw Error("Set training first.");
   return row.data;
+}
+function situational(m) {
+  return !m.id.startsWith("condition:") && (m.situational ?? m.id.startsWith("situational:"));
+}
+async function prepare_trial_stance({actorId,stance}) {
+  const sheet=await current();
+  await bp.put("ability_profiles",actorId,{...sheet,preparedStance:stance});
+  return {output:{stance},wordedSummary:"Next trial · "+words(stance)};
+}
+async function toggle_situational_modifier({actorId,modifierId,enabled}) {
+  const sheet=await current(),modifier=sheet.modifiers.find(m=>m.id===modifierId);
+  if (!modifier || !situational(modifier)) throw Error("Choose a situational modifier on your sheet.");
+  const disabled=new Set(sheet.disabledModifiers);
+  if (enabled) disabled.delete(modifierId); else disabled.add(modifierId);
+  await bp.put("ability_profiles",actorId,{...sheet,disabledModifiers:[...disabled]});
+  return {output:{modifierId,enabled},wordedSummary:modifier.source+(enabled ? " applies" : " set aside")};
 }
 async function save(data) {
   if (new Set(data.modifiers.map(m=>m.id)).size !== data.modifiers.length) throw Error("Repeated modifier.");
   const list = [];
   for await (const row of records("spell_slots",{ownerEntityId:args.entityId},{sortBy:"sortNum"}))
     list.push(row.data.label+" · "+row.data.remaining+"/"+row.data.capacity);
-  const output = {...data,slotSummary:list.join(" · ") || "None", conditionLabel:data.conditions.map(words).join(" · ") || "None",
+  const optional=new Set(data.modifiers.filter(situational).map(m=>m.id));
+  const disabledModifiers=data.disabledModifiers?.filter(id=>optional.has(id));
+  const output = {...data,disabledModifiers,slotSummary:list.join(" · ") || "None", conditionLabel:data.conditions.map(words).join(" · ") || "None",
     abilitySummary:Object.entries(data.abilities).map(([k,v])=>words(k)+" "+v).join(" · "),
     skillSummary:Object.entries(data.skills).map(([k,s])=>words(k)+" "+s.rank).join(", ") || "None"};
   await bp.put("ability_profiles",args.entityId,output);
@@ -136,7 +171,8 @@ async function setAbilityScores() {
     if (args[key] !== undefined) stats[key] = args[key];
     if (stats[key] === undefined) throw Error("Enter all six abilities on a new sheet.");
   }
-  const data = {ownerEntityId:entityId,status:"active",label:actor.canonicalName,abilities:stats,skills:skills ?? old?.skills ?? {},
+  const data = {ownerEntityId:entityId,status:"active",label:actor.canonicalName,abilities:stats,
+    preparedStance:old?.preparedStance,disabledModifiers:old?.disabledModifiers,skills:skills ?? old?.skills ?? {},
     saves:saves ?? old?.saves ?? {fortitude:0,reflex:0,will:0},conditions:conditions ?? old?.conditions ?? [],
     proficiencyBonus:proficiencyBonus ?? old?.proficiencyBonus ?? 0,modifiers:modifiers ?? old?.modifiers ?? []};
   if (args.skillName) {
@@ -209,8 +245,10 @@ async function calculate() {
   // A source applying at both broad and narrow scopes contributes its strongest
   // applicable bonus and worst penalty once each.
   const applied = new Map();
-  for (const { source, target, kind, value } of s.modifiers) {
-    if (!targets.has(target)) continue;
+  const disabled=new Set(s.disabledModifiers);
+  for (const m of s.modifiers) {
+    const {source,target,kind,value}=m;
+    if (!targets.has(target) || situational(m) && disabled.has(m.id)) continue;
     const key = kind + ":" + source;
     if (!applied.has(key) || Math.abs(applied.get(key).value) < Math.abs(value))
       applied.set(key, { source, value: (kind === "penalty" ? -1 : 1) * Math.abs(value) });
@@ -219,21 +257,22 @@ async function calculate() {
   for (const name of s.conditions) if (!explicit.has(name)) modifierBreakdown.push({ source: name, value: -2 });
   modifierBreakdown.push(...applied.values());
   const modifierTotal = modifierBreakdown.reduce((sum, m) => sum + m.value, 0);
-  const edge = Number(!!advantage) - Number(!!disadvantage);
+  const edge = Number(advantage || s.preparedStance==="advantage") -
+    Number(disadvantage || s.preparedStance==="disadvantage");
   // A natural twenty always succeeds and a one always fails. Count ordered
   // pairs as integers, avoiding floating point cancellation in the preview.
   const wins = Math.max(1, Math.min(19, 21 + modifierTotal - dc));
   const w = BigInt(wins), losses = 20n - w;
   const favorable = edge > 0 ? 400n - losses*losses : edge < 0 ? w*w : 20n*w;
   const successChancePercent = Number(favorable*100n)/400;
-  return { edge, label, odds: { successChancePercent, modifierBreakdown, modifierTotal } };
+  return { sheet:s, edge, label, odds: { successChancePercent, modifierBreakdown, modifierTotal } };
 }
 async function preview() {
   const { odds } = await calculate();
   return { output: odds, wordedSummary: odds.successChancePercent + "% chance of success" };
 }
 async function trialRoll(isSave) {
-  const { edge, label, odds } = await calculate(), { entityId, dc } = args;
+  const { sheet, edge, label, odds } = await calculate(), { entityId, dc } = args;
   if (!!args.save !== isSave) throw Error("Choose the right kind of trial.");
   const dieRolls = [bp.roll(20)];
   if (edge) dieRolls.push(bp.roll(20));
@@ -248,6 +287,10 @@ async function trialRoll(isSave) {
     total, dc, outcome, margin: total - dc, oddsPercent: odds.successChancePercent, wordedSummary };
   const sequence = snapshot.asOfStateSeq+1, key = keyFor(entityId,sequence);
   if (await bp.get("skill_checks",key)) throw Error("A roll already exists for this action.");
+  if (sheet.preparedStance) {
+    const {preparedStance,...spent}=sheet;
+    await bp.put("ability_profiles",entityId,spent);
+  }
   await bp.put("skill_checks",key,{ownerEntityId:entityId,profileId:entityId,sequence,status:outcome,
     label:words(label)+" · "+words(outcome),body:wordedSummary,trial:output,
     breakdown:odds.modifierBreakdown.map(m=>words(m.source)+" "+m.value).join(" · ")});

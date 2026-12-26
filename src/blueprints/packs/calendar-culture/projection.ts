@@ -283,8 +283,50 @@ async function addObservance() {
   await publish(placeId,settings.name,settings.config,engine,engine.projection(settings.date.clockMs));
   return {output,wordedSummary:"Calendar updated for "+name};
 }
-async function scheduleEvent() {
-  const {placeId,name,dueClockMs,hoursFromNow,...fields} = args;
+async function recordLanguageFluency() {
+  await requireEntity(args.actorEntityId,"person");
+  const id=keyFor(args.actorEntityId,args.languageId);
+  const prior=await bp.query("language_fluency",{filters:{uniqueKey:id},limit:1});
+  await bp.put("language_fluency",prior.items[0]?.recordId ?? id,args);
+  return {output:args,wordedSummary:args.languageName+" · "+args.fluencyLevel};
+}
+async function recordCulturalNorm() {
+  await requireEntity(args.placeId,"place");
+  if (args.collectiveEntityId) await requireEntity(args.collectiveEntityId,"collective");
+  const output={...args,publication:args.publicVisibility ? "public" : "private"};
+  await bp.put("cultural_norm_entries",args.normId,output);
+  return {output,wordedSummary:"Recorded "+args.title};
+}
+async function check_language_fluency({actorId,languageId,medium}) {
+  const filters={ownerEntityId:actorId,parentRecordId:languageId};
+  const row=(await bp.query("language_fluency",{filters,limit:1})).items[0]?.data;
+  const fluencyLevel=row?.fluencyLevel ?? "unintelligible",literate=row?.literate ?? false;
+  const canComprehend=fluencyLevel!=="unintelligible" && (medium==="spoken" || literate);
+  const comprehension=!canComprehend ? "none" : ["native","fluent"].includes(fluencyLevel) ? "full" : "partial";
+  return {output:{fluencyLevel,literate,canComprehend,comprehension},
+    wordedSummary:canComprehend ? row.languageName+" · "+fluencyLevel : "You cannot understand this."};
+}
+async function check_local_etiquette({actorId,category,cursor,q}) {
+  const placeId=await physicalPlace(await requireEntity(actorId,"person"));
+  if (!placeId) throw Error("Choose a character at a known place.");
+  const filters={placeId,statusKey:"public",...(category && {parentRecordId:category})};
+  const page=await bp.query("cultural_norm_entries",{filters,cursor,q,sortBy:"sortText",limit:25});
+  const entries=page.items.flatMap(({data:n})=>n.publicVisibility && n.placeId===placeId ?
+    [{category:n.category,title:n.title,guidanceText:n.guidanceText}] : []);
+  return {output:{entries,nextCursor:page.nextCursor},wordedSummary:"Checked local customs."};
+}
+async function schedule_appointment_or_reminder({actorId,name,dueClockMs,description}) {
+  const observed=(await bp.get("calendars",keyFor("observer",actorId)))?.data;
+  if (observed?.ownerEntityId!==actorId || observed.status!=="observed")
+    throw Error("Choose a calendar you know.");
+  if (dueClockMs<clockMs) throw Error("Choose an upcoming date.");
+  await requireEntity(actorId,"person");
+  const result=await createEvent({placeId:observed.placeId,ownerEntityId:actorId,kind:"timeDue",name,dueClockMs,description});
+  return {...result,salienceSignals:[{actorId,emitterId:"appointment_due",text:result.output.title}]};
+}
+async function scheduleEvent() { return createEvent(args); }
+async function createEvent(request) {
+  const {placeId,name,dueClockMs,hoursFromNow,...fields} = request;
   if ((dueClockMs===undefined)===(hoursFromNow===undefined)) throw Error("Choose one due date.");
   const settings = await source(placeId);
   const engine = await system(placeId,settings.config);

@@ -19,13 +19,14 @@ async function registerVehicle(args) {
   }
   if (args.ownerEntityId && !["person","collective"].includes((await bp.readEntity(args.ownerEntityId))?.kind))
     throw Error("Select a person or group as owner.");
+  if (!here && placeId && vehicle.physicalParent) throw Error("Remove the vehicle from storage first.");
+  const arrival=!here && placeId ? await bp.arrivalPose(vehicle.entityId,placeId) : undefined;
+  const pose=arrival ?? vehicle.physicalParent?.pose;
   const data=describe({odometerKm:0,...args,vehicleRecordId,placeId,placeLabel:place?.canonicalName ?? "Unplaced",
+    position:pose?.posM,lastKnownTurn:pose && input.asOfTurnSeq,
     status:args.conditionPct===0 ? "disabled" : args.status ?? "parked",seized:false});
   const result=await save("fleet_records",vehicleRecordId,data,"Registered "+data.label);
-  if (!here && placeId) {
-    if (vehicle.physicalParent) throw Error("Remove the vehicle from storage first.");
-    result.entityPatches=[{entityId:vehicle.entityId,physicalParent:{mode:"at_place",pose:await bp.arrivalPose(vehicle.entityId,placeId)}}];
-  }
+  if (arrival) result.entityPatches=[{entityId:vehicle.entityId,physicalParent:{mode:"at_place",pose:arrival}}];
   return result;
 }
 async function vehicleAt(vehicleRecordId) {
@@ -34,7 +35,7 @@ async function vehicleAt(vehicleRecordId) {
   if (!v.placeId || entity.physicalParent?.pose?.placeId!==v.placeId) throw Error("Check the current location before continuing.");
   if (v.interiorPlaceId && (await live(v.interiorPlaceId,"place")).place?.mobileFrameEntityId!==v.vehicleEntityId)
     throw Error("Check the vehicle interior.");
-  return v;
+  return {...v,position:entity.physicalParent.pose.posM,lastKnownTurn:input.asOfTurnSeq};
 }
 function aboard(v,person) {
   const p=person.physicalParent;
@@ -43,8 +44,66 @@ function aboard(v,person) {
 function moved(entityId) {
   return {type:"pose_move",phase:"onEvent",entityId};
 }
-function mayDrive(v,actor) {
-  if (v.useGrants?.length && actor.entityId!==v.ownerEntityId && !v.useGrants.includes(actor.entityId))
+async function authorizedRide(actorId,vehicleRecordId,leaving=false) {
+  // A saved selection supplies the default ID only. Recheck every grant
+  // against the current owner, seizure state and office term on each use.
+  if (!vehicleRecordId) {
+    const selection=(await bp.get("active_rides",actorId))?.data;
+    if (selection?.ownerEntityId!==actorId) throw Error("Choose a vehicle first.");
+    vehicleRecordId=selection.vehicleRecordId;
+  }
+  const v=await find("fleet_records",vehicleRecordId);
+  if (actorId!==v.ownerEntityId && !v.useGrants?.includes(actorId) &&
+      !await holdsOfficeIn(actorId,v.ownerEntityId,"fleet_dispatch",v.vehicleEntityId))
+    throw Error("Choose a vehicle you can use.");
+  if (v.seized && !leaving) throw Error("This vehicle is unavailable.");
+  return v;
+}
+async function select_active_ride({actorId,vehicleRecordId}) {
+  const v=await authorizedRide(actorId,vehicleRecordId);
+  return save("active_rides",actorId,{ownerEntityId:actorId,vehicleRecordId},"Chose "+v.label);
+}
+async function board_or_disembark({actorId,vehicleRecordId,action,role}) {
+  const leaving=action==="disembark";
+  vehicleRecordId=(await authorizedRide(actorId,vehicleRecordId,leaving)).vehicleRecordId;
+  const request={actorEntityId:actorId,vehicleRecordId};
+  if (leaving && role) throw Error("Choose a seat only when boarding.");
+  const result=leaving ? await disembarkPassenger(request) : await boardPassenger({...request,role:role ?? "passenger"});
+  if (!leaving) await bp.put("active_rides",actorId,{ownerEntityId:actorId,vehicleRecordId});
+  return result;
+}
+async function refuel_or_maintain({actorId,vehicleRecordId,action,amountPct}) {
+  const v=await authorizedRide(actorId,vehicleRecordId);
+  vehicleRecordId=v.vehicleRecordId;
+  const actor=await live(actorId,"person");
+  if (v.status==="in_transit" || !aboard(v,actor) && actor.physicalParent?.pose?.placeId!==v.placeId)
+    throw Error("Meet the vehicle at a stop.");
+  if (action==="repair" && v.conditionPct===100) throw Error("No repairs are needed.");
+  const result=action==="refuel" ? await refuelOrCharge({vehicleRecordId,amountPct}) :
+    await serviceVehicle({vehicleRecordId,action,amountPct});
+  const {fuelPct,conditionPct}=result.output;
+  return {...result,output:{vehicleRecordId,fuelPct,conditionPct}};
+}
+async function dispatch_driver(request) {
+  return recordJourney(request);
+}
+async function log_trip(request) {
+  return recordJourney({...request,driverEntityId:request.actorId});
+}
+async function recordJourney({actorId,driverEntityId,vehicleRecordId,destinationPlaceId,distanceKm,note}) {
+  const v=await authorizedRide(actorId,vehicleRecordId);
+  vehicleRecordId=v.vehicleRecordId;
+  const result=await moveVehicle({vehicleRecordId,destinationPlaceId,distanceKm,driverEntityId});
+  const tripId=key("trip");
+  const output={tripId,vehicleRecordId,ownerEntityId:actorId,driverEntityId,fromPlaceId:v.placeId,destinationPlaceId,
+    distanceKm,odometerKm:result.output.odometerKm,fuelUsedPct:v.fuelPct-result.output.fuelPct,
+    worldClockMs:input.clockMs,turn:input.asOfTurnSeq,note};
+  await bp.put("trip_logs",tripId,output);
+  return {...result,output};
+}
+async function mayDrive(v,actor) {
+  if (v.useGrants?.length && actor.entityId!==v.ownerEntityId && !v.useGrants.includes(actor.entityId) &&
+      !await holdsOfficeIn(actor.entityId,v.ownerEntityId,"fleet_dispatch",v.vehicleEntityId))
     throw Error("The driver needs permission.");
   const domain=v.propulsion==="sail" ? "sailing" : v.vehicleClass==="aircraft" ? "piloting" : "driving";
   if (actor.competence?.domains?.[domain]?.tier==="untrained" || actor.competence?.hardLimitations?.includes(domain))
@@ -63,7 +122,7 @@ async function boardPassenger(args) {
     count++;
   }
   if (count>=v.passengerSeatCount) throw Error("There is no more room aboard.");
-  if (role==="driver") mayDrive(v,actor);
+  if (role==="driver") await mayDrive(v,actor);
   const seatAssignmentId=args.seatAssignmentId ?? key("aboard");
   await fresh("passengers",seatAssignmentId);
   const data={...args,seatAssignmentId,status:"boarded",label:actor.canonicalName,vehicleLabel:v.label,placeId:v.placeId,placeLabel:v.placeLabel};
@@ -99,7 +158,7 @@ async function moveVehicle({vehicleRecordId,destinationPlaceId,distanceKm,fuelUs
   for await (const p of rows("passengers",{parentRecordId:vehicleRecordId,statusKey:"boarded"})) {
     const actor=await live(p.actorEntityId,"person");
     if (!aboard(v,actor)) throw Error("Check the passenger list against the people aboard.");
-    if (p.role==="driver") mayDrive(v,actor);
+    if (p.role==="driver") await mayDrive(v,actor);
     people.push(p);
   }
   if (!people.some(p=>p.role==="driver" && (!driverEntityId || driverEntityId===p.actorEntityId)))
@@ -112,7 +171,8 @@ async function moveVehicle({vehicleRecordId,destinationPlaceId,distanceKm,fuelUs
   const pose=await bp.arrivalPose(v.vehicleEntityId,destinationPlaceId);
   const placeLabel=place.canonicalName;
   const data=describe({...v,placeLabel,placeId:destinationPlaceId,fuelPct:v.fuelPct-used,
-    odometerKm:v.odometerKm+distanceKm,conditionPct:v.conditionPct-wear,status:wear===v.conditionPct ? "disabled" : "parked"});
+    position:pose.posM,lastKnownTurn:input.asOfTurnSeq,
+    odometerKm:(v.odometerKm ?? 0)+distanceKm,conditionPct:v.conditionPct-wear,status:wear===v.conditionPct ? "disabled" : "parked"});
   for (const p of people) await bp.put("passengers",p.seatAssignmentId,{...p,placeId:destinationPlaceId,placeLabel});
   const time=v.cruiseSpeedKph ? " · "+Math.ceil(60*distanceKm/v.cruiseSpeedKph)+" minutes" : "";
   return {...await save("fleet_records",vehicleRecordId,data,v.label+" reached "+placeLabel+" · "+distanceKm+" km"+time),

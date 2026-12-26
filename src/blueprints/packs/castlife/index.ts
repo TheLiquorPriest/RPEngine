@@ -2,6 +2,8 @@
 // clock ticks, intersecting actors and explicit stewardship. All times are world time.
 import { arr, bool, int, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
+import { officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
+import { entity, natural } from "../economy-core/authoring";
 import { BoardViewSchema } from "../../viewspec";
 import { companion, workspaceAudiences, details, fieldsFor, kernelReads, storyTime, ledger, metrics, ownerRef, pageSource, person, place,
   placeRef, record, rules, steward, timeline, verb } from "../sheets/authoring";
@@ -97,10 +99,32 @@ function schedule(hostSlot: BlueprintViewSpecTemplate["hostSlot"],specId: string
 const refs = [ownerRef,placeRef];
 const indexMap = { ownerEntityId: "ownerEntityId", placeId: "placeId", statusKey: "status", sortText: "title" };
 const omnibarIndex = { label: "title", subtitle: "body" };
+const retinueMember = obj({
+  retinueId:text, principalEntityId:text, memberEntityId:text, roleTitle:text, assignment:text,
+  wageMinor:opt(natural), currency:opt(text), provisions:opt(text), observedMorale:text,
+  status:oneOf(["active","on_watch","escort","away","dismissed"]),
+});
+export const castlifeV53Meta: PackV53Meta = {
+  workspaceAppId: "orgs-governance-people", suiteId: "social_institutions",
+  epistemicLenses: ["personal", "active_office", "witnessed_only"], povAuthorityGrants: ["roster_assign"],
+  hostEngines: ["WorkspaceShell"],
+  mapOverlayProjections: [],
+  pressureEmitters: [
+    {emitterId:"retinue_duty",tableId:"retinue_members",lens:"witnessed_only",templateKey:"retinue_duty",
+      fields:["roleTitle","assignment","status","observedMorale"]},
+    {emitterId:"upcoming_commitment",tableId:"routines",lens:"personal",templateKey:"routine_due",fields:["label","nextClockMs"]},
+    {emitterId:"missed_commitment",tableId:"obligations",lens:"personal",templateKey:"missed_duty",fields:["label","status","dueClockMs"]},
+  ],
+};
+export { castlifeV53Meta as v53Meta };
+
 export const castlifeBlueprint: BlueprintBundle = defineBlueprint({
-  ...rules("castlife","Daily life","Routines, commitments, social and physical needs."),semver: "2.0.0",defaultGranularity: "narrative",
+  ...rules("castlife","Daily life","Routines, commitments, social and physical needs."),semver: "2.1.0",defaultGranularity: "narrative",
   components: [{ componentId: "routineAgenda", schema: agenda },{ componentId: "physicalNeeds", schema: needs }],
   tables: [
+    defineBlueprintTable({tableId:"retinue_members",schema:retinueMember,uniqueBy:["principalEntityId","memberEntityId"],
+      indexMap:{ownerEntityId:"principalEntityId",targetEntityId:"memberEntityId",statusKey:"status",sortText:"roleTitle"},
+      refs:[entity("principalEntityId"),entity("memberEntityId")]}),
     defineBlueprintTable({ tableId: "routines", schema: daily, refs, omnibarIndex,
       uniqueBy: ["ownerEntityId","label"], indexMap: { ...indexMap, sortNum: "nextClockMs", numB: "nextClockMs" } }),
     defineBlueprintTable({ tableId: "obligations", schema: duty, refs, omnibarIndex,
@@ -108,9 +132,17 @@ export const castlifeBlueprint: BlueprintBundle = defineBlueprint({
     defineBlueprintTable({ tableId: "offscreen_beats", schema: beat, refs, omnibarIndex,
       indexMap: { ...indexMap, sortNum: "sequence", numB: "clockMs" } }),
   ],
-  salienceEmitters: [{ emitterId: "physical_need_pressure", maxSlotsPerActor: 4 },
+  salienceEmitters: [{ emitterId:"retinue_duty",maxSlotsPerActor:1 },{ emitterId: "physical_need_pressure", maxSlotsPerActor: 4 },
     { emitterId: "missed_commitment", maxSlotsPerActor: 2 },{ emitterId: "upcoming_commitment", maxSlotsPerActor: 2 }],
-  verbs: [upsert,add,complete,simulate,check],
+  verbs: [upsert,add,complete,simulate,check,
+    verb("recordRetinueMember","Record a retainer","Record the agreed role and observed morale of a retainer.",
+      "gm_steward",retinueMember,retinueMember,"recordRetinueMember"),
+    povVerb("assign_retinue_task","Assign a task","Give a retainer a duty.",{retinueId:text,assignment:text},retinueMember),
+    povVerb("adjust_wages_or_provisions","Change pay or provisions","Update the terms agreed with a retainer.",
+      {retinueId:text,wageMinor:opt(natural),currency:opt(text),provisions:opt(text)},retinueMember),
+    povVerb("set_escort_or_watch","Arrange an escort or watch","Post someone on watch, request an escort or end a shift.",
+      {retinueId:text,status:oneOf(["active","on_watch","escort"])},retinueMember),
+  ],
   hooks: [
     { hookId: "castlife_waypoint_tick", event: "onPeriodTick", scheduleId: "castlife_hourly", priority: 0,
       minGranularity: "narrative", handlerSource: "simulateOffscreenBeat" },
@@ -126,7 +158,47 @@ export const castlifeBlueprint: BlueprintBundle = defineBlueprint({
       $bind: { Condition: "journal.needs.statusSummary", "Next commitment": "journal.nextCommitment" },
       nodes: [details("Condition","Next commitment"),ledger({ title: "Activity", body: "Update" },
         "No recent activity","Your daily updates appear here.")] }],
-  guestSource: kernelReads + pageSource + storyTime + `
+  guestSource: kernelReads + pageSource + storyTime + officeAuthorityGuestHelper + `
+async function recordRetinueMember() {
+  const {principalEntityId,memberEntityId,retinueId}=args;
+  const principal=await readEntity(principalEntityId);
+  const old=(await bp.get("retinue_members",retinueId))?.data;
+  if (!["collective","person"].includes(principal?.kind) || memberEntityId===principalEntityId ||
+      old && (old.principalEntityId!==principalEntityId || old.memberEntityId!==memberEntityId))
+    throw Error("Check the principal and the retainer.");
+  await requireEntity(memberEntityId,"person");
+  return storeRetainer(args);
+}
+async function storeRetainer(member) {
+  if ((member.wageMinor!=null)!==!!member.currency) throw Error("Give the wage and its currency together.");
+  await bp.put("retinue_members",member.retinueId,member);
+  return {output:member,wordedSummary:member.roleTitle+" · "+member.assignment+" · "+member.status.replaceAll("_"," ")};
+}
+async function retained({actorId,retinueId},wage,currency) {
+  const member=(await bp.get("retinue_members",retinueId))?.data;
+  if (!member || member.status==="dismissed") throw Error("Choose a current retainer.");
+  await requireAuthority(actorId,member.principalEntityId,"roster_assign",member.memberEntityId,wage,currency);
+  return member;
+}
+async function assign_retinue_task(request) {
+  const member=await retained(request);
+  return storeRetainer({...member,assignment:request.assignment});
+}
+async function adjust_wages_or_provisions({actorId,retinueId,...changes}) {
+  if (changes.wageMinor==null && !changes.provisions || (changes.wageMinor!=null)!==!!changes.currency)
+    throw Error("Enter provisions or a wage with its currency.");
+  const member=await retained({actorId,retinueId},changes.wageMinor,changes.currency);
+  return storeRetainer({...member,...changes});
+}
+async function set_escort_or_watch(request) {
+  const member=await retained(request);
+  if (member.status==="away" || member.status===request.status) throw Error("Choose an available retainer for a different shift.");
+  const actor=await person(request.actorId),retainer=await person(member.memberEntityId);
+  const here=await physicalPlace(actor);
+  const result=await storeRetainer({...member,status:request.status});
+  if (!here || here!==await physicalPlace(retainer)) return result;
+  return {...result,salienceSignals:[{actorId:member.memberEntityId,emitterId:"retinue_duty",text:result.wordedSummary}]};
+}
 const hour = 3600000;
 const mod = (n,d)=>((n%d)+d)%d;
 const stamp = storyStamp;

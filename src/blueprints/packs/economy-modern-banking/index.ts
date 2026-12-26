@@ -5,6 +5,7 @@ import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
 import { bps, entity, guestTools, integer, link, natural, positive, record, verb } from "../economy-core/authoring";
 import { guidanceFragments } from "../sheets/authoring";
 import { bankingViews } from "./views";
+import { officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { banking } from "./payments";
 
 const last4 = str({ pattern: "^[0-9]{4}$" });
@@ -41,12 +42,33 @@ const credit = obj({ lineId:text, amountMinor:positive, memo:opt(text),actorEnti
   signatoryEntityIds:opt(arr(text,{uniqueItems:true})) });
 const account = (field:string) => record(field,"accounts","restrict","economy-core");
 
+const cardReceipt = obj({cardId:text,status:text,...limits});
+export const economyModernBankingV53Meta: PackV53Meta = {
+  workspaceAppId: "finances-holdings", suiteId: "material_economy",
+  epistemicLenses: ["presumed_self", "bearer_access"], povAuthorityGrants: ["treasury_spend"],
+  hostEngines: ["WorkspaceShell"],
+  mapOverlayProjections: [],
+  pressureEmitters: [
+    { emitterId:"card_pressure",tableId:"payment_cards",lens:"bearer_access",
+      templateKey:"card_declined",fields:["label","status"] },
+    { emitterId:"card_pressure",tableId:"banking_facilities",lens:"presumed_self",
+      templateKey:"statement_due",fields:["label","statementDay","dueDay","autopayMode"] },
+  ],
+  artifacts: [
+    { archetype:"ReceiptLedger",artifactKind:"card_decline",tableId:"payment_cards",fields:["network","last4","label"] },
+    { archetype:"ReceiptLedger",artifactKind:"statement",tableId:"banking_facilities",
+      fields:["institution","statementDay","dueDay","autopayLabel"] },
+  ],
+};
+export { economyModernBankingV53Meta as v53Meta };
+
 export const economyModernBankingBlueprint = defineBlueprint({
-  id: "economy-modern-banking", semver: "2.0.0", title: "Cards & Credit",
+  id: "economy-modern-banking", semver: "2.1.0", title: "Cards & Credit",
   description: "Manage cards, authorized users and borrowing alongside the accounts they use.",
-  dependencies: [{blueprintId:"economy-core",semverRange:"^2.0.0"}],
+  dependencies: [{blueprintId:"economy-core",semverRange:"^2.1.0"}],
   defaultGranularity:"detailed", defaultRuleBindingPolicy:"log_and_reconcile",
-  components:[], relations:[], archetypes:[], guidanceFragments:guidanceFragments("economy-modern-banking"), guestSource:guestTools+banking,
+  components:[], relations:[], archetypes:[], guidanceFragments:guidanceFragments("economy-modern-banking"), guestSource:guestTools+officeAuthorityGuestHelper+banking,
+  salienceEmitters:[{emitterId:"card_pressure",maxSlotsPerActor:2}],
   tables:[
     defineBlueprintTable({tableId:"payment_cards",schema:card,uniqueBy:"cardId",
       indexMap:{ownerEntityId:"holderEntityId",parentRecordId:"accountId",targetEntityId:"itemEntityId",
@@ -76,6 +98,18 @@ export const economyModernBankingBlueprint = defineBlueprint({
       omnibarIndex:{label:"label",subtitle:"basisLabel"}}),
   ],
   verbs:[
+    povVerb("freeze_or_unfreeze_card","Freeze or unfreeze a card","Suspend card purchases or resume them.",
+      {cardId:text,frozen:bool()},cardReceipt),
+    povVerb("adjust_card_limit","Change card limits","Set a purchase, daily spending or withdrawal limit.",
+      {cardId:text,...limits},cardReceipt),
+    povVerb("manage_authorized_user","Manage a card user","Grant or revoke spending rights on your card.",
+      {cardId:text,userEntityId:text,monthlyCapMinor:opt(natural),status:userFields.status},
+      obj({cardId:text,userEntityId:text,status:userFields.status})),
+    povVerb("set_autopay_preference","Change automatic payments","Choose how to pay the statement.",
+      {facilityId:text,autopayMode:oneOf(["off","minimum","full"])},obj({facilityId:text,autopayMode:text})),
+    povVerb("record_card_spend","Pay by card","Check the card, its spending limits and the payment channel.",
+      {cardId:text,destAccountId:text,amountMinor:positive,currency:opt(text),memo:opt(text),
+        channel:oneOf(["card_present","card_not_present"]),atmWithdrawal:opt(bool())},paid),
     verb("issuePaymentCard","Issue a card","Link a new payment card to an active account.",
       obj({...cardFields,cardId:opt(text)}),card),
     verb("replacePaymentCard","Replace a card","Retire the old card and link its replacement.",

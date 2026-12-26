@@ -1,6 +1,7 @@
 // CORE §§3.3, 9.3 #6 and UX §4. The grid is a projection of the metric
 // position. Route costs use time multipliers for terrain and weather.
 import { arr, bool, int, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
+import { MAP_BACKINGS, MAP_SCALES, povVerb, type PackV53Meta } from "../v53-domain";
 import { portalPermeabilitySchema } from "../../../kernel/types";
 import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
 import { ParcelMapSchema, SpatialGeometryModeSchema as geometryMode } from "../../viewspec";
@@ -86,10 +87,37 @@ function panel(hostSlot: BlueprintViewSpecTemplate["hostSlot"],specId: string): 
         "No journeys planned","Choose a traveler and a destination to estimate a route."),...(workspace ? controls : [])] };
 }
 const indexMap = { ownerEntityId: "actorEntityId", placeId: "placeId", statusKey: "status", sortText: "label" };
+const mapContext = {
+  scale:oneOf(MAP_SCALES),backing:oneOf(MAP_BACKINGS),imageAssetId:opt(text),metersPerPixel:opt(positive),
+  tileSourceId:opt(text),
+};
+const mapAnchor = {actorEntityId:text,placeId:text,lastKnownTurn:int({minimum:0}),...mapContext};
+const pinFields = {...mapContext,placeId:text,label:text,point:opt(point)};
+const pin = obj({...mapAnchor,pinId:text,label:text,point:opt(point),note:opt(text)});
+const fog = obj({...mapAnchor,anchorZone:opt(text),observedPosition:opt(point)});
+const preferences = obj({actorEntityId:text,way:opt(way),hiddenLayers:arr(text,{uniqueItems:true})});
+export const travelTacticsV53Meta: PackV53Meta = {
+  workspaceAppId: "atlas-maps", suiteId: "spatial_world",
+  epistemicLenses: ["witnessed_only", "last_known_turn"], povAuthorityGrants: [],
+  hostEngines: ["MapCanvas"],
+  mapOverlayProjections: [
+    {layerId:"waypoints",label:"My pins",tableId:"map_pins",geometryField:"point",placeRefField:"placeId",fogPolicy:"witnessed_only"},
+    {layerId:"fog",label:"Last seen",tableId:"fog_snapshots",geometryField:"observedPosition",placeRefField:"placeId",fogPolicy:"last_known_turn"},
+  ],
+  pressureEmitters: [],
+};
+export { travelTacticsV53Meta as v53Meta };
+
 export const travelTacticsBlueprint: BlueprintBundle = defineBlueprint({
-  ...rules("travel-tactics","Travel and tactics","Travel time, visibility and reach on three kinds of map."), semver: "2.0.0",
+  ...rules("travel-tactics","Travel and tactics","Travel time, visibility and reach on three kinds of map."), semver: "2.1.0",
   components: [{ componentId: "tacticalGrid", schema: grid }],
   tables: [
+    defineBlueprintTable({tableId:"map_pins",schema:pin,uniqueBy:"pinId",refs:[ref,placeRef],
+      indexMap:{ownerEntityId:"actorEntityId",placeId:"placeId",statusKey:"scale",sortText:"label",sortNum:"lastKnownTurn"}}),
+    defineBlueprintTable({tableId:"fog_snapshots",schema:fog,uniqueBy:["actorEntityId","placeId","scale","backing"],
+      refs:[ref,placeRef],indexMap:{ownerEntityId:"actorEntityId",placeId:"placeId",statusKey:"scale",sortNum:"lastKnownTurn"}}),
+    defineBlueprintTable({tableId:"map_preferences",schema:preferences,uniqueBy:"actorEntityId",refs:[ref],
+      indexMap:{ownerEntityId:"actorEntityId",statusKey:"way"}}),
     defineBlueprintTable({ tableId: "routes", schema: journey, indexMap: { ...indexMap, targetEntityId: "toPlaceId" },
       refs: [ref,placeRef,{ ...placeRef,field: "fromPlaceId" },{ ...placeRef,field: "toPlaceId" }],
       omnibarIndex: { label: "label", subtitle: "traveler" } }),
@@ -98,7 +126,15 @@ export const travelTacticsBlueprint: BlueprintBundle = defineBlueprint({
     defineBlueprintTable({ tableId: "tactical_positions", schema: position, indexMap: { ...indexMap, statusKey: "stance" },
       refs: [ref,placeRef], uniqueBy: "actorEntityId", omnibarIndex: { label: "label", subtitle: "stance" } }),
   ],
-  verbs: [plan,advance,set,resolve],
+  verbs: [plan,advance,set,resolve,
+    povVerb("drop_waypoint","Drop a waypoint","Mark a place on a map you know.",pinFields,pin),
+    povVerb("measure_route_eta","Estimate arrival","Measure the time left on one of your journeys.",{routeId:text},
+      obj({remainingKm:distance,remainingHours:distance,arrivalClockMs:num()})),
+    povVerb("annotate_known_place","Add a map note","Write a note on one of your pins.",{pinId:text,note:text},pin),
+    povVerb("toggle_overlay_layer","Show or hide a layer","Change the layers on your map.",
+      {layerId:text,visible:bool()},preferences),
+    povVerb("set_active_travel_mode","Choose how to travel","Set your usual travel mode for new journeys.",{way},preferences),
+  ],
   viewSpecs: [panel("world.systems.workspace","journeys"),panel("world.atlas.lens","route"),panel("play.pov.folio","estimate")],
   guestSource: kernelReads + pageSource + `
 const sight = light => ({bright:120,dim:30,dark:0})[light];
@@ -107,7 +143,62 @@ async function traveler(id) {
   if (!actor.aliveOrIntact || actor.presence==="away" || !actor.physicalParent?.pose) throw Error("Choose a traveler on the map.");
   return actor;
 }
-function fastest(width) {
+async function drop_waypoint({actorId,placeId,label,point,...context}) {
+  const {scale,backing,imageAssetId,metersPerPixel,tileSourceId}=context;
+  if ((backing==="illustrated_underlay")!==!!imageAssetId || !!imageAssetId!==!!metersPerPixel ||
+      (backing==="geographic_tiles")!==!!tileSourceId)
+    throw Error("Check the map source and image scale.");
+  const pose=(await traveler(actorId)).physicalParent.pose;
+  const id=keyFor(actorId,placeId,scale,backing);
+  let sighting=(await bp.get("fog_snapshots",id))?.data;
+  if (pose.placeId===placeId) {
+    sighting={...context,actorEntityId:actorId,placeId,lastKnownTurn:snapshot.asOfTurnSeq,
+      anchorZone:pose.anchorZone,observedPosition:pose.posM};
+    await bp.put("fog_snapshots",id,sighting);
+  }
+  if (sighting?.actorEntityId!==actorId || sighting.placeId!==placeId ||
+      sighting.imageAssetId!==imageAssetId || sighting.tileSourceId!==tileSourceId)
+    throw Error("Mark a place you have seen on this map.");
+  const pinId=keyFor(actorId,snapshot.asOfStateSeq+1,Math.random());
+  const output={...context,pinId,placeId,label,point:point ?? sighting.observedPosition,actorEntityId:actorId,
+    lastKnownTurn:sighting.lastKnownTurn};
+  await bp.put("map_pins",pinId,output);
+  return {output,wordedSummary:"Marked "+label};
+}
+async function annotate_known_place({actorId,pinId,note}) {
+  const pin=(await bp.get("map_pins",pinId))?.data;
+  if (pin?.actorEntityId!==actorId) throw Error("Choose a pin on your map.");
+  const output={...pin,note};
+  await bp.put("map_pins",pinId,output);
+  return {output,wordedSummary:"Updated "+pin.label};
+}
+async function measure_route_eta({actorId,routeId}) {
+  const route=(await bp.get("routes",routeId))?.data;
+  if (route?.actorEntityId!==actorId) throw Error("Choose one of your journeys.");
+  const {remainingKm,remainingHours}=route;
+  const arrivalClockMs=clockMs+Math.round(remainingHours*3600000);
+  if (!Number.isSafeInteger(arrivalClockMs)) throw Error("Check the journey time.");
+  return {output:{remainingKm,remainingHours,arrivalClockMs},wordedSummary:remainingHours.toFixed(2)+" hours left"};
+}
+async function preferencesFor(actorId) {
+  const old=(await bp.get("map_preferences",actorId))?.data;
+  if (old && old.actorEntityId!==actorId) throw Error("Choose your own map.");
+  return old ?? {actorEntityId:actorId,hiddenLayers:[]};
+}
+async function toggle_overlay_layer({actorId,layerId,visible}) {
+  const old=await preferencesFor(actorId);
+  const hidden=new Set(old.hiddenLayers);
+  if (visible) hidden.delete(layerId); else hidden.add(layerId);
+  const output={...old,hiddenLayers:[...hidden]};
+  await bp.put("map_preferences",actorId,output);
+  return {output,wordedSummary:visible ? "Showed map layer" : "Hid map layer"};
+}
+async function set_active_travel_mode({actorId,way}) {
+  const output={...await preferencesFor(actorId),way};
+  await bp.put("map_preferences",actorId,output);
+  return {output,wordedSummary:"Travel mode · "+way};
+}
+function fastest(width,defaultWay) {
   const {fromPlaceId,toPlaceId,distanceKm,legs} = args;
   if (fromPlaceId===toPlaceId || !!distanceKm===!!legs) throw Error("Choose distinct stops and a distance or network.");
   const terrain = {road:1,cobble:1.2,mud:2,forest:1.6,mountain:2.5,interior:1};
@@ -116,7 +207,7 @@ function fastest(width) {
   for (const edge of legs ?? [args]) {
     const gate = edge.permeability?.traversal;
     if (gate && (gate.state!=="open" || (gate.clearanceM ?? Infinity)<width)) continue;
-    const way = edge.way ?? args.way ?? "walk";
+    const way = edge.way ?? args.way ?? defaultWay ?? "walk";
     const speed = (args.baseSpeedKph ?? {walk:5,road:50,offroad:15,water:20,air:400}[way])*pace*(args.loadSpeedMultiplier ?? 1);
     const hours = edge.distanceKm*terrain[edge.terrainKind ?? args.terrainKind ?? "road"]*
       (edge.weatherMultiplier ?? args.weatherMultiplier ?? 1)*(edge.daylightMultiplier ?? args.daylightMultiplier ?? 1)/speed;
@@ -152,7 +243,7 @@ async function planRoute() {
   const {actorEntityId,geometryMode,fromPlaceId,toPlaceId} = args;
   const actor = await traveler(actorEntityId), pose = actor.physicalParent.pose;
   if (pose.placeId!==fromPlaceId) throw Error("Start at the current place.");
-  const edges = fastest(pose.footprintM?.w ?? 0);
+  const edges = fastest(pose.footprintM?.w ?? 0,(await preferencesFor(actorEntityId)).way);
   const routeId = keyFor(actorEntityId,snapshot.asOfStateSeq+1), path = [fromPlaceId,...edges.map(e=>e.toPlaceId)];
   if (await bp.get("routes",routeId)) throw Error("This traveler already planned a route in this action.");
   const parcels = [], routes = [], stops = [], portals = [];

@@ -4,6 +4,8 @@ import { arr, bool, int, num, obj, oneOf, opt } from "@earendil-works/pi-schema"
 import { defineBlueprint, defineBlueprintTable, id, text, type BlueprintBundle } from "../../sdk/schema";
 import { companion, details, fieldsFor, kernelReads, ownerRef, pageSource, parentRef, place, placeRef, rules as pack,
   steward, timeline, verb } from "../sheets/authoring";
+import { entity, link } from "../economy-core/authoring";
+import { povVerb, type PackV53Meta } from "../v53-domain";
 import { calendarSource } from "./projection";
 
 const positive = int({ minimum: 1 });
@@ -61,11 +63,36 @@ const dateNodes = () => [
 const local = { tableId: "calendars", filters: { statusKey: "local" }, sortBy: "sortText" } as const;
 const parent = [placeRef,parentRef("calendarId","calendars")];
 const indexMap = { placeId: "placeId", statusKey: "status", sortText: "name", parentRecordId: "calendarId" };
+const fluencyLevel = oneOf(["native","fluent","conversational","broken","unintelligible"]);
+const language = obj({actorEntityId:text,languageId:text,languageName:text,fluencyLevel,literate:bool(),dialectNotes:opt(text)});
+const category = oneOf(["etiquette","honorific","taboo","dress_code","faith","idiom"]);
+const custom = {normId:text,placeId:text,collectiveEntityId:opt(text),category,title:text,guidanceText:text,publicVisibility:bool()};
+const normEntry = obj({...custom,publication:opt(oneOf(["public","private"]))});
+
+export const calendarCultureV53Meta: PackV53Meta = {
+  workspaceAppId: "caseboard-vows-calendar", suiteId: "spatial_world",
+  epistemicLenses: ["personal", "comprehension", "public_territory"], povAuthorityGrants: [],
+  hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
+  mapOverlayProjections: [],
+  pressureEmitters: [
+    {emitterId:"appointment_due",tableId:"scheduled_events",lens:"personal",templateKey:"upcoming_appointment",
+      fields:["title","dueClockMs","status"]},
+  ],
+};
+export { calendarCultureV53Meta as v53Meta };
+
 export const calendarCultureBlueprint: BlueprintBundle = defineBlueprint({
   ...pack("calendar-culture","Calendar and customs","Local dates, workdays, festivals and pay periods."),
-  semver: "2.0.0", defaultGranularity: "narrative", guestSource: kernelReads + pageSource + calendarSource,
+  semver: "2.1.0", defaultGranularity: "narrative", guestSource: kernelReads + pageSource + calendarSource,
   components: [{ componentId: "calendarSystem", schema: obj(rules) }, { componentId: "clockProjection", schema: projection }],
+  salienceEmitters:[{emitterId:"appointment_due",maxSlotsPerActor:2}],
   tables: [
+    defineBlueprintTable({tableId:"language_fluency",schema:language,uniqueBy:["actorEntityId","languageId"],
+      indexMap:{ownerEntityId:"actorEntityId",parentRecordId:"languageId",statusKey:"fluencyLevel",sortText:"languageName"},
+      refs:[entity("actorEntityId","cascade")]}),
+    defineBlueprintTable({tableId:"cultural_norm_entries",schema:normEntry,uniqueBy:"normId",audiences:steward,
+      indexMap:{placeId:"placeId",ownerEntityId:"collectiveEntityId",sortText:"title",parentRecordId:"category",statusKey:"publication"},
+      refs:[placeRef,entity("collectiveEntityId")]}),
     defineBlueprintTable({ tableId: "calendars", schema: calendar, refs: [placeRef,ownerRef],
       indexMap: { placeId: "placeId", ownerEntityId: "ownerEntityId", statusKey: "status", sortText: "name", sortNum: "date.clockMs" },
       uniqueBy: ["ownerEntityId","status"], omnibarIndex: { label: "name", subtitle: "date.localDate" } }),
@@ -77,7 +104,20 @@ export const calendarCultureBlueprint: BlueprintBundle = defineBlueprint({
       indexMap: { ...indexMap, ownerEntityId: "ownerEntityId", sortNum: "dueClockMs", numB: "dueClockMs" },
       uniqueBy: ["calendarId","name","dueClockMs"], omnibarIndex: { label: "title", subtitle: "body" } }),
   ],
-  verbs: [configure,observe,schedule,advance,verb("project_date","Read the date","Read the local date and sky.",
+  verbs: [configure,observe,schedule,advance,
+    verb("recordLanguageFluency","Record language skills","Record speech and literacy separately.",
+      "gm_steward",language,language,"recordLanguageFluency"),
+    verb("recordCulturalNorm","Record a custom","Set the local practice and whether it is widely known.",
+      "gm_steward",obj(custom),normEntry,"recordCulturalNorm"),
+    povVerb("schedule_appointment_or_reminder","Schedule a reminder","Add a personal appointment or reminder to your calendar.",
+      {name:text,description:opt(text),dueClockMs:int()},scheduled),
+    povVerb("check_local_etiquette","Check local customs","Read public customs where you are.",
+      {category:opt(category),cursor:opt(text),q:opt(text)},
+      obj({entries:arr(obj({category,title:text,guidanceText:text})),nextCursor:link})),
+    povVerb("check_language_fluency","Check understanding","Check what you can understand in speech or writing.",
+      {languageId:text,medium:oneOf(["spoken","written"])},
+      obj({fluencyLevel,literate:bool(),canComprehend:bool(),comprehension:oneOf(["full","partial","none"])})),
+    verb("project_date","Read the date","Read the local date and sky.",
     "pov_actor",obj({ entityId: text }),projection,"projectDate")],
   hooks: [{ hookId: "calendar_day", event: "onPeriodTick", scheduleId: "calendar_day", priority: 0,
     minGranularity: "narrative", handlerSource: "advanceCalendarDate" }],

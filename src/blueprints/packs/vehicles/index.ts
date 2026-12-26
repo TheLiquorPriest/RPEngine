@@ -3,6 +3,7 @@
 import { bool, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
 import { entity, guestTools, link, names, natural, record, verb } from "../economy-core/authoring";
+import { officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { travel } from "./travel";
 import { vehicleViews } from "./views";
 
@@ -17,7 +18,8 @@ const vehicleFields = {
   interiorPlaceId:link,odometerKm:opt(capacity),registrationNote:opt(text),useGrants:opt(names),
   fuelCapacity:opt(positive),fuelPerKm:opt(positive),wearPerKm:opt(capacity),cruiseSpeedKph:opt(positive),
 };
-const fleet = obj({...vehicleFields,vehicleRecordId:text,statusLabel:text,placeLabel:text,seized:bool()});
+const fleet = obj({...vehicleFields,vehicleRecordId:text,statusLabel:text,placeLabel:text,seized:bool(),
+  position:opt(obj({x:num(),y:num(),z:num()})),lastKnownTurn:opt(natural)});
 const compartmentFields = {vehicleRecordId:text,label:text,capacityKg:capacity,locked:bool()};
 const compartment = obj({...compartmentFields,compartmentId:text,itemEntityIds:names,loadKg:capacity,lockLabel:text,itemLabel:text});
 const boarding = {vehicleRecordId:text,actorEntityId:text,role:oneOf(["driver","passenger","crew"])};
@@ -26,10 +28,32 @@ const passenger = obj({...boarding,seatAssignmentId:text,status:oneOf(["boarded"
 const vehicle = {vehicleRecordId:text};
 const fleetRef = record("vehicleRecordId","fleet_records","cascade");
 
+const ride = obj({...vehicle,ownerEntityId:text});
+const selectedRide = {vehicleRecordId:opt(text)};
+const tripFields = {...selectedRide,destinationPlaceId:text,distanceKm:positive,note:opt(text)};
+const trip = obj({...tripFields,...vehicle,tripId:text,ownerEntityId:text,driverEntityId:text,fromPlaceId:text,
+  worldClockMs:num(),turn:natural,fuelUsedPct:pct,odometerKm:capacity});
+export const vehiclesV53Meta: PackV53Meta = {
+  workspaceAppId: "fleet-transit", suiteId: "spatial_world",
+  epistemicLenses: ["last_known_turn", "active_office", "personal"], povAuthorityGrants: ["fleet_dispatch"],
+  hostEngines: ["MapCanvas", "WorkspaceShell"],
+  mapOverlayProjections: [
+    {layerId:"fleet",label:"Vehicles",tableId:"fleet_records",geometryField:"position",
+      placeRefField:"placeId",fogPolicy:"last_known_turn"},
+  ],
+  pressureEmitters: [
+    {emitterId:"vehicle_alert",tableId:"fleet_records",lens:"last_known_turn",templateKey:"low_fuel",
+      fields:["label","fuelPct","propulsion"]},
+    {emitterId:"vehicle_alert",tableId:"fleet_records",lens:"last_known_turn",templateKey:"vehicle_damage",
+      fields:["label","conditionPct","status"]},
+  ],
+};
+export { vehiclesV53Meta as v53Meta };
+
 export const vehiclesBlueprint = defineBlueprint({
-  id:"vehicles",semver:"2.0.0",dependencies:[],title:"Fleet & Travel",
+  id:"vehicles",semver:"2.1.0",dependencies:[],title:"Fleet & Travel",
   description:"Manage travel, passengers, cargo, fuel and repairs.",
-  defaultGranularity:"simulation",defaultRuleBindingPolicy:"log_and_reconcile",guestSource:guestTools+travel,
+  defaultGranularity:"simulation",defaultRuleBindingPolicy:"log_and_reconcile",guestSource:guestTools+officeAuthorityGuestHelper+travel,
   guidanceFragments:[
     {fragmentId:"vehicles-actor",audiences:["pov_actor"],loadCondition:"scene_entity_present",
       markdownPath:".skills/blueprints/fragments/vehicles-actor.md"},
@@ -38,6 +62,14 @@ export const vehiclesBlueprint = defineBlueprint({
   ],
   components:[],relations:[],archetypes:[],salienceEmitters:[{emitterId:"vehicle_alert",maxSlotsPerActor:2}],
   tables:[
+    defineBlueprintTable({tableId:"active_rides",schema:ride,uniqueBy:"ownerEntityId",
+      indexMap:{ownerEntityId:"ownerEntityId",targetEntityId:"vehicleRecordId"},
+      refs:[entity("ownerEntityId","cascade"),fleetRef]}),
+    defineBlueprintTable({tableId:"trip_logs",schema:trip,uniqueBy:"tripId",
+      indexMap:{ownerEntityId:"ownerEntityId",targetEntityId:"driverEntityId",parentRecordId:"vehicleRecordId",
+        placeId:"destinationPlaceId",sortNum:"turn",sortText:"note"},
+      refs:[entity("ownerEntityId"),entity("driverEntityId"),entity("fromPlaceId"),entity("destinationPlaceId"),
+        record("vehicleRecordId","fleet_records")]}),
     defineBlueprintTable({tableId:"fleet_records",schema:fleet,uniqueBy:"vehicleEntityId",
       indexMap:{ownerEntityId:"ownerEntityId",parentRecordId:"vehicleEntityId",targetEntityId:"vehicleEntityId",
         placeId:"placeId",sortNum:"passengerSeatCount",sortText:"label",statusKey:"status",tags:"useGrants"},
@@ -52,6 +84,14 @@ export const vehiclesBlueprint = defineBlueprint({
       refs:[fleetRef,entity("actorEntityId"),entity("placeId")],omnibarIndex:{label:"label",subtitle:"vehicleLabel"}}),
   ],
   verbs:[
+    povVerb("select_active_ride","Choose my ride","Use this vehicle as your current ride.",vehicle,ride),
+    povVerb("board_or_disembark","Board or disembark","Take a seat or leave at the current stop.",
+      {...selectedRide,action:oneOf(["board","disembark"]),role:opt(boarding.role)},passenger),
+    povVerb("dispatch_driver","Dispatch a driver","Send a vehicle with its driver to a destination.",
+      {...tripFields,driverEntityId:text},trip),
+    povVerb("refuel_or_maintain","Refuel or repair","Replenish fuel or repair damage at a stop.",
+      {...selectedRide,action:oneOf(["refuel","repair"]),amountPct:positive},obj({...vehicle,fuelPct:pct,conditionPct:pct})),
+    povVerb("log_trip","Log a trip","Drive to a stop and record the journey and fuel used.",tripFields,trip),
     verb("registerVehicle","Register a vehicle","Record the vehicle, its home, running costs and capacity.",
       obj({...vehicleFields,vehicleRecordId:opt(text)}),fleet),
     verb("boardPassenger","Board","Take an available place on a nearby vehicle.",

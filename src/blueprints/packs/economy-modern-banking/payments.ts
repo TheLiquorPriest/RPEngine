@@ -76,7 +76,58 @@ async function setAuthorizedUser(args) {
   const data={...args,cardId,authId,label:actor.canonicalName+" · "+card.label,spentMinor:old?.spentMinor ?? 0,month:old?.month ?? monthKey()};
   return save("authorized_users",authId,data,"Changed card access for "+actor.canonicalName);
 }
-async function authorizeCardPayment(args) {
+function cardReceipt(card) {
+  const {cardId,status,spendingLimitMinor,dailySpendLimitMinorUnits,dailyAtmLimitMinorUnits}=card;
+  return {cardId,status,spendingLimitMinor,dailySpendLimitMinorUnits,dailyAtmLimitMinorUnits};
+}
+async function manageAccount(actorId,accountId) {
+  const a=await getAccount(accountId);
+  if (a.status!=="active" || (a.kind==="trust_escrow" || a.heldInTrustForEntityId) && !a.trustRevealed ||
+    a.presumedHolderEntityId && a.presumedHolderEntityId!==actorId || (a.signatoryThreshold ?? 1)>1)
+    throw Error("This account is unavailable.");
+  // A capped mandate cannot authorize an open-ended limit or delegate new rights.
+  await requireAuthority(actorId,a.collectiveEntityId ?? a.ownerEntityId,"treasury_spend",accountId,undefined,a.currency);
+}
+async function managedCard(actorId,cardId,holderOnly=false) {
+  const card=await getCard(cardId);
+  if (!holderOnly || actorId!==card.holderEntityId) await manageAccount(actorId,card.accountId);
+  if (!["active","frozen"].includes(card.status)) throw Error("Choose an active or frozen card.");
+  return card;
+}
+async function freeze_or_unfreeze_card({actorId,cardId,frozen}) {
+  const card=await managedCard(actorId,cardId,true);
+  const status=frozen ? "frozen" : "active";
+  if (card.status===status) throw Error("That card already has this status.");
+  const result=await setCardStatus({cardId,status});
+  return {...result,output:cardReceipt(result.output)};
+}
+async function adjust_card_limit({actorId,cardId,...limits}) {
+  const card=await managedCard(actorId,cardId);
+  if (!Object.keys(limits).some(k=>limits[k]!==card[k])) throw Error("Enter a new card limit.");
+  const data={...card,...limits};
+  await bp.put("payment_cards",cardId,data);
+  return {output:cardReceipt(data),wordedSummary:"Changed spending limits on "+card.label};
+}
+async function manage_authorized_user({actorId,cardId,userEntityId,status,monthlyCapMinor}) {
+  const card=await managedCard(actorId,cardId);
+  const old=(await bp.get("authorized_users",JSON.stringify([card.seriesId ?? cardId,userEntityId])))?.data;
+  if (status==="revoked" && (old?.status!=="active" || monthlyCapMinor!=null))
+    throw Error("Choose an active card user to remove.");
+  const result=await setAuthorizedUser({cardId,actorEntityId:userEntityId,status,monthlyCapMinor:monthlyCapMinor ?? old?.monthlyCapMinor});
+  return {...result,output:{cardId,userEntityId,status}};
+}
+async function set_autopay_preference({actorId,facilityId,autopayMode}) {
+  const terms=await find("banking_facilities",facilityId);
+  await manageAccount(actorId,terms.accountId);
+  if (terms.autopayMode===autopayMode) throw Error("Choose a different payment preference.");
+  const autopayLabel=labelFor(autopayMode);
+  await bp.put("banking_facilities",facilityId,{...terms,autopayMode,autopayLabel});
+  return {output:{facilityId,autopayMode},wordedSummary:"Automatic payments · "+autopayLabel};
+}
+async function record_card_spend({actorId,...payment}) {
+  return authorizeCardPayment({...payment,actorEntityId:actorId},true);
+}
+async function authorizeCardPayment(args,pov=false) {
   const {cardId,actorEntityId,destAccountId,amountMinor,channel}=args;
   let card=await getCard(cardId);
   const actor=await bp.readEntity(actorEntityId);
@@ -94,26 +145,34 @@ async function authorizeCardPayment(args) {
       card=current.items[0].data;
     }
     if (card.status==="cancelled") throw Error("This card was cancelled.");
-    if (card.holderEntityId!==actorEntityId) {
-      const authId=JSON.stringify([card.seriesId ?? card.cardId,actorEntityId]);
-      const user=(await bp.get("authorized_users",authId))?.data;
-      if (user?.status!=="active" || user.actorEntityId!==actorEntityId ||
-        !(await bp.readEntity(card.holderEntityId))?.aliveOrIntact) throw Error("The person paying cannot use this card.");
+  }
+  // A physical bearer can present a card until it is frozen. An active
+  // mandate's monthly counter follows its user across both channels.
+  if (card.holderEntityId!==actorEntityId && (pov || channel!=="card_present")) {
+    const authId=JSON.stringify([card.seriesId ?? card.cardId,actorEntityId]);
+    const user=(await bp.get("authorized_users",authId))?.data;
+    if (user?.status==="active" && user.actorEntityId===actorEntityId) {
+      if (!(await bp.readEntity(card.holderEntityId))?.aliveOrIntact) throw Error("The card was declined.");
       const month=monthKey(),spentMinor=safe((user.month===month ? user.spentMinor : 0)+amountMinor);
       if (spentMinor>(user.monthlyCapMinor ?? Infinity)) throw Error("This would exceed the monthly spending limit.");
       authorization={...user,month,spentMinor};
-    }
+    } else if (channel!=="card_present") throw Error("The person paying cannot use this card.");
   }
+  if (pov && card.status!=="active") throw Error("The card was declined.");
   if (amountMinor>(card.spendingLimitMinor ?? Infinity)) throw Error("The payment exceeds the card limit.");
   const day=Math.floor(input.clockMs/86400000);
   const spentToday=safe((card.day===day ? card.spentToday ?? 0 : 0)+amountMinor);
   const withdrawnToday=safe((card.day===day ? card.withdrawnToday ?? 0 : 0)+(args.atmWithdrawal ? amountMinor : 0));
   if (spentToday>(card.dailySpendLimitMinorUnits ?? Infinity)) throw Error("This would exceed the daily spending limit.");
   if (withdrawnToday>(card.dailyAtmLimitMinorUnits ?? Infinity)) throw Error("This would exceed the daily withdrawal limit.");
-  const a=await usableAccount(card.accountId);
-  const {postingIds,centDrift}=await bp.callVerb("economy-core","postTransfer",{
-    sourceAccountId:card.accountId,destAccountId,amountMinor,currency:args.currency ?? a.currency,
-    fxRate:args.fxRate,memo:args.memo ?? card.label,tags:[channel],cardAuthorizationId:card.cardId,
+  // Settle the instrument inside the ledger. The card user's payment
+  // requires no read of the linked account or its balance in this guest.
+  const settlement=pov ? undefined : await usableAccount(card.accountId);
+  const currency=args.currency ?? settlement?.currency;
+  const {postingIds,centDrift}=await bp.callVerb("economy-core",pov ? "transfer_funds" : "postTransfer",{
+    sourceAccountId:card.accountId,destAccountId,amountMinor,currency,
+    memo:args.memo ?? card.label,cardAuthorizationId:card.cardId,
+    ...(pov ? {actorId:actorEntityId,channel} : {tags:[channel],fxRate:args.fxRate}),
   });
   if (authorization) await bp.put("authorized_users",authorization.authId,authorization);
   await bp.put("payment_cards",card.cardId,{...card,statusLabel:labelFor(card.status),day,spentToday,withdrawnToday});
