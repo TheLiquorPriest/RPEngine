@@ -8,7 +8,7 @@ interface Dock {
   spendableCash:string; cardAlert:string; vehicle:{label:string;fuelPct?:number;conditionPct?:number}|null;
   unreadComms:number; conditions:string[]; urgentVows:string[]; workspaceBadges:string[];
 }
-interface Destination { id:string; title:string; packs:string[]; summary(d:Dock):string }
+interface Destination { id:string; core?:"map"|"belongings"; title:string; packs:string[]; summary(d:Dock):string }
 const join=(...values:(string|undefined)[])=>values.filter(Boolean).join(" · ");
 const currencies=new Set(Intl.supportedValuesOf?.("currency"));
 function cash(value:string) {
@@ -27,14 +27,14 @@ function cash(value:string) {
   }).join(" · ");
 }
 const destinations:Destination[]=[
-  {id:"atlas-maps",title:"Atlas & Maps",packs:["travel-tactics","properties-strongholds","weather"],
+  {id:"atlas-maps",core:"map",title:"Atlas & Maps",packs:["travel-tactics","properties-strongholds","weather"],
     summary:d=>join(d.location,d.weather,d.clockEpochMs!=null ? new Date(d.clockEpochMs).toLocaleString(undefined,
       {timeZone:"UTC",hour:"numeric",minute:"2-digit"}) : undefined)},
   {id:"finances-holdings",title:"Finances, Banking & Holdings",packs:["economy-core","economy-modern-banking"],
     summary:d=>join(cash(d.spendableCash),d.cardAlert)},
   {id:"fleet-transit",title:"Fleet & Transit",packs:["vehicles"],summary:({vehicle:v})=>v ? join(v.label,
     v.fuelPct!=null ? v.fuelPct+"% fuel" : undefined,v.conditionPct!=null ? v.conditionPct+"% condition" : undefined) : "No active ride"},
-  {id:"belongings-wardrobe",title:"Belongings, Wardrobe & Stashes",packs:["outfits-edc"],summary:()=>"View belongings"},
+  {id:"belongings-wardrobe",core:"belongings",title:"Belongings, Wardrobe & Stashes",packs:["outfits-edc"],summary:()=>"View belongings"},
   {id:"orgs-governance-people",title:"Organizations, Governance & People",packs:["collectives-governance","castlife","social-reputation"],
     summary:()=>"Your organizations"},
   {id:"character-vitality-endeavors",title:"Character, Vitality & Endeavors",packs:["sheets","d20","health-vitality","combat","endeavors-crafting"],
@@ -56,7 +56,7 @@ export function mountedWorkspace<T extends {blueprintId:string;workspaceAppId?:s
   return rail.find(r=>r.workspaceAppId===id);
 }
 
-export function MyWorldQuickDock({client,head,href}:{client:PlayClient;head:number;href(id:string):string}) {
+export function MyWorldQuickDock({client,head,href}:{client:PlayClient;head:number;href(path:string):string}) {
   const dock=useRead(signal=>client.get<Dock>("/pov/quick-dock",signal),[client,head]);
   const data=dock.data;
   const badges=new Set(data?.workspaceBadges);
@@ -64,7 +64,7 @@ export function MyWorldQuickDock({client,head,href}:{client:PlayClient;head:numb
   return <section class="stack" aria-label="My World">
     <h3>My World</h3>
     {!data ? <ReadStatus {...dock} label="My World"/> : !apps.length ? <p>No workspaces are active in this world.</p> :
-      <div class="my-world">{apps.map(app=><a key={app.id} href={href(app.id)}>
+      <div class="my-world">{apps.map(app=><a key={app.id} href={href(app.core ?? "systems/"+encodeURIComponent(app.id))}>
         <strong>{app.title} ↗</strong><small>{app.summary(data)}</small>
       </a>)}</div>}
   </section>;

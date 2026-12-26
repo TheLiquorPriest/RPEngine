@@ -2,7 +2,7 @@
 import { useEffect,useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { validateViewSpec, type Action, type Args, type NodeOf, type ViewNode } from "../../blueprints/viewspec";
-import { Dialog, useView } from "./interactive-primitives";
+import { ActionButton, ActionDrawer, Dialog, useView } from "./interactive-primitives";
 import { MetricRow, ProgressBar } from "./core-primitives";
 import { CycleDial } from "./expressive-primitives";
 import { ReadStatus, useRead } from "../workshop/state";
@@ -38,8 +38,12 @@ export function ActingAs({page,change}:{page:WorkspacePage;change?:Switch}) {
   </select></label>;
 }
 export function ToolbarActions({actions}:{actions:Action[]}) {
-  const {render,readOnly}=useView();
-  return !readOnly && actions.length ? <div class="row ws-actions" role="group" aria-label="Actions">{render(actions)}</div> : null;
+  const {readOnly}=useView();
+  return !readOnly && actions.length ? <div class="ws-toolbar" role="group" aria-label="Actions">
+    {actions.map((node,index)=>node.type==="VerbForm" ?
+      <ActionDrawer key={node.verb+":"+node.triggerLabel} node={node} primary={index===0}/> :
+      <ActionButton key={node.verb+":"+node.label} node={node} primary={index===0}/>)}
+  </div> : null;
 }
 export function RowActions({actions}:{actions:Action[]}) {
   const {render,readOnly}=useView();
@@ -61,6 +65,25 @@ export function WorkspaceShell({page,change,nodes,children}:{page?:WorkspacePage
     </div>
   </section>;
 }
+// Canvas toolbars arrive as adjacent action nodes inside the selected tab.
+// Group each run in place so a later action stays beside its own content.
+function tabContents(children:ViewNode[]) {
+  const result:ViewNode[]=[];
+  let actions:Action[]|undefined;
+  for (const child of children) {
+    if (child.type==="ActionButton" || child.type==="VerbForm") {
+      if (!actions) {
+        actions=[];
+        result.push({type:"ToolbarActions",actions});
+      }
+      actions.push(child);
+    } else {
+      actions=undefined;
+      result.push(child);
+    }
+  }
+  return result;
+}
 export function TabGroup({node}:{node:NodeOf<"TabGroup">}) {
   const {render}=useView();
   const [id,select]=useState(()=>new URLSearchParams(location.hash.split("?")[1]).get("tab") ?? node.defaultTabId ?? "");
@@ -77,7 +100,7 @@ export function TabGroup({node}:{node:NodeOf<"TabGroup">}) {
         const b=e.currentTarget,bar=b.parentElement!;
         bar.scrollLeft+=b.getBoundingClientRect().left-bar.getBoundingClientRect().left-(bar.clientWidth-b.offsetWidth)/2;
       }}>{t.label}</button>)}</nav>
-    <div key={tab.id} class="stack">{render(tab.children)}</div>
+    <div key={tab.id} class="stack">{render(tabContents(tab.children))}</div>
   </section>;
 }
 function PageControls({pagination}:{pagination:NodeOf<"CardGrid">["pagination"]}) {
@@ -225,7 +248,7 @@ export function ThreadedChannelDeck({node}:{node:Deck}) {
     {(!mobile || !channel) && <nav class="stack" aria-label="Inbox">
       {!!devices.length && <label>Device<select value={device} onChange={e=>{filter(e.currentTarget.value);open("");}}>
         <option value="">All devices</option>{devices.map(d=><option value={d}>{d}</option>)}</select></label>}
-      <input type="search" aria-label="Search channels" value={term} onInput={e=>search(e.currentTarget.value)}/>
+      <input type="search" aria-label="Search channels" placeholder="Filter threads…" value={term} onInput={e=>search(e.currentTarget.value)}/>
       {channels.map(c=><button key={c.id} aria-pressed={c===channel} onClick={()=>open(c.id)}>{c.label}
         {!!c.unread && <span class="pill">{c.unread} unread</span>}</button>)}
       {!channels.length && <p>No matching conversations.</p>}

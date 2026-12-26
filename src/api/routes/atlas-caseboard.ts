@@ -73,6 +73,7 @@ async function changePin(c:Context,q:Static<typeof pinInput>|{expectedHeadSeq?:n
         // private shortcut to the first seat's default board.
         if (boardId==="default" && parent && (parent.data as {ownerEntityId:string}).ownerEntityId!==ownerEntityId) {
           board.recordId="default:"+ownerEntityId;
+          data.boardId=board.recordId;
           parent=await records.get(board);
         }
         if (!parent) {
@@ -89,7 +90,7 @@ async function changePin(c:Context,q:Static<typeof pinInput>|{expectedHeadSeq?:n
     await tx`insert into rpe_v5.rpe_caseboard_pin_shortcut
       (world_id,branch_id,pin_id,state_seq,reality_id,source_kind,source_ref,title,excerpt_md,board_id,pos_x,pos_y,created_by,deleted,created_at)
       values(${c.w},${c.b},${pinId},${headSeq},${h.r},${sourceKind},${sourceRef},${title},${excerptMd},
-        ${boardId},${posX},${posY},${createdBy},${remove},${createdAt})`;
+        ${data.boardId},${posX},${posY},${createdBy},${remove},${createdAt})`;
     return {...data,headSeq,realityId:h.r,deleted:remove};
   });
 }

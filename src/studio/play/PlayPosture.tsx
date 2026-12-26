@@ -469,7 +469,7 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
   }
   const closeDock=()=>{props.onCloseAssistant?.();open(false);};
   const showFolio=()=>{props.onCloseAssistant?.();briefing(false);open(true);};
-  const folioBody=<PovFolioDrawer visible={active && folio && !assistant} workspace={id=>worldLink("systems/"+encode(id))} {...{ worldId,branchId,seatId,owner,book,focalizer,focus,readOnly,info,veilOpen }}
+  const folioBody=<PovFolioDrawer visible={active && folio && !assistant} workspace={worldLink} {...{ worldId,branchId,seatId,owner,book,focalizer,focus,readOnly,info,veilOpen }}
     povStatus={props.povStatus} head={at} embedded={wide} outline={scene?.draft?.outline} client={pov} openClient={client}
     personas={props.personas ?? []} createCharacter={owner ? props.createCharacter : undefined}
     onOpenReceipt={props.onOpenReceipt} onSeatChange={readOnly ? undefined : props.onSeatChange} whispers={props.whispers}

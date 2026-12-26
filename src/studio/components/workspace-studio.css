@@ -80,7 +80,8 @@
 .ws-thread article { width:fit-content; max-width:90%; }
 .ws-thread article[data-outgoing="true"] { margin-inline-start:auto; border-inline-end:3px solid var(--accent); }
 .ws-thread p { white-space:pre-wrap; }
-.ws-actions { gap:8px; }
+.ws-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2); }
+.ws-toolbar > .action { max-width:100%; }
 
 .ws-spatial { min-width:0; max-width:100%; overflow-wrap:anywhere; }
 .ws-spatial :is(input,select,label,button) { max-width:100%; min-width:0; min-height:44px; white-space:normal; }

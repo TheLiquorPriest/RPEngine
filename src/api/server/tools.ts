@@ -419,7 +419,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
         const result=await inspectEpistemicDivergence(sql,{...cut,...viewer,receiptId});
         const witnesses=artifact.length ? [...Map.groupBy(artifact,m=>m.actorId)].map(([actorId,memories])=>{
           const witness=result.witnesses.find(w=>w.actorId===actorId);
-          return {actorId,clarity:witness?.clarity ?? "visual_clear",memories,perceivedText:memories[0].subjectiveText,
+          return {actorId,clarity:witness?.clarity ?? "clear",memories,perceivedText:memories[0].subjectiveText,
             beliefs:witness?.beliefs.filter(b=>b.supportingEpisodeIds.some(id=>memories.some(m=>m.episodeId===id))) ?? []};
         }) : result.witnesses;
         const heard=new Set(witnesses.map(w=>w.actorId));

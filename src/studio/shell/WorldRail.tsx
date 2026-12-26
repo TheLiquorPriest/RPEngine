@@ -29,9 +29,9 @@ function workspaces(rows:Summary[]) {
     groups.get(id)!.push(item);
   }
   return [...groups].map(([id,members])=>{
-    const primary=mountedWorkspace(members,id) ?? members[0];
+    const primary=mountedWorkspace(members,id) ?? members[0],app=showcaseFor(primary);
     return {id,primary,members:[primary,...members.filter(m=>m!==primary)],
-      title:showcaseFor(primary)?.title ?? words(primary.title,"Workspace")};
+      core:app?.core,title:app?.title ?? words(primary.title,"Workspace")};
   });
 }
 interface Props {
@@ -40,12 +40,12 @@ interface Props {
   backToPlay():void;
   seat():void;params:URLSearchParams;specId?:string;recordId?:string;
 }
-async function manifest(client:Client,base:string,at:number,cursor:string|undefined,signal:AbortSignal) {
+async function manifest(client:Client,base:string,at:number,realityId:string|undefined,cursor:string|undefined,signal:AbortSignal) {
   try {
-    const {rail}=await readWorkspaceManifest({asOfStateSeq:at,get:(path,s)=>client.get(base+path,s)},signal,cursor);
+    const {rail}=await readWorkspaceManifest({asOfStateSeq:at,realityId,get:(path,s)=>client.get(base+path,s)},signal,cursor);
     return {rail,nextCursor:null,legacy:false};
   } catch (error) { if (!(error instanceof Unavailable)) throw error; }
-  const data=await client.get<Legacy>(base+"/viewspecs/"+slot+query({asOfStateSeq:at,cursor,limit:50}),signal);
+  const data=await client.get<Legacy>(base+"/viewspecs/"+slot+query({asOfStateSeq:at,realityId,cursor,limit:50}),signal);
   if (data.asOfStateSeq!==at) throw Error("Workspace list changed");
   return {rail:data.items,nextCursor:data.nextCursor,legacy:true};
 }
@@ -61,7 +61,8 @@ export function WorldRail(props:Props) {
   const sub=section(props.sub);
   const {onNavigate}=scope,root=home(scope),base=branchPath(scope);
   const pages=usePages(),pin=useAction();
-  const list=useRead(signal=>manifest(client,base,at,pages.cursor,signal),[client,base,at,pages.cursor]);
+  const realityId=params.get("realityId") ?? undefined;
+  const list=useRead(signal=>manifest(client,base,at,realityId,pages.cursor,signal),[client,base,at,realityId,pages.cursor]);
   const key="studio:favorites:"+root+":"+(scope.seatId ?? "owner");
   const [local,set]=useState<string[]>(()=>{
     try {const stored=JSON.parse(localStorage.getItem(key) ?? "[]");return Array.isArray(stored)?stored:[];}
@@ -80,13 +81,25 @@ export function WorldRail(props:Props) {
       set(next);
     }
   }
-  const rail=workspaces(list.data?.rail ?? []).sort((a,b)=>Number(favorite(b.primary))-Number(favorite(a.primary)));
-  const [blueprint,suffix]=focus?.split(":",2) ?? [];
-  const specId=suffix || props.specId, recordId=suffix ? props.specId : props.recordId;
-  const active=sub==="systems" ? (blueprint ? rail.find(group=>group.id===blueprint ||
-    group.members.some(m=>m.blueprintId===blueprint)) ?? rail.find(g=>g.members.some(m=>m.specId===focus)) : rail[0]) : undefined;
-  const item=active?.members.find(m=>m.blueprintId===blueprint) ??
-    active?.members.find(m=>siblings(m).some(s=>s.specId===(specId ?? focus))) ?? active?.primary;
+  const groups=workspaces(list.data?.rail ?? []);
+  const rail=groups.filter(g=>!g.core).sort((a,b)=>Number(favorite(b.primary))-Number(favorite(a.primary)));
+  // The path after a Core World home still identifies a place or belonging.
+  // Resolve systems bookmarks against every mount, including the two Core homes.
+  const paired=sub==="map" || sub==="belongings";
+  const [blueprint,suffix]=paired ? [params.get("blueprintId") ?? undefined] : focus?.split(":",2) ?? [];
+  const specId=paired ? params.get("specId") ?? undefined : suffix || props.specId;
+  const recordId=suffix ? props.specId : props.recordId;
+  const active=paired ? groups.find(g=>g.core===sub) :
+    sub==="systems" ? (blueprint ? groups.find(group=>group.id===blueprint ||
+      group.members.some(m=>m.blueprintId===blueprint)) ?? groups.find(g=>g.members.some(m=>m.specId===focus)) : rail[0]) : undefined;
+  const homeSection=active?.core ?? sub;
+  const fixedView=homeSection==="map" ? "floor-plans" : "inventory";
+  const fixed=paired && (!!focus || params.get("view")===fixedView);
+  const member=active?.members.find(m=>m.blueprintId===blueprint);
+  const item=member ?? (paired && blueprint ? undefined :
+    active?.members.find(m=>siblings(m).some(s=>s.specId===(specId ?? focus))) ?? active?.primary);
+  const selected=specId ?? item?.specId;
+  const tabs=active?.members.flatMap(m=>siblings(m).map(tab=>({...tab,blueprintId:m.blueprintId}))) ?? [];
   const mounts=useRef<HTMLDivElement>(null);
   useLayoutEffect(()=>{
     const container=mounts.current,link=container?.querySelector<HTMLElement>("[aria-current]");
@@ -95,10 +108,22 @@ export function WorldRail(props:Props) {
     if (row.bottom>box.bottom) container.scrollTop+=row.bottom-box.bottom;
     else if (row.top<box.top) container.scrollTop-=box.top-row.top;
   },[active?.id,list.data]);
-  const panelVisible=item && (!specId || siblings(item).some(s=>s.specId===specId));
+  const strip=useRef<HTMLElement>(null);
+  useLayoutEffect(()=>{
+    const bar=strip.current,tab=bar?.querySelector<HTMLElement>("[aria-current]");
+    if (bar && tab && bar.scrollWidth>bar.clientWidth)
+      bar.scrollLeft+=tab.getBoundingClientRect().left-bar.getBoundingClientRect().left-(bar.clientWidth-tab.offsetWidth)/2;
+  },[fixed,item?.blueprintId,selected,list.data]);
+  const panelVisible=tabs.some(tab=>tab.blueprintId===item?.blueprintId && tab.specId===selected);
   const noSystems=!rail.length && !pages.previous && !list.data?.nextCursor;
-  function link(path:string) {
-    return root+"/world/"+path+query({asOfTurnSeq:turn,realityId:params.get("realityId") ?? undefined});
+  const lens={asOfTurnSeq:turn,realityId};
+  function link(path:string,view?:{blueprintId?:string;specId?:string;view?:string}) {
+    return root+"/world/"+path+query({...lens,...view});
+  }
+  function panelLink(blueprintId:string,specId:string) {
+    if (!active?.core) return link("systems/"+enc(blueprintId)+"/"+enc(specId));
+    return link(active.core,blueprintId===active.primary.blueprintId && specId===active.primary.specId ?
+      undefined : {blueprintId,specId});
   }
   const panel={home:root,refresh:list.refresh,turn,latest:props.latest,keyhole:props.keyhole,live:props.live};
   const unbound=!scope.seatId && !scope.veilOpen;
@@ -111,7 +136,7 @@ export function WorldRail(props:Props) {
   const picker=<nav aria-label="World" class="world-rail">
     <h2>Core World</h2>
     <div class="world-core">{core.map(([path,label])=>
-      <a key={path} href={link(path)} aria-current={sub===path?"page":undefined}>{label}</a>)}</div>
+      <a key={path} href={link(path)} aria-current={homeSection===path?"page":undefined}>{label}</a>)}</div>
     <div class="world-heading"><h2>World Systems</h2><button onClick={props.jump} aria-label="Jump to a world system">⌘K</button></div>
     {!list.data ? loading :
       noSystems ? empty :
@@ -125,39 +150,51 @@ export function WorldRail(props:Props) {
     {pin.error && <p role="alert">{explain(pin.error)}</p>}
     <PageButtons {...pages} next={list.data?.nextCursor ?? null}/>
   </nav>;
-  const body=sub==="wiki" ? <LivingWikiPosture key={focus} {...scope} asOfTurnSeq={turn} focusId={focus}/> :
-    sub==="systems" ? !list.data ? null : active && item && panelVisible ?
-      <Systems key={JSON.stringify([item.blueprintId,specId,recordId,params.get("record")])} {...props} specId={specId} recordId={recordId} item={item} members={active.members}/> :
-      noSystems ? empty :
-      <Panel {...panel} missing/> :
-    core.some(([id])=>id===sub) ? <StagePosture {...scope} {...{readOnly:!!readOnly}} client={worldClient}
+  const views=active && (active.core || tabs.length>1) &&
+    <nav ref={strip} class="world-siblings" aria-label={active.title}>
+      {tabs.map(tab=><a key={tab.blueprintId+":"+tab.specId}
+        aria-current={!fixed && tab.blueprintId===item?.blueprintId && tab.specId===selected?"page":undefined}
+        href={panelLink(tab.blueprintId,tab.specId)}>
+        {active.core==="belongings" && tab.specId==="belongings" ? "Wardrobe & stashes" : tab.title}</a>)}
+      {active.core && <a href={link(active.core,{view:fixedView})} aria-current={fixed?"page":undefined}>
+        {active.core==="map"?"Floor plans":"Items & ownership"}</a>}
+    </nav>;
+  function content() {
+    if (sub==="wiki") return <LivingWikiPosture key={focus} {...scope} asOfTurnSeq={turn} focusId={focus}/>;
+    if (sub==="systems" || paired && !fixed && (active || blueprint || specId)) {
+      if (!list.data) return null;
+      if (!active && sub==="systems" && noSystems) return empty;
+      if (!item || !panelVisible) return <Panel {...panel} missing/>;
+      return <Systems key={JSON.stringify([item.blueprintId,selected,recordId,params.get("record"),params.get("tab")])}
+        {...props} specId={selected} recordId={recordId} item={item} panelLink={panelLink}/>;
+    }
+    if (paired && !fixed && !list.data && !list.error) return null;
+    if (!core.some(([id])=>id===sub)) return null;
+    if (unbound && sub==="belongings") return <Panel {...panel} seat={props.seat}/>;
+    return <StagePosture {...scope} readOnly={!!readOnly} client={worldClient}
       subRoute={sub==="belongings"?"conservation":sub} focusId={focus} onStepIntoSeat={enter}
-      onNavigate={(route,id)=>onNavigate(worldRoute(root,route,id)+query({asOfTurnSeq:turn}))}/> : null;
+      onNavigate={(route,id)=>onNavigate(worldRoute(root,route,id)+query(lens))}/>;
+  }
   return <><div class="world-return"><button onClick={props.backToPlay}>← Back to Play</button></div>
   <div class={"world-frame"+(sub?" selected":"")}>
     {picker}
-    {sub && <div class="world-body">
-      <a class="world-up" href={root+"/world"+query({asOfTurnSeq:turn})}>← World · {words(active?.title ?? "",""+(core.find(([id])=>id===sub)?.[1] ?? "World Systems"))}</a>
-      {sub==="systems" && !list.data && <div class="world-error">{loading}</div>}
-      {unbound && sub==="belongings" ? <Panel {...panel} seat={props.seat}/> :
-        body}
+    {sub && <div class={views?"world-body stack":"world-body"}>
+      <a class="world-up" href={root+"/world"+query(lens)}>← World · {core.find(([id])=>id===homeSection)?.[1] ?? active?.title ?? "World Systems"}</a>
+      {views}
+      {!list.data && (sub==="systems" || paired && !fixed) && <div class="world-error">{loading}</div>}
+      {content()}
     </div>}
   </div></>;
 }
 
-function Systems({client,scope,item,members,at,readOnly,params,refresh,...rest}:Props & {item:Summary;members:Summary[]}) {
+function Systems({client,scope,item,panelLink,at,readOnly,params,refresh,...rest}:Props & {
+  item:Summary;panelLink(blueprintId:string,specId:string):string;
+}) {
   const base=branchPath(scope),root=home(scope);
   const pages=usePages(),showReceipt=useContext(Receipts);
   const [term,search]=useState("");
   const [receipt,inspect]=useState<string>();
-  const tabs=members.flatMap(m=>siblings(m).map(tab=>({...tab,blueprintId:m.blueprintId})));
   const selected=rest.specId ?? item.specId;
-  const strip=useRef<HTMLElement>(null);
-  useLayoutEffect(()=>{
-    const bar=strip.current,tab=bar?.querySelector<HTMLElement>("[aria-current]");
-    if (bar && tab && bar.scrollWidth>bar.clientWidth)
-      bar.scrollLeft+=tab.getBoundingClientRect().left-bar.getBoundingClientRect().left-(bar.clientWidth-tab.offsetWidth)/2;
-  },[selected]);
   const record=rest.recordId ?? params.get("record"),table=params.get("table");
   const realityId=params.get("realityId") ?? undefined,entityId=params.get("entityId") ?? undefined;
   const read=useRead(async(signal):Promise<Workspace>=>{
@@ -204,18 +241,12 @@ function Systems({client,scope,item,members,at,readOnly,params,refresh,...rest}:
   const title=words(result?.spec?.title ?? item.title,"World system");
   const ledger=result?.spec?.workspace && result.spec.nodes.some(node=>node.type==="LedgerTable");
   return <section class="stack" title={readOnly}>
-    {tabs.length>1 && <nav ref={strip} class="world-siblings" aria-label={words(item.title,"Workspace")}>
-      {tabs.map(tab=><a key={tab.blueprintId+":"+tab.specId} aria-current={tab.blueprintId===item.blueprintId && tab.specId===selected?"page":undefined}
-        href={root+"/world/systems/"+enc(tab.blueprintId)+"/"+enc(tab.specId)+
-          query({asOfTurnSeq:rest.turn,realityId:params.get("realityId") ?? undefined})}>{tab.title}</a>)}
-    </nav>}
     <h1>{title}</h1>
-    {!item.viewSpec && !record && !ledger && (result || term) && <label>Search {title}<input type="search" value={term} onInput={e=>{
+    {!item.viewSpec && !record && !ledger && (result || term) && <label class="row">Search {title}<input type="search" value={term} onInput={e=>{
       pages.reset();search(e.currentTarget.value);
     }}/></label>}
     {!result ? <Panel {...panel} error={read.error} missing={read.error instanceof Unavailable}/> : <>
-      {record ? <Dialog drawer title={title} close={()=>scope.onNavigate(root+"/world/systems/"+enc(item.blueprintId)+"/"+enc(selected)+
-        query({asOfTurnSeq:rest.turn,realityId:params.get("realityId") ?? undefined}))}>
+      {record ? <Dialog drawer title={title} close={()=>scope.onNavigate(panelLink(item.blueprintId,selected))}>
         {result.items?.length===0 ? <Panel {...panel} missing/> : <div data-table={table}>{workspace}</div>}
       </Dialog> : <>
         {result.items?.length===0 && !pages.previous && term && <p>No matching records</p>}

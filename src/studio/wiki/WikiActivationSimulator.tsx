@@ -132,19 +132,19 @@ export function WikiActivationSimulator({ base, lens, open, head, titles }: {
   return <section class="wiki-tester">
     <div class="stack wiki-card">
     <h3>Activation Tester</h3>
-    <label class="stack">Sample beat<textarea rows={5} value={draft.sampleText} onInput={e=>update({sampleText:e.currentTarget.value})}/></label>
+    <label class="stack">Sample beat<textarea rows={3} value={draft.sampleText} onInput={e=>update({sampleText:e.currentTarget.value})}/></label>
     <div class="row">
       <button aria-expanded={choosing==="place"} onClick={()=>choose(choosing==="place" ? undefined : "place")}>
         {draft.place ? "Place · "+words(draft.place.displayName,"Selected place") : "Choose a place"}</button>
       {draft.place && <button onClick={()=>update({place:undefined})}>Clear place</button>}
+      <button aria-expanded={choosing==="present"} onClick={()=>choose(choosing==="present" ? undefined : "present")}>
+        Present in this beat ({draft.presentEntityIds.length})</button>
     </div>
     {choosing==="place" && head!=null && <Subjects {...{base,lens,head}} kinds="place" pickPlace
       selected={draft.place ? [draft.place.entityId] : []} change={(_,place)=>{update({place});choose(undefined);}}/>}
-    <button aria-expanded={choosing==="present"} onClick={()=>choose(choosing==="present" ? undefined : "present")}>
-      Present in this beat ({draft.presentEntityIds.length})</button>
     {choosing==="present" && head!=null && <Subjects {...{base,lens,head}} selected={draft.presentEntityIds}
       change={presentEntityIds=>update({presentEntityIds})}/>}
-    <label class="stack">Prior turns<textarea rows={3} value={draft.prior} onInput={e=>update({prior:e.currentTarget.value})}/>
+    <label class="stack">Prior turns<textarea rows={2} value={draft.prior} onInput={e=>update({prior:e.currentTarget.value})}/>
       <small>One turn per line, newest first. Leave blank to use recent story turns.</small></label>
     <label><input type="checkbox" checked={automatic} onChange={e=>{live(e.currentTarget.checked);test(undefined);pages.reset();}}/>Update while typing</label>
     <button class="primary" disabled={head==null || !draft.sampleText.trim() || !!sample && !result && !matches.error} onClick={()=>{

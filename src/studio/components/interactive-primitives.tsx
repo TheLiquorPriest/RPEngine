@@ -156,7 +156,7 @@ function useChange() {
   return { run, busy, result, receipt, begin, reason };
 }
 
-function Shortcut({node}:{node:NodeOf<"ActionButton">}) {
+function Shortcut({node,primary}:{node:NodeOf<"ActionButton">;primary?:boolean}) {
   const {host,readOnly}=useView(),s=node.shortcut!;
   const [error,fail]=useState("");
   const {branchId,worldId,seatId,veil}=host;
@@ -180,17 +180,17 @@ function Shortcut({node}:{node:NodeOf<"ActionButton">}) {
     }
     throw Error("Open this workspace in Studio to continue.");
   }
-  return <><button type="button" onClick={()=>void go().catch(e=>fail(explain(e)))}>{node.label}</button>{error && <p role="alert">{error}</p>}</>;
+  return <><button class={primary?"primary":undefined} type="button" onClick={()=>void go().catch(e=>fail(explain(e)))}>{node.label}</button>{error && <p role="alert">{error}</p>}</>;
 }
-export function ActionButton({ node }: { node: NodeOf<"ActionButton"> }) {
+export function ActionButton({ node,primary }: { node: NodeOf<"ActionButton">;primary?:boolean }) {
   const {workspace}=useView();
-  if (node.shortcut) return <Shortcut node={node}/>;
-  if (workspace || node.inspection) return <ActionDrawer node={{type:"VerbForm",inspection:node.inspection,triggerLabel:node.label,title:node.confirm?.title ?? node.label,
+  if (node.shortcut) return <Shortcut node={node} primary={primary}/>;
+  if (workspace || node.inspection) return <ActionDrawer primary={primary} node={{type:"VerbForm",inspection:node.inspection,triggerLabel:node.label,title:node.confirm?.title ?? node.label,
     inputSchemaRef:node.verb,verb:node.verb,audience:node.audience,fields:[],previewMode:"dry_run",submitLabel:node.label,
     defaults:node.args}} description={node.confirm?.body}/>;
-  return <DirectButton node={node}/>;
+  return <DirectButton node={node} primary={primary}/>;
 }
-function DirectButton({ node }: { node: NodeOf<"ActionButton"> }) {
+function DirectButton({ node,primary }: { node: NodeOf<"ActionButton">;primary?:boolean }) {
   const [open, setOpen] = useState(false);
   const { busy, result, run, reason } = useChange();
   useEffect(()=>{if (reason) setOpen(false);},[reason]);
@@ -201,7 +201,7 @@ function DirectButton({ node }: { node: NodeOf<"ActionButton"> }) {
   };
   const caption = busy ? <><span class="spinner" /> Saving…</> : node.label;
   return <div class="action">
-    <button class={node.variant} type="button" aria-busy={busy} disabled={busy || !!reason} title={reason}
+    <button class={primary==null ? node.variant : primary ? "primary" : "secondary"} type="button" aria-busy={busy} disabled={busy || !!reason} title={reason}
       onClick={() => confirm ? setOpen(true) : invoke()}>{caption}</button>
     {open && !reason && confirm && <Dialog busy={busy} title={confirm.title} close={() => setOpen(false)}>
       <p>{confirm.body}</p>
@@ -476,7 +476,7 @@ function ready(fields: Field[], args: FormArgs) {
   });
 }
 
-export function ActionDrawer({ node,description }: { node: NodeOf<"VerbForm">;description?:string }) {
+export function ActionDrawer({ node,description,primary=true }: { node: NodeOf<"VerbForm">;description?:string;primary?:boolean }) {
   const { host,workspace } = useView();
   const token=(field:Field)=>field.autoBind ?? (node.audience==="pov_actor" &&
     ["actorEntityId","actorId","entityId","observerEntityId","senderEntityId","proposerEntityId"].includes(field.key) ? "$povEntityId" : undefined);
@@ -550,7 +550,7 @@ export function ActionDrawer({ node,description }: { node: NodeOf<"VerbForm">;de
   }, [open, host, args, node, key, dry, valid, change.receipt, change.reason]);
   const disabled = !!change.reason || change.busy || !valid || (dry && !current?.summary);
   return <div class="action">
-    <button class="primary" disabled={!!change.reason || change.busy} title={change.reason} onClick={() => {
+    <button class={primary?"primary":undefined} disabled={!!change.reason || change.busy} title={change.reason} onClick={() => {
       change.begin();
       setArgs(defaults());
       setTrial(undefined);
