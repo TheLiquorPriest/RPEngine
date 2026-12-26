@@ -449,7 +449,7 @@ function Saved({ client, saved, dismiss }: { client: StudioClient; saved: Change
 
 type Decision = "approve" | "deny";
 function Review({ row, checked, toggle, conflict, disabled, decide, working, error }: {
-  row: Request; checked: boolean; toggle(checked: boolean): void; conflict?: string;
+  row: Request; checked: boolean; toggle?(checked: boolean): void; conflict?: string;
   disabled: boolean; decide(choice: Decision): void; working?: Decision; error?: unknown;
 }) {
   const diffs = row.beforeAfterDiff;
@@ -472,7 +472,7 @@ function Review({ row, checked, toggle, conflict, disabled, decide, working, err
   return <article class="sys-line stack mcp-request">
     <div class="row">
       <h3>{client}</h3>
-      {!!diffs?.length && <label class="row mcp-select">
+      {toggle && !!diffs?.length && <label class="row mcp-select">
         <input type="checkbox" checked={checked} disabled={disabled} aria-label={"Select request from " + client} aria-describedby={description}
           onChange={e => toggle(e.currentTarget.checked)} />Select
       </label>}
@@ -496,12 +496,13 @@ function ConfirmBatch({ client, requestIds, changed, close, complete }: {
   const action = useAction();
   const n = requestIds.length;
   return <Dialog title="Approve pending changes" close={close} busy={action.busy}>
-    <p>Approve {n} pending changes? Each change keeps its own Undo receipt.</p>
+    <p>{n === 1 ? "Approve 1 pending change? It keeps its own Undo receipt." :
+      `Approve ${n} pending changes? Each change keeps its own Undo receipt.`}</p>
     {changed && !action.busy && <p role="alert">The queue changed. Cancel and review your selection again.</p>}
     <div class="row">
       <button class="primary" disabled={changed || action.busy} onClick={() => action.run(async () => {
         complete(await client.write<BatchApproveResult>(pending + "/batch-approve", { requestIds }), n);
-      })}>{action.busy ? "Approving…" : `Approve ${n} changes`}</button>
+      })}>{action.busy ? "Approving…" : `Approve ${n} ${n === 1 ? "change" : "changes"}`}</button>
       <button disabled={action.busy} onClick={close}>Cancel</button>
     </div>
     <Problem error={action.error} />
@@ -526,6 +527,7 @@ function PendingRequests({ client }: { client: StudioClient }) {
   const eligible = rows.filter(row => row.beforeAfterDiff?.length).map(row => row.requestId);
   const selectedIds = eligible.filter(key => selected.has(key));
   const n = eligible.length, k = selectedIds.length;
+  const showBatch = n >= 2;
   const disabled = action.busy || !!confirm;
   useEffect(() => {
     if (!inbox) return;
@@ -572,8 +574,11 @@ function PendingRequests({ client }: { client: StudioClient }) {
         ? "This request is no longer pending." : "The change couldn’t be applied. Review the latest values before approving."));
     }
     const partial = conflictCount > 0 || approvedCount !== total;
-    const message = partial ? `Approved ${approvedCount} of ${total} requests.` : `Approved all ${approvedCount} requests.`;
-    announce({ message: message + (conflictCount ? " Review the remaining conflicted items below." : ""), partial });
+    const message = total === 1 ? (partial ? "The request wasn’t approved." : "Approved 1 request.") :
+      partial ? `Approved ${approvedCount} of ${total} requests.` : `Approved all ${approvedCount} requests.`;
+    const followUp = conflictCount === 1 ? " Review the conflict below." :
+      conflictCount ? " Review the remaining conflicted items below." : "";
+    announce({ message: message + followUp, partial });
     finish(saved.map(r => r.requestId), saved, messages);
     ask(undefined);
   }
@@ -582,20 +587,21 @@ function PendingRequests({ client }: { client: StudioClient }) {
     <small>Review the proposed changes before granting a connected tool permission to apply them.</small>
     {report && <div role="status" class="callout" data-tone={report.partial ? "warn" : "pos"}>{report.message}</div>}
     {inbox ? <>
-      {!rows.length ? <p>Requests for your approval will appear here.</p> : <div class="row mcp-batch">
-        <button disabled={!n || disabled} onClick={() => select(new Set(eligible))}>Select all on page ({n})</button>
+      {!rows.length && <p>Requests for your approval will appear here.</p>}
+      {showBatch && <div class="row mcp-batch">
+        <button disabled={disabled} onClick={() => select(new Set(eligible))}>Select all on page ({n})</button>
         <button disabled={!k || disabled} onClick={() => select(new Set())}>Clear</button>
         <button class="primary" aria-haspopup="dialog" disabled={!k || disabled} onClick={() => ask(selectedIds)}>
           {k > 0 && k === n ? `Approve All on Page (${n})` : `Approve Selected (${k})`}
         </button>
       </div>}
       {rows.map(row => <Review key={row.requestId} row={row} checked={selected.has(row.requestId)}
-        conflict={conflicts.get(row.requestId)} disabled={disabled} toggle={checked => select(old => {
+        conflict={conflicts.get(row.requestId)} disabled={disabled} toggle={showBatch ? checked => select(old => {
           const next = new Set(old);
           if (checked) next.add(row.requestId);
           else next.delete(row.requestId);
           return next;
-        })}
+        }) : undefined}
         decide={choice => decide(row.requestId, choice)}
         working={action.busy && decision?.requestId === row.requestId ? decision.choice : undefined}
         error={decision?.requestId === row.requestId ? action.error : undefined} />)}

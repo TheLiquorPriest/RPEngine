@@ -1,4 +1,4 @@
-// UX-SPEC §§4.3 and 7.5. Keep the writer's rule list separate from its Worldbuilder controls.
+// UX-SPEC §§4.3 and 7.4. Keep the writer's rule list separate from its Worldbuilder controls.
 import type { BlueprintGranularity } from "../../kernel/types";
 import { displayText } from "../components";
 import type { Blueprint, ConfigChange } from "./client";
@@ -13,6 +13,12 @@ function health(rule: Blueprint) {
     : rule.granularity === "off" ? "Off" : "Active";
 }
 
+export function BlueprintUpdate({ rule }: { rule: Blueprint }) {
+  if (!rule.upgradeAvailable) return null;
+  const version = words(rule.latestSemver ?? "", "");
+  return <span class="pill" data-tone="warn">Update available{version && " · v" + version}</span>;
+}
+
 export function BlueprintRoster({ rules, selected, onSelect }: {
   rules: readonly Blueprint[]; selected?: string; onSelect(rule: Blueprint): void;
 }) {
@@ -21,6 +27,7 @@ export function BlueprintRoster({ rules, selected, onSelect }: {
       onClick={() => onSelect(rule)}>
       <strong>{rule.favoritePinned && "★ "}{words(rule.title, "World rule")}</strong>
       <span>v{words(rule.semver, "Unknown")} · {rule.bestiary.length} {rule.bestiary.length === 1 ? "stencil" : "stencils"}</span>
+      <BlueprintUpdate rule={rule} />
       <span class="forge-health" data-tone={rule.hooks.some(h => h.paused) || rule.verbs.some(v => v.paused) ? "warn" :
         rule.mounted && rule.granularity !== "off" ? "pos" : undefined}>{health(rule)}</span>
     </button>)}

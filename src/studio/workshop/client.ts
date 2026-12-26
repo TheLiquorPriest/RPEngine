@@ -23,6 +23,8 @@ export interface Blueprint extends BlueprintDraft, BlueprintConfig {
   title: string;
   summary: string;
   mounted: boolean;
+  upgradeAvailable?: boolean;
+  latestSemver?: string;
   clauses: readonly string[];
   hooks: readonly { id: string; label: string; paused: boolean }[];
   verbs: readonly { verb: string; label: string; audience: BlueprintAudience; paused?: boolean; defaults?: Args }[];
@@ -107,6 +109,9 @@ export interface ForgeHost extends Pick<ViewHost, "worldId" | "branchId" | "veil
 }
 export interface WorkshopForgeClient {
   listBlueprints(cursor?: string, signal?: AbortSignal): Promise<KeysetPageReply<Blueprint>>;
+  upgradeFirstParty(): Promise<{
+    upgraded: { blueprintId: string; fromSemver: string; toSemver: string; headSeq: number; receiptId?: string }[];
+  }>;
   updateConfig(bpId: string, change: ConfigChange): Promise<Blueprint>;
   getViewSpecs(slot: ViewSpecV2HostSlot, cursor?: string, signal?: AbortSignal, blueprintId?: string): Promise<KeysetPageReply<BoundView>>;
   invokeVerb(bpId: string, verb: string, input: { args: Args; dryRun?: boolean; expectedHeadSeq?: number },
@@ -130,6 +135,7 @@ export function createHttpWorkshopClient(baseUrl: string, worldId: string, branc
   const page = (cursor?: string) => cursor ? "?cursor=" + id(cursor) : "";
   return {
     listBlueprints: (cursor, signal) => http.get(blueprints + page(cursor), signal),
+    upgradeFirstParty: () => http.write(blueprints + "/upgrade-first-party", {}),
     updateConfig: (bpId, change) => http.write(blueprints + "/" + id(bpId) + "/config", change, undefined, "PATCH"),
     getViewSpecs: (slot, cursor, signal, blueprintId) => {
       const query = new URLSearchParams();

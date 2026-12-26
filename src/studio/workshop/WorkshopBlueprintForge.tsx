@@ -1,9 +1,9 @@
-// UX-SPEC §§4.3 and 7.5. A single review replaces the workbench until the user
+// UX-SPEC §§4.3 and 7.4. A single review replaces the workbench until the user
 // returns to the draft or finishes with the receipt. Each branch client owns its drafts.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Dialog } from "../components";
 import type { Blueprint, BlueprintDraft, ConfigChange, EvolutionPreview, ForgeHost, WorkshopForgeClient } from "./client";
-import { BlueprintRoster, BlueprintControls } from "./BlueprintRoster";
+import { BlueprintRoster, BlueprintControls, BlueprintUpdate } from "./BlueprintRoster";
 import { beginDraft, BlueprintWorkbench, MountedView } from "./BlueprintWorkbench";
 import { DryRunSandbox } from "./DryRunSandbox";
 import { FrictionSeedPanel } from "./FrictionSeedPanel";
@@ -15,16 +15,17 @@ import { PageButtons, ReadStatus, useAction, usePages, useRead, useRevision } fr
 const depths = ["Writer", "How this rule works", "View Blueprint Code"] as const;
 type Depth = typeof depths[number];
 type Review = { draft: BlueprintDraft; preview: EvolutionPreview };
+type Upgrade = { state: "pending" } | { state: "done"; message: string } | { state: "failed"; error: unknown };
 export interface WorkshopBlueprintForgeProps {
   client: WorkshopForgeClient;
   host: ForgeHost;
   initialBlueprintId?: string;
 }
 
-function Writer({ rule, host, onDraft }: {
-  rule: Blueprint; host: ForgeHost; onDraft(draft: BlueprintDraft): void;
+function Writer({ rule, host, instructions, onDraft }: {
+  rule: Blueprint; host: ForgeHost; instructions: Map<string, string>; onDraft(draft: BlueprintDraft): void;
 }) {
-  const [text, write] = useState("");
+  const [text, write] = useState(() => instructions.get(rule.blueprintId) ?? "");
   const ask = useAction();
   return <form class="stack" onSubmit={e => {
     e.preventDefault();
@@ -38,7 +39,10 @@ function Writer({ rule, host, onDraft }: {
     <h3>Blueprint Architect</h3>
     <div class="forge-ask">
       <label>Describe a change to this rule…
-        <textarea rows={2} required value={text} disabled={ask.busy} onInput={e => write(e.currentTarget.value)} />
+        <textarea rows={2} required value={text} disabled={ask.busy} onInput={e => {
+          instructions.set(rule.blueprintId, e.currentTarget.value);
+          write(e.currentTarget.value);
+        }} />
       </label>
       <button class="primary" disabled={ask.busy || !text.trim()} type="submit">
         {ask.busy ? "Preparing draft…" : "Draft change"}
@@ -81,10 +85,14 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
   }
   // Keep local rules that don't exist on the server yet when changing pages.
   function clearCache() {
-    store(previous => new Map([...previous].filter(([id, item]) => !item.mounted && editors.has(id))));
+    store(previous => new Map([...previous].filter(([id, item]) => !item.mounted && location.current.editors.has(id))));
   }
+  // A roster refresh temporarily unmounts the writer. Keep unsent text with the branch's drafts.
+  const instructions = useRef(new Map<string, string>());
   const [editors, setEditors] = useState(new Map<string, ReturnType<typeof beginDraft>>());
   const [pending, setPending] = useState<{ rule: Blueprint; draft: BlueprintDraft }>();
+  const [upgrade, setUpgrade] = useState<Upgrade>();
+  const upgrading = upgrade?.state === "pending";
   const [updating, setUpdating] = useState(false);
   const [failure, setFailure] = useState<{ id: string; error: unknown }>();
   const saving = useRef(false);
@@ -96,23 +104,43 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
   if (entries) for (const item of saved.values()) {
     if (!entries.some(row => row.blueprintId === item.blueprintId)) entries.push(item);
   }
+  const hasUpdates = entries?.some(entry => entry.mounted && entry.upgradeAvailable === true);
   const find = (id: string) => entries?.find(item => item.blueprintId === id) ?? saved.get(id);
   const rule = selected ? find(selected) : entries?.[0];
   const editor = useMemo(() => rule && depth === "View Blueprint Code"
     ? editors.get(rule.blueprintId) ?? beginDraft(rule) : undefined, [rule, depth, editors]);
   const location = useRef({ notes, rule, depth, editors, review });
   location.current = { notes, rule, depth, editors, review };
-  async function update(id: string, change: ConfigChange) {
+  // A settings write can also upgrade a mount. Serialize both paths before caching a response.
+  async function save(change: () => Promise<void>) {
     if (saving.current) throw Error("A change is still in progress");
     saving.current = true;
     setUpdating(true);
     setFailure(undefined);
     try {
-      setSaved(await client.updateConfig(id, change));
+      await change();
     } finally {
       setUpdating(false);
       saving.current = false;
     }
+  }
+  function update(id: string, change: ConfigChange) {
+    return save(async () => setSaved(await client.updateConfig(id, change)));
+  }
+  function refreshBlueprints(result?: Upgrade) {
+    setUpgrade(result);
+    clearCache();
+    list.refresh();
+  }
+  function upgradeBuiltIns() {
+    if (saving.current) return;
+    void save(async () => {
+      setUpgrade({ state: "pending" });
+      const { upgraded } = await client.upgradeFirstParty();
+      const n = upgraded.length;
+      refreshBlueprints({ state: "done", message: n === 0 ? "All built-in systems are up to date." :
+        `Upgraded ${n} built-in ${n === 1 ? "system" : "systems"}.` });
+    }).catch(error => setUpgrade({ state: "failed", error }));
   }
 
   function focus() {
@@ -131,9 +159,14 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
   }
   function install(target: Blueprint, draft: BlueprintDraft) {
     setPending(undefined);
-    setSaved(target);
+    // A draft requested before an upgrade can arrive after the new roster.
+    if (!target.mounted) setSaved(target);
     setEditors(previous => new Map(previous).set(target.blueprintId, beginDraft(draft)));
     open(target, "View Blueprint Code");
+    if (target.mounted && !find(target.blueprintId)) {
+      pages.reset();
+      seek(target.blueprintId);
+    }
   }
   function receive(target: Blueprint, draft: BlueprintDraft) {
     const current = location.current;
@@ -156,6 +189,11 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
   const title = rule && words(rule.title, "World rule");
   return <section class="forge stack" aria-label="Blueprint Forge">
     <div class="forge-heading row">
+      {(hasUpdates || upgrading) && <div class="row">
+        <button class="primary" type="button" disabled={updating} onClick={upgradeBuiltIns}>
+          {upgrading ? "Upgrading built-in systems…" : "Upgrade built-in systems"}
+        </button>
+      </div>}
       {!review && <>
         <button class="forge-list-toggle" aria-expanded={roster} onClick={() => toggle(value => !value)}>Blueprints</button>
         <button aria-pressed={notes} onClick={() => {
@@ -164,6 +202,12 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
         }}>Friction notes</button>
       </>}
     </div>
+    {upgrade?.state === "done" && <p role="status" data-tone="pos">{upgrade.message}</p>}
+    {upgrade?.state === "failed" && <div class="stack">
+      <ForgeError actions={actions} error={upgrade.error} />
+      <div class="row"><button disabled={updating} onClick={() => refreshBlueprints()}>Verify Status</button></div>
+    </div>}
+    {(notes || review) && !!list.error && <ReadStatus {...list} label="Blueprints" />}
     {pending && !review && <Dialog title={"Open the new draft for " + words(pending.rule.title, "this rule") + "?"}
       close={() => setPending(undefined)}>
       {editors.has(pending.rule.blueprintId) && <p>Your current edits to this rule will be replaced by the new draft.</p>}
@@ -177,7 +221,7 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
     <div class="forge-layout" data-roster={String(!review && roster)}>
       {!review && <aside class="stack forge-library">
         <div class="row"><h3>Blueprints</h3>
-          <button class="ghost" disabled={updating} onClick={() => { clearCache(); list.refresh(); }}>Refresh</button>
+          <button class="ghost" disabled={updating} onClick={() => refreshBlueprints()}>Refresh</button>
         </div>
         {!seeking && entries && <BlueprintRoster rules={entries} selected={notes ? undefined : rule?.blueprintId}
           onSelect={item => open(item, "Writer")} />}
@@ -219,6 +263,7 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
           <>
             <div class="row forge-name"><h2>{title}</h2>
               <span class="pill">v{words(rule.semver, "Unknown")}</span>
+              <BlueprintUpdate rule={rule} />
               <small>{rule.mounted ? rule.granularity === "off" ? "Off" : "Active" : "Available"}</small>
             </div>
             <p class="forge-summary">{words(rule.summary, "Review how this rule shapes play.")}</p>
@@ -226,7 +271,8 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
               {depths.map(name => <button aria-pressed={name === depth} onClick={() => choose(name)}>{name}</button>)}
             </nav>
             {depth === "Writer" ? <>
-              <Writer key={rule.blueprintId} rule={rule} host={host} onDraft={draft => receive(rule, draft)} />
+              <Writer key={rule.blueprintId} rule={rule} host={host} instructions={instructions.current}
+                onDraft={draft => receive(rule, draft)} />
               <MountedView key={rule.blueprintId} rule={rule} {...common} />
             </> : depth === "How this rule works" ? <>
               <details open class="forge-settings"><summary>Rule settings and approvals</summary>
