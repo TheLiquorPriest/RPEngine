@@ -93,12 +93,12 @@ The grant's seat and mounted packs determine which entries appear. A missing too
 | --- | --- |
 | `blueprints.list_catalog` | Inspect mounted and available first-party Blueprint packs, current vs. latest versions, and `upgradeAvailable` status. |
 | `blueprints.configure_mount` | Mount a built-in Blueprint pack or update its granularity, enabled flag, paused hooks/verbs, or approval policies. |
-| `blueprints.upgrade_first_party_mounts` | Upgrade eligible mounted first-party Blueprints (`2.0.0 -> 2.1.x`, `1.0.0 -> 1.0.1`, etc.) in topological dependency order and refresh tool discovery. |
+| `blueprints.upgrade_first_party_mounts` | Upgrade eligible mounted first-party Blueprints (`2.0.0 -> 2.1.x`, etc.) in topological dependency order and refresh tool discovery. |
 | `blueprints.list_workspaces` | Inspect mounted workspace panels and available views. |
 | `blueprints.read_pov_quick_dock` | Read the current point-of-view summary and relevant workspace badges. |
 | `blueprints.query_records` | Select `blueprintId`, `tableId`, and a lens (`$povEntityId` or `gm_steward`). |
 | `blueprints.invoke_verb` | Supply `blueprintId`, `verb`, and `args` for a discovered verb. Observe the pack's approval policy as well as grant consent. |
-| `bp.<packId>.<verbId>` | Each enabled, unpaused verb available to the seat also accepts its own arguments directly (including `bp.economy-core.update_account` for steward account edits/freeze/zero-balance close and `bp.economy-modern-banking.retire_payroll_profile` for retiring payroll profiles and linked schedules). |
+| `bp.<packId>.<verbId>` | Each enabled, unpaused verb available to the seat also accepts its own arguments directly (including `bp.economy-core.update_account` for steward account edits/freeze/zero-balance close and `bp.economy-modern-banking.retire_payroll_profile`, which retires payroll profiles and stops their linked scheduled payment by default unless `retireLinkedRecurringFlow: false` is passed). |
 | `blueprints.list_atlas_layers` | Find mounted map layers, geometry fields, and fog policies. |
 | `blueprints.upsert_map_pin` | Place or move an `entityId` with a world `pose` in the selected reality. |
 | `blueprints.pin_to_caseboard` | Pin a chronicle beat, diegetic artifact, article, entity, or manual note with its source and title. |

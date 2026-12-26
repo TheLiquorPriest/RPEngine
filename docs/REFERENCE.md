@@ -263,7 +263,7 @@ Keep contacts, send messages and follow the news on your devices.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `comms-media` `1.0.1` |
+| Identity | `comms-media` `1.0.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
