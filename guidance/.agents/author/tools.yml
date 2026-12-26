@@ -5,6 +5,7 @@ tools:
   - epistemic_query
   - canon_check
   - canon_read
+  - curate_activated_canon
   - write_reply
   - reply_edit
   - reply_release
