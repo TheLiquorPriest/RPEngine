@@ -1,8 +1,9 @@
 // CORE §15.4, API §13.1 and UX §13.3. The board stores only its owner's notes and links.
 import { arr, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { entity, guestTools, integer, natural, record } from "../economy-core/authoring";
 import { rules, verb } from "../sheets/authoring";
 import type { PackV53Meta } from "../v53-domain";
@@ -15,6 +16,7 @@ const boardAuthority = {
 } as const;
 
 const v54 = {
+  studioBindings: STUDIO_BINDINGS,
   actorBriefProjectors: [{
     slot: "custom_pressure", customSlotKey: "open_contradiction", label: "Open contradiction", tableId: "working_hypotheses",
     matchMode: "owner", includeStatuses: ["hunch", "working_theory"], excludeStatuses: ["confirmed", "refuted", "archived"],
@@ -61,7 +63,7 @@ const hypothesis = obj({ ...parent, ...theory, hypothesisId: text });
 const refs = [record("boardId","case_boards","cascade"),entity("ownerEntityId")];
 const index = { ownerEntityId: "ownerEntityId", parentRecordId: "boardId" };
 
-export const investigationsMysteriesBlueprint = definePackV53({
+export const investigationsMysteriesBlueprint = definePackV54({
   ...rules(id,"Investigations","Pin clues, connect accounts and examine your own theories."),
   components: [], guestSource: guestTools + investigationSource,
   tables: [

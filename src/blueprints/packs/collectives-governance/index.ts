@@ -2,9 +2,10 @@
 // Appointments project their powers into the kernel's office relations.
 import { arr, bool, int, nullable, num, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
 import { authorityGrantKindSchema, authorityGrantSchema } from "../../../kernel/types";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { bps, entity, guestTools, integer, link, names, natural, positive, record, verb } from "../economy-core/authoring";
 import { guidanceFragments } from "../sheets/authoring";
 import { mapGeometry, mapGuestHelper, OFFICE_AUTHORITY_GRANTS, officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
@@ -62,6 +63,7 @@ const motion = obj({
 });
 
 const collectivesGovernanceV54 = {
+  studioBindings: STUDIO_BINDINGS,
   authorityProvider: {
     officeTableId: "offices", holderField: "holderEntityId", collectiveField: "collectiveEntityId",
     grantsField: "authorityGrants", validUntilField: "validUntilClockMs", activeStatuses: ["filled", "active"],
@@ -120,7 +122,7 @@ export const collectivesGovernanceV53Meta: PackV53Meta = {
 };
 export { collectivesGovernanceV53Meta as v53Meta };
 
-export const collectivesGovernanceBlueprint = definePackV53({
+export const collectivesGovernanceBlueprint = definePackV54({
   id:"collectives-governance",semver:"2.2.0",title:"Collectives & Orgs",dependencies:[],
   description:"Set voting rules, appoint officers and track decisions for a group.",
   defaultGranularity:"detailed",defaultRuleBindingPolicy:"log_and_reconcile",

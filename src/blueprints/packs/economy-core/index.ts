@@ -1,9 +1,10 @@
 // CORE §§3.3, 9.1–9.3, 15.6.6. One currency and scale per account, with append-only
 // paired postings and separate schedules and interests in property.
 import { arr, bool, int, map, nullable, num, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { bps, entity, guestTools, integer, link, names, natural, positive, record, verb } from "./authoring";
 import { officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { books } from "./ledger";
@@ -117,6 +118,7 @@ const accountAuthority = {
 } as const;
 
 const economyCoreV54 = {
+  studioBindings: STUDIO_BINDINGS,
   periodSchedules: [{
     scheduleId: "payday_1_15", event: "onPeriodTick", cadence: "payday_1_15", minGranularity: "narrative",
     sourceTableId: "recurring_flows", activeStatuses: ["active"], excludedStatuses: ["suspended", "disputed", "estate_claim", "closed"],
@@ -183,7 +185,7 @@ export const economyCoreV53Meta: PackV53Meta = {
 };
 export { economyCoreV53Meta as v53Meta };
 
-export const economyCoreBlueprint = definePackV53({
+export const economyCoreBlueprint = definePackV54({
   id: "economy-core", semver: "2.2.0", title: "Money & Property", dependencies: [],
   description: "Track balances, payments, property and spending rights in each currency.",
   defaultGranularity: "detailed", defaultRuleBindingPolicy: "log_and_reconcile",
@@ -286,7 +288,7 @@ export const economyCoreBlueprint = definePackV53({
     { hookId:"recordExtractedReceipt", event:"onEvent", eventFilter:"artifact.extracted", hookClass:"advisory",
       priority:20, minGranularity:"narrative", handlerSource:"recordExtractedReceipt" },
     { hookId:"settleFlows", event:"onPeriodTick", priority:0, scheduleId:"payday_1_15", minGranularity:"narrative",
-      handlerSource:"async (input, bp) => settleFlows(input.event)" },
+      hookClass:"transactional", handlerSource:"async (input, bp) => settleFlows(input.event)" },
     { hookId:"reviewEstate", event:"onEntityDeath", priority:0, minGranularity:"narrative",
       handlerSource:"async (input, bp) => reviewEstate(input.event.entityId)" },
   ],

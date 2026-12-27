@@ -1,8 +1,9 @@
 // CORE §§9, 15.3–4 and UX §§13.3–4. A channel is a device owner's copy. Participants are never read grants.
 import { arr, bool, lit, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { entity, guestTools, integer, link, natural, record } from "../economy-core/authoring";
 import { rules, verb } from "../sheets/authoring";
 import { officeAuthorityGuestHelper, recipientBatchGuestHelper, type PackV53Meta } from "../v53-domain";
@@ -17,6 +18,7 @@ const threadAuthority = {
 } as const;
 
 const v54 = {
+  studioBindings: STUDIO_BINDINGS,
   actorBriefProjectors: [{
     slot: "unread_comms", tableId: "channel_threads", matchMode: "owner", excludeStatuses: ["muted", "archived", "closed"],
     countField: "unreadCount", textFields: ["title"],
@@ -93,7 +95,7 @@ const incoming = { senderEntityId: text, body: text, visibleToEntityIds: witness
 const ownerIndex = { ownerEntityId: "ownerEntityId" };
 const deviceRef = record("deviceId","comm_devices","cascade");
 
-export const commsMediaBlueprint = definePackV53({
+export const commsMediaBlueprint = definePackV54({
   ...rules(id,"Messages and broadcasts","Keep contacts, send messages and follow the news on your devices."),
   components: [], guestSource: guestTools + officeAuthorityGuestHelper + recipientBatchGuestHelper + commsSource,
   evolveState: "evolveInbox",

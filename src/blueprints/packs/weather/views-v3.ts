@@ -2,45 +2,10 @@
 // to an observation. Scheduled changes belong to the steward's course.
 import atlas from "../../../../data-src/maps/atlas-presets.json";
 import type {
-  ActionDrawerSpec, CardGridNode, MapOverlayProjection, NamedQueryV3, ViewSpecV3Document, ViewSpecV3Field,
+  ActionDrawerSpec, PackStudioBindings, CardGridNode, MapOverlayProjection, NamedQueryV3, ViewSpecV3Document, ViewSpecV3Field,
 } from "../views-v3-contract";
 
 // CORE §16.4 and UX §14.1. Studio reads these bindings from the mounted pack.
-interface PackStudioBindings {
-  readonly quickDockTile?: {
-    readonly workspaceAppId?: string;
-    readonly title: string;
-    readonly coreRoute?: string;
-    readonly summarySlot?: string;
-    readonly alertSlot?: string;
-    readonly order: number;
-  };
-  readonly workspaceTitleOverride?: {
-    readonly targetWorkspaceAppId: string;
-    readonly title: string;
-    readonly priority: number;
-  };
-  readonly entityInspectorTargets?: readonly {
-    readonly entityKind: "collective" | "place" | "item" | "vehicle" | "person";
-    readonly workspaceAppId: string;
-    readonly targetSpecId: string;
-    readonly priority?: number;
-    readonly label?: string;
-  }[];
-  readonly conservationSlotActions?: readonly {
-    readonly slotKind?: string;
-    readonly label: string;
-    readonly verb: string;
-    readonly argKey?: string;
-    readonly recordTableId?: string;
-    readonly icon?: string;
-  }[];
-  readonly sceneHeaderSlots?: {
-    readonly storyDate?: { readonly label?: string; readonly timeLabel?: string; readonly tableId?: string; readonly projectorSlot?: string };
-    readonly weather?: { readonly label?: string; readonly projectorSlot?: string };
-  };
-}
-
 export const STUDIO_BINDINGS = {
   quickDockTile: { workspaceAppId: "atlas-maps", title: "Atlas & Maps", coreRoute: "map", summarySlot: "weather", order: 1 },
   sceneHeaderSlots: { weather: { label: "Outside", projectorSlot: "weather" } },

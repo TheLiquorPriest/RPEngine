@@ -1,8 +1,9 @@
 // CORE §§9, 15.3–4 and UX §13.3. A witnessed sign has no link back to a private diagnosis.
 import { bool, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { entity, guestTools, integer, names, natural, positive, record } from "../economy-core/authoring";
 import { rules, verb } from "../sheets/authoring";
 import type { PackV53Meta } from "../v53-domain";
@@ -15,6 +16,7 @@ const conditionAuthority = {
 } as const;
 
 const v54 = {
+  studioBindings: STUDIO_BINDINGS,
   actorBriefProjectors: [{
     slot: "conditions", tableId: "condition_entries", matchMode: "owner", includeStatuses: ["active", "recovering"],
     excludeStatuses: ["resolved", "recovered", "closed", "archived"],
@@ -61,7 +63,7 @@ const refs = [record("conditionId","condition_entries","cascade"),entity("actorE
 const progress = { ...own, note: opt(text), nextCheckClockMs: opt(integer) };
 const result = obj({ logId: text, conditionId: text, status: text, filled: opt(natural) });
 
-export const healthVitalityBlueprint = definePackV53({
+export const healthVitalityBlueprint = definePackV54({
   ...rules(id, "Health and vitality", "Follow the signs you notice, the things you feel and the care you receive."),
   components: [], guestSource: guestTools + healthSource,
   evolveState: 'row => input.tableId === "condition_entries" && row.conditionId ? conditionVisibility(row) : row',

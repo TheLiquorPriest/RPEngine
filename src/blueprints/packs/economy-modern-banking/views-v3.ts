@@ -1,42 +1,7 @@
 // CORE §§15.4, 15.6.6 and UX §§4, 13.3, 13.8–9. Cards are access to a balance, never a second source of funds.
-import { defineViewSpecV3, type ViewSpecV3Document, type ActionDrawerSpec } from "../views-v3-contract";
+import { defineViewSpecV3, type PackStudioBindings, type ViewSpecV3Document, type ActionDrawerSpec } from "../views-v3-contract";
 
 // CORE §16.4 and UX §14.1. Studio reads these bindings from the mounted pack.
-interface PackStudioBindings {
-  readonly quickDockTile?: {
-    readonly workspaceAppId?: string;
-    readonly title: string;
-    readonly coreRoute?: string;
-    readonly summarySlot?: string;
-    readonly alertSlot?: string;
-    readonly order: number;
-  };
-  readonly workspaceTitleOverride?: {
-    readonly targetWorkspaceAppId: string;
-    readonly title: string;
-    readonly priority: number;
-  };
-  readonly entityInspectorTargets?: readonly {
-    readonly entityKind: "collective" | "place" | "item" | "vehicle" | "person";
-    readonly workspaceAppId: string;
-    readonly targetSpecId: string;
-    readonly priority?: number;
-    readonly label?: string;
-  }[];
-  readonly conservationSlotActions?: readonly {
-    readonly slotKind?: string;
-    readonly label: string;
-    readonly verb: string;
-    readonly argKey?: string;
-    readonly recordTableId?: string;
-    readonly icon?: string;
-  }[];
-  readonly sceneHeaderSlots?: {
-    readonly storyDate?: { readonly label?: string; readonly timeLabel?: string; readonly tableId?: string; readonly projectorSlot?: string };
-    readonly weather?: { readonly label?: string; readonly projectorSlot?: string };
-  };
-}
-
 export const STUDIO_BINDINGS = {
   workspaceTitleOverride: {
     targetWorkspaceAppId: "finances-holdings", title: "Finances, Banking & Holdings", priority: 100,
@@ -141,7 +106,10 @@ export const bankingViewsV3: readonly ViewSpecV3Document[] = [
   defineViewSpecV3({
     ...base, specId: "banking", title: "Cards & Access", hostSlot: "world.systems.workspace",
     audiences: ["pov_actor", "gm_steward", "author_horizon"],
-    extendsWorkspace: { target: "finances-holdings:money", tabId: "cards", priority: 10 },
+    extendsWorkspace: {
+      target: "finances-holdings:money", tabId: "cards", priority: 10,
+      titleOverride: STUDIO_BINDINGS.workspaceTitleOverride.title,
+    },
     queries: {
       cards, active, frozen,
       lines: { tableId: "credit_lines", lens: "presumed_self", filters: mine, sortBy: "sortText", limit: 25 },

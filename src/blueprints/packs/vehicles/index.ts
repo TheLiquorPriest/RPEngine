@@ -1,9 +1,10 @@
 // CORE §§3.3, 9.3, 15.4, UX §§4.3, 6.2, 6.6. Fleet records own the mechanical
 // details. Motion uses the kernel vehicle edge and mobile interior frame.
 import { bool, lit, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { entity, guestTools, link, names, natural, record, verb } from "../economy-core/authoring";
 import { mapGeometry, mapGuestHelper, officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { travel } from "./travel";
@@ -62,6 +63,7 @@ const tripFields = {...selectedRide,destinationPlaceId:text,distanceKm:positive,
 const trip = obj({...tripFields,...vehicle,tripId:text,ownerEntityId:text,driverEntityId:text,fromPlaceId:text,
   worldClockMs:num(),turn:natural,fuelUsedPct:opt(pct),odometerKm:opt(capacity)});
 const vehiclesV54 = {
+  studioBindings: STUDIO_BINDINGS,
   periodSchedules: [{
     scheduleId: "vehicle_daily", event: "onPeriodTick", cadence: "daily", minGranularity: "simulation",
     sourceTableId: "fleet_records", activeStatuses: ["parked", "in_transit"],
@@ -102,7 +104,7 @@ export const vehiclesV53Meta: PackV53Meta = {
 };
 export { vehiclesV53Meta as v53Meta };
 
-export const vehiclesBlueprint = definePackV53({
+export const vehiclesBlueprint = definePackV54({
   id:"vehicles",semver:"2.2.0",dependencies:[],title:"Fleet & Travel",
   description:"Manage travel, passengers, cargo, fuel and repairs.",
   defaultGranularity:"simulation",defaultRuleBindingPolicy:"log_and_reconcile",guestSource:guestTools+officeAuthorityGuestHelper+mapGuestHelper+travel,
@@ -174,7 +176,7 @@ export const vehiclesBlueprint = definePackV53({
       obj({...vehicle,...witnessed,actorEntityId:opt(text),action:oneOf(["purchase","damage","repair","seize"]),amountPct:opt(positive),buyerEntityId:opt(text),note:opt(text)}),fleet),
   ],
   hooks:[{hookId:"vehicleMaintenance",event:"onPeriodTick",priority:20,scheduleId:"vehicle_daily",
-    minGranularity:"simulation",handlerSource:"async (input, bp) => maintain(input.event)"}],
+    minGranularity:"simulation",hookClass:"transactional",handlerSource:"async (input, bp) => maintain(input.event)"}],
   extendsWorkspace:{target:"kernel:belongings",tableId:"fleet_records",query:"owned",
     subTabs:[{key:"vehicles.owned",label:"Owned Vehicles",specId:"owned"}],
     detailSections:[{key:"vehicles.summary",label:"Open in Fleet & Travel ↗",specId:"owned",query:"owned"}]},

@@ -1,9 +1,10 @@
 // CORE §§3.3, 9.3 #9 and UX §4. Custom character fields, dependent
 // arithmetic and bounded clocks run in the same guest transaction.
 import { arr, int, map, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { povVerb, type PackV53Meta } from "../v53-domain";
 import { steward, castAudiences, companion, details, ledger, metrics, ownerRef, pageSource, parentRef,
   rules, training, verb } from "./authoring";
@@ -86,6 +87,7 @@ const traitAuthority = {
 } as const;
 
 const sheetsV54 = {
+  studioBindings: STUDIO_BINDINGS,
   competenceContributors: [{
     tableId: "sheet_traits", mode: "trait_row", activeStatusKey: "active", idField: "id", titleField: "title", summaryField: "summary",
   }],
@@ -118,7 +120,7 @@ export const sheetsV53Meta: PackV53Meta = {
 };
 export { sheetsV53Meta as v53Meta };
 
-export const sheetsBlueprint: BlueprintBundle = definePackV53({
+export const sheetsBlueprint: BlueprintBundle = definePackV54({
   ...rules("sheets", "Character sheets", "Skills, traits, personal clocks and calculated fields."), semver: "2.2.0",
   components: [{ componentId: "customSheet", schema: sheet }], competenceContributors: ["sheets.traits"],
   tables: [

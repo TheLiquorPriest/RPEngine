@@ -2,9 +2,10 @@
 // Participants retain their own condition before and after the exchange.
 import { arr, bool, int, lit, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { portalPermeabilitySchema } from "../../../kernel/types";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text, type BlueprintArchetype, type BlueprintBundle } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { mapGeometry, mapGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { BoardViewSchema } from "../../viewspec";
 import { companion, fieldsFor, ownerRef, pageSource, parentRef, person, place, placeRef, record, rules,
@@ -98,6 +99,7 @@ const encounterAuthority = {
 } as const;
 
 const combatV54 = {
+  studioBindings: STUDIO_BINDINGS,
   actorBriefProjectors: [{
     slot: "custom_pressure", customSlotKey: "active_encounter", label: "Active encounter", tableId: "encounters",
     matchMode: "owner", includeStatuses: ["open", "active"], excludeStatuses: ["ended", "closed", "archived"],
@@ -129,7 +131,7 @@ export const combatV53Meta: PackV53Meta = {
 };
 export { combatV53Meta as v53Meta };
 
-export const combatBlueprint: BlueprintBundle = definePackV53({
+export const combatBlueprint: BlueprintBundle = definePackV54({
   ...rules("combat","Encounters","Initiative, actions, protection and recovery in Heartbeat time."),semver: "2.2.0",
   archetypes, bestiaryTables: [{ tableId: "bestiary", schemaRef: "combatantState" }],
   salienceEmitters: [{ emitterId: "combat_wound", maxSlotsPerActor: 2 },{ emitterId: "combat_turn", maxSlotsPerActor: 1 }],

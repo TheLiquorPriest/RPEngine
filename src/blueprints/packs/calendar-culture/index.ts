@@ -1,9 +1,10 @@
 // CORE §9.1–9.3 #8, CR1.7 and UX §4. Cultural rules live over a reality's
 // clock. Only configuration and ticks publish a new head projection.
 import { arr, bool, int, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, id, text, type BlueprintBundle } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { companion, details, kernelReads, ownerRef, pageSource, parentRef, placeRef, rules as pack,
   steward, timeline, verb } from "../sheets/authoring";
 import { entity, link } from "../economy-core/authoring";
@@ -74,6 +75,7 @@ const custom = {normId:text,placeId:text,collectiveEntityId:opt(text),category,t
 const normEntry = obj({...custom,...privacy,...publicationFields,publication:opt(oneOf(["public","private"]))});
 
 const calendarCultureV54 = {
+  studioBindings: STUDIO_BINDINGS,
   clockBoundaryDriver: {
     calendarTableId: "calendars", localStatusKey: "local", configField: "config", scheduleId: "calendar_day",
     participantListFields: ["paydayEntityIds", "observerEntityIds"], periodKind: "calendar_day",
@@ -119,7 +121,7 @@ export const calendarCultureV53Meta: PackV53Meta = {
 };
 export { calendarCultureV53Meta as v53Meta };
 
-export const calendarCultureBlueprint: BlueprintBundle = definePackV53({
+export const calendarCultureBlueprint: BlueprintBundle = definePackV54({
   ...pack("calendar-culture","Calendar and customs","Local dates, workdays, festivals and pay periods."),
   semver: "2.2.0", defaultGranularity: "narrative", guestSource: kernelReads + pageSource + calendarSource,
   evolveState: "evolveCalendar",

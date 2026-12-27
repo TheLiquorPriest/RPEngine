@@ -2,9 +2,10 @@
 // outdoor link's dry values. Only the current local sensation crosses to POV.
 import { arr, bool, int, lit, num, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
 import { portalPermeabilitySchema, type PortalPermeability } from "../../../kernel/types";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text, type BlueprintBundle } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { mapGeometry, mapGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { ParcelMapSchema, type NodeOf } from "../../viewspec";
 import { companion, details, kernelReads, storyTime, metrics, ownerRef, pageSource, parentRef, placeRef,
@@ -96,6 +97,7 @@ const skyMap: NodeOf<"ParcelMap"> = {
     { id: "wind", label: "Wind", metricKey: "wind" }, { id: "sound", label: "Background noise", metricKey: "sound" }],
 };
 const weatherV54 = {
+  studioBindings: STUDIO_BINDINGS,
   periodSchedules: [{
     scheduleId: "weather_step", event: "onPeriodTick", cadence: "scheduled_timestamps", minGranularity: "narrative",
     sourceTableId: "region_weather", entitySelector: "place", timestampArrayField: "stagedCourse",
@@ -132,7 +134,7 @@ export const weatherV53Meta: PackV53Meta = {
 };
 export { weatherV53Meta as v53Meta };
 
-export const weatherBlueprint: BlueprintBundle = definePackV53({
+export const weatherBlueprint: BlueprintBundle = definePackV54({
   ...rules("weather","Weather","Local skies, forecasts, outdoor visibility and sound."), semver: "2.2.0", defaultGranularity: "narrative",
   components: [{ componentId: "weatherState", schema: weatherState, audiences: [...steward] },
     { componentId: "localSky", schema: union([obj(current),obj({ observed: lit(false) })]) }],

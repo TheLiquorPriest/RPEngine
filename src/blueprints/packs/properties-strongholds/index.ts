@@ -1,8 +1,9 @@
 // CORE §§9, 15.4 and UX §13.3. Tenure, keys, maintenance and the link from a room to its storage.
 import { arr, bool, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { entity, guestTools, integer, link, natural, positive, record } from "../economy-core/authoring";
 import { rules, verb } from "../sheets/authoring";
 import { mapGeometry, mapGuestHelper, officeAuthorityGuestHelper, tickGuestHelper, type PackV53Meta } from "../v53-domain";
@@ -16,6 +17,7 @@ const propertyAuthority = {
 } as const;
 
 const v54 = {
+  studioBindings: STUDIO_BINDINGS,
   periodSchedules: [{
     scheduleId: "property_upkeep", event: "onPeriodTick", cadence: "interval_elapsed", minGranularity: "narrative",
     sourceTableId: "upkeep_schedules", activeStatuses: ["active"], excludedStatuses: ["paused", "closed", "cancelled", "expired", "archived"],
@@ -74,7 +76,7 @@ const upkeep = obj({ ...upkeepFields, scheduleId: text, ownerEntityId: text, arr
 const management = { propertyId: text, actorEntityId: text };
 const propertyRef = record("propertyId", "property_records", "cascade");
 
-export const propertiesStrongholdsBlueprint = definePackV53({
+export const propertiesStrongholdsBlueprint = definePackV54({
   ...rules(id, "Properties and strongholds", "Manage deeds, leases, access, repairs and storage by room."),
   components: [], guestSource: guestTools + officeAuthorityGuestHelper + tickGuestHelper + mapGuestHelper + propertySource,
   evolveState: 'row => input.tableId === "property_records" ? projectProperty(row) : row',

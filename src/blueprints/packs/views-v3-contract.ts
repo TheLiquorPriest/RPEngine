@@ -1,6 +1,7 @@
 // CORE-LOGIC-SPEC §15.4, UX-SPEC §13.3–13.4. Declarative ViewSpec v3, MapCanvas,
 // GraphCanvas and ArtifactSpec contracts for user-space Blueprint packs.
 import type { BlueprintAudience, ViewSpecV2HostSlot } from "../viewspec";
+export type { PackStudioBindings } from "../sdk/declarations";
 
 export const WORKSPACE_APP_IDS = [
   "atlas-maps",

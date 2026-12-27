@@ -1,9 +1,10 @@
 // CORE §§3.3, 9.3 and UX §§4.3, 6.2. Outfit records describe the same
 // physical items that appear under Belongings, including bags worn as layers.
 import { arr, bool, lit, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { entity, guestTools, integer, natural, verb } from "../economy-core/authoring";
 import { officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { wardrobe } from "./wardrobe";
@@ -33,7 +34,7 @@ const itemAuthority = {
   authorityTargetResolvers: [{ arg: "itemEntityId" }],
 } as const;
 
-const outfitsEdcV54 = {} as const;
+const outfitsEdcV54 = { studioBindings: STUDIO_BINDINGS } as const;
 
 export const outfitsEdcV53Meta: PackV53Meta = {
   workspaceAppId: "belongings-wardrobe", suiteId: "material_economy",
@@ -68,7 +69,7 @@ export const outfitsEdcV53Meta: PackV53Meta = {
 };
 export { outfitsEdcV53Meta as v53Meta };
 
-export const outfitsEdcBlueprint = definePackV53({
+export const outfitsEdcBlueprint = definePackV54({
   id:"outfits-edc",semver:"2.2.0",dependencies:[],title:"Outfits & Everyday Carry",
   description:"Arrange clothing in layers and save the items to carry together.",
   defaultGranularity:"detailed",defaultRuleBindingPolicy:"log_and_reconcile",

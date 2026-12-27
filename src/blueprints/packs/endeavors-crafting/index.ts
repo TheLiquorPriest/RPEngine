@@ -1,8 +1,9 @@
 // CORE §§9, 15.4 and UX §13.3. Projects track resources set aside and spent, distinct from a bank transfer.
 import { arr, bool, lit, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { entity, guestTools, integer, names, natural, positive, record } from "../economy-core/authoring";
 import { rules, verb } from "../sheets/authoring";
 import { officeAuthorityGuestHelper, tickGuestHelper, type PackV53Meta } from "../v53-domain";
@@ -15,6 +16,7 @@ const projectAuthority = {
 } as const;
 
 const v54 = {
+  studioBindings: STUDIO_BINDINGS,
   periodSchedules: [{
     scheduleId: "endeavor_progress", event: "onPeriodTick", cadence: "interval_elapsed", minGranularity: "narrative",
     sourceTableId: "endeavor_projects", activeStatuses: ["active"],
@@ -68,7 +70,7 @@ const project = obj({
 const step = obj({ stepId: text, projectId: text, ordinal: positive, label: text, completed: bool(), note: opt(text) });
 const own = { projectId: text, actorEntityId: text };
 
-export const endeavorsCraftingBlueprint = definePackV53({
+export const endeavorsCraftingBlueprint = definePackV54({
   ...rules(id, "Projects and crafting", "Plan work, gather supplies, share tasks and see what remains."),
   components: [], guestSource: guestTools + officeAuthorityGuestHelper + tickGuestHelper + endeavorSource,
   tables: [

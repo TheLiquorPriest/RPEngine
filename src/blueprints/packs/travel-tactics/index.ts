@@ -3,9 +3,10 @@
 import { arr, bool, int, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { MAP_BACKINGS, MAP_SCALES, mapGeometry, mapGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { portalPermeabilitySchema } from "../../../kernel/types";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text, type BlueprintBundle } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { ParcelMapSchema, SpatialGeometryModeSchema as geometryMode } from "../../viewspec";
 import { kernelReads, pageSource, parentRef, placeRef, rules, verb } from "../sheets/authoring";
 
@@ -63,6 +64,7 @@ const actorAuthority = {
 } as const;
 
 const travelTacticsV54 = {
+  studioBindings: STUDIO_BINDINGS,
   actorBriefProjectors: [{
     slot: "custom_pressure", customSlotKey: "active_route", label: "Active journey", tableId: "routes",
     matchMode: "owner", includeStatuses: ["Planned", "Traveling"], excludeStatuses: ["Arrived", "closed", "archived"],
@@ -99,7 +101,7 @@ export const travelTacticsV53Meta: PackV53Meta = {
 };
 export { travelTacticsV53Meta as v53Meta };
 
-export const travelTacticsBlueprint: BlueprintBundle = definePackV53({
+export const travelTacticsBlueprint: BlueprintBundle = definePackV54({
   ...rules("travel-tactics","Travel and tactics","Travel time, visibility and reach on three kinds of map."), semver: "2.2.0",
   components: [{ componentId: "tacticalGrid", schema: grid }],
   tables: [

@@ -3,8 +3,9 @@
 import { arr, num, obj, opt, type Schema } from "@earendil-works/pi-schema";
 import type { AuthorityGrantKind } from "../../kernel/types";
 import { text, type BlueprintVerbSpec } from "../sdk/schema";
-import type { PackV54Declarations, VerbAuthorityTargetResolver } from "./_v54-declarations";
-export type * from "./_v54-declarations";
+import type { PackV54Declarations } from "../sdk/declarations";
+export type { PackV54Declarations, PackStudioBindings } from "../sdk/declarations";
+export type VerbAuthorityTargetResolver = NonNullable<BlueprintVerbSpec["authorityTargets"]>[number];
 
 export const OFFICE_AUTHORITY_GRANTS = [
   "treasury_spend", "fleet_dispatch", "property_access", "roster_assign", "policy_directive", "comms_broadcast",
@@ -97,7 +98,7 @@ export interface PackV53Meta {
       readonly tableId?: string;
       readonly blueprintId?: string;
     }[];
-    // Only authorityTargets enters the closed v53 verb schema.
+    // The SDK projects these resolvers onto the bundled verb's authorityTargets.
     readonly authorityTargetResolvers?: readonly VerbAuthorityTargetResolver[];
     readonly readOnlyInspection?: boolean;
   }>>;

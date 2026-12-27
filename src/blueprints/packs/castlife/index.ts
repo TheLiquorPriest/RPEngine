@@ -1,9 +1,10 @@
 // CORE §§3.3, 6.1, 9.1–9.3 and UX §4. One agenda reducer for off-stage
 // clock ticks, intersecting actors and explicit stewardship. All times are world time.
 import { arr, bool, int, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { entity, natural } from "../economy-core/authoring";
 import { BoardViewSchema } from "../../viewspec";
@@ -112,6 +113,7 @@ const retinueAuthority = {
 } as const;
 
 const castlifeV54 = {
+  studioBindings: STUDIO_BINDINGS,
   periodSchedules: [
     { scheduleId: "castlife_hourly", event: "onPeriodTick", cadence: "hourly", minGranularity: "narrative",
       sourceTableId: "routines", activeStatuses: ["active", "held"], excludedStatuses: ["retired", "cancelled", "archived"],
@@ -152,7 +154,7 @@ export const castlifeV53Meta: PackV53Meta = {
 };
 export { castlifeV53Meta as v53Meta };
 
-export const castlifeBlueprint: BlueprintBundle = definePackV53({
+export const castlifeBlueprint: BlueprintBundle = definePackV54({
   ...rules("castlife","Daily life","Routines, commitments, social and physical needs."),semver: "2.2.0",defaultGranularity: "narrative",
   components: [{ componentId: "routineAgenda", schema: agenda },{ componentId: "physicalNeeds", schema: needs }],
   tables: [
@@ -179,9 +181,9 @@ export const castlifeBlueprint: BlueprintBundle = definePackV53({
   ],
   hooks: [
     { hookId: "castlife_waypoint_tick", event: "onPeriodTick", scheduleId: "castlife_hourly", priority: 0,
-      minGranularity: "narrative", handlerSource: "simulateOffscreenBeat" },
+      minGranularity: "narrative", hookClass: "advisory", handlerSource: "simulateOffscreenBeat" },
     { hookId: "castlife_intersection_settle", event: "onEvent", eventFilter: "castlife.causal_intersection",
-      priority: 0, minGranularity: "narrative", handlerSource: "simulateOffscreenBeat" },
+      priority: 0, minGranularity: "narrative", hookClass: "advisory", handlerSource: "simulateOffscreenBeat" },
     { hookId: "cancelCommitments", event: "onEntityDeath", priority: 0,
       minGranularity: "narrative", handlerSource: "cancelCommitments" },
   ],

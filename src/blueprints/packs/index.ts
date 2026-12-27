@@ -81,7 +81,10 @@ export const BLUEPRINT_DOMAIN_METADATA: Readonly<Record<FirstPartyBlueprintId, P
 };
 
 export const BLUEPRINT_V54_DECLARATIONS = Object.fromEntries(
-  Object.entries(BLUEPRINT_DOMAIN_METADATA).map(([id, meta]) => [id, meta.v54 ?? meta.declarations]),
+  Object.entries(catalog).map(([id, bundle]) => {
+    const meta = BLUEPRINT_DOMAIN_METADATA[id as FirstPartyBlueprintId];
+    return [id, bundle.v54 ?? meta.v54 ?? meta.declarations];
+  }),
 ) as Readonly<Record<FirstPartyBlueprintId, PackV54Declarations>>;
 
 export const BLUEPRINT_WORKSPACE_REGISTRY = Object.fromEntries(

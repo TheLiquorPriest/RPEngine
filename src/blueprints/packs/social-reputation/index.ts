@@ -1,8 +1,9 @@
 // CORE §§9, 15.3–4 and UX §13.3. Firsthand impressions and heard claims live in the observer's own records.
 import { bool, lit, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { entity, guestTools, integer, names, natural } from "../economy-core/authoring";
 import { rules, verb } from "../sheets/authoring";
 import { recipientBatchGuestHelper, type PackV53Meta } from "../v53-domain";
@@ -10,6 +11,7 @@ import { socialSource } from "./domain";
 
 const id = "social-reputation";
 const v54 = {
+  studioBindings: STUDIO_BINDINGS,
   actorBriefProjectors: [{
     slot: "custom_pressure", customSlotKey: "social_standing", label: "Reputation & standing", tableId: "standing_tracks",
     matchMode: "owner", textFields: ["label", "reputationLabel"],
@@ -68,7 +70,7 @@ const publication = { ...article, itemId: text, publishedClockMs: integer };
 const press = union([obj({ ...publication, ...personal }),obj({ ...publication, ...delivery })]);
 const observer = { ownerEntityId: "observerEntityId" };
 
-export const socialReputationBlueprint = definePackV53({
+export const socialReputationBlueprint = definePackV54({
   ...rules(id,"Relationships and reputation","Keep personal impressions, trace introductions and follow reports."),
   components: [], guestSource: guestTools + recipientBatchGuestHelper + socialSource,
   tables: [

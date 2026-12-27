@@ -1,8 +1,9 @@
 // CORE §§9, 15.3–4 and UX §13.3. Private vows, favors and steward-held threads share the story clock.
 import { bool, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { entity, guestTools, integer, link, positive, record } from "../economy-core/authoring";
 import { rules, verb } from "../sheets/authoring";
 import { mapGeometry, mapGuestHelper, tickGuestHelper, type PackV53Meta } from "../v53-domain";
@@ -15,6 +16,7 @@ const commitmentAuthority = {
 } as const;
 
 const v54 = {
+  studioBindings: STUDIO_BINDINGS,
   periodSchedules: [{
     scheduleId: "commitment_deadline", event: "onPeriodTick", cadence: "interval_elapsed", minGranularity: "narrative",
     sourceTableId: "commitment_records", activeStatuses: ["active"], entitySelector: "all_active_owners",
@@ -71,7 +73,7 @@ const own = { actorEntityId: text, commitmentId: text };
 const stage = { ordinal: positive, label: text, completed: bool(), note: opt(text) };
 const milestone = obj({ ...stage, milestoneId: text, commitmentId: text });
 
-export const oathsQuestsBlueprint = definePackV53({
+export const oathsQuestsBlueprint = definePackV54({
   ...rules(id,"Vows and quests","Remember terms, obligations, favors and progress toward long-held ambitions."),
   components: [], guestSource: guestTools + tickGuestHelper + mapGuestHelper + oathSource,
   evolveState: 'row => input.tableId === "commitment_records" ? projectVow(row) : row',

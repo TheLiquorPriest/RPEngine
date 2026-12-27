@@ -1,9 +1,10 @@
 // CORE §§3.3, 9.3 #10 and UX §4. The odds and the committed card share
 // a single calculation. Only a committed trial supplies a timeline projection.
 import { arr, bool, int, map, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { povVerb, type PackV53Meta } from "../v53-domain";
 import { castAudiences, companion, details, ledger, metrics, ownerRef, pageSource, parentRef,
   rules, timeline, training, verb } from "../sheets/authoring";
@@ -73,6 +74,7 @@ const profileAuthority = {
 } as const;
 
 const d20V54 = {
+  studioBindings: STUDIO_BINDINGS,
   competenceContributors: [{
     tableId: "ability_profiles", mode: "ranked_skills_map", activeStatusKey: "active", skillsField: "skills",
   }],
@@ -108,7 +110,7 @@ export const d20V53Meta: PackV53Meta = {
 };
 export { d20V53Meta as v53Meta };
 
-export const d20Blueprint: BlueprintBundle = definePackV53({
+export const d20Blueprint: BlueprintBundle = definePackV54({
   ...rules("d20", "Trials and training", "Abilities, skills, saving throws and the odds of a trial."), semver: "2.2.0",
   competenceContributors: ["d20.skills"],
   components: [{ componentId: "d20Sheet", schema: sheet }, { componentId: "trialCard", schema: card }],

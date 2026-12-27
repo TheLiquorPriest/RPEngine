@@ -1,9 +1,10 @@
 // CORE §§3.3, 9.3, 15.6.6, UX §§4.3, 13.8. Cards grant a payment channel, never a
 // second balance. A draw or repayment posts to a paired payable in the ledger.
 import { arr, bool, int, lit, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { definePackV53 } from "../../sdk/declarations";
+import { definePackV54 } from "../../sdk/declarations";
 import { defineBlueprintTable, text } from "../../sdk/schema";
 import { packViews } from "../views-v3-registry";
+import { STUDIO_BINDINGS } from "./views-v3";
 import { bps, entity, guestTools, integer, link, natural, positive, record, verb } from "../economy-core/authoring";
 import { guidanceFragments } from "../sheets/authoring";
 import { officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
@@ -51,6 +52,7 @@ const cardAuthority = {
 } as const;
 
 const economyModernBankingV54 = {
+  studioBindings: STUDIO_BINDINGS,
   actorBriefProjectors: [{
     slot: "card_alert", tableId: "payment_cards", matchMode: "owner", includeStatuses: ["lost", "frozen"],
     excludeStatuses: ["active", "replaced", "cancelled", "closed", "archived"], textFields: ["label", "statusLabel"],
@@ -89,7 +91,7 @@ export const economyModernBankingV53Meta: PackV53Meta = {
 };
 export { economyModernBankingV53Meta as v53Meta };
 
-export const economyModernBankingBlueprint = definePackV53({
+export const economyModernBankingBlueprint = definePackV54({
   id: "economy-modern-banking", semver: "2.2.0", title: "Cards & Credit",
   description: "Manage cards, authorized users and borrowing alongside the accounts they use.",
   dependencies: [{blueprintId:"economy-core",semverRange:"^2.0.0"}],
