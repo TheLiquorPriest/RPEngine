@@ -1,6 +1,51 @@
 // CORE §15.4 and UX §§4, 13.3, 13.9. Use the observed local date and weather. Comprehension is checked before delivery.
 import { defineViewSpecV3, type ViewSpecV3Document, type ActionDrawerSpec } from "../views-v3-contract";
 
+// CORE §16.4 and UX §14.1. Studio reads these bindings from the mounted pack.
+interface PackStudioBindings {
+  readonly quickDockTile?: {
+    readonly workspaceAppId?: string;
+    readonly title: string;
+    readonly coreRoute?: string;
+    readonly summarySlot?: string;
+    readonly alertSlot?: string;
+    readonly order: number;
+  };
+  readonly workspaceTitleOverride?: {
+    readonly targetWorkspaceAppId: string;
+    readonly title: string;
+    readonly priority: number;
+  };
+  readonly entityInspectorTargets?: readonly {
+    readonly entityKind: "collective" | "place" | "item" | "vehicle" | "person";
+    readonly workspaceAppId: string;
+    readonly targetSpecId: string;
+    readonly priority?: number;
+    readonly label?: string;
+  }[];
+  readonly conservationSlotActions?: readonly {
+    readonly slotKind?: string;
+    readonly label: string;
+    readonly verb: string;
+    readonly argKey?: string;
+    readonly recordTableId?: string;
+    readonly icon?: string;
+  }[];
+  readonly sceneHeaderSlots?: {
+    readonly storyDate?: { readonly label?: string; readonly timeLabel?: string; readonly tableId?: string; readonly projectorSlot?: string };
+    readonly weather?: { readonly label?: string; readonly projectorSlot?: string };
+  };
+}
+
+export const STUDIO_BINDINGS = {
+  quickDockTile: {
+    workspaceAppId: "caseboard-vows-calendar", title: "Caseboard, Vows & Calendar", summarySlot: "urgent_vows", order: 8,
+  },
+  sceneHeaderSlots: {
+    storyDate: { label: "Local date", timeLabel: "Time", tableId: "calendars", projectorSlot: "story_date" },
+  },
+} as const satisfies PackStudioBindings;
+
 const workspace = { suiteId: "society-intrigue", workspaceAppId: "caseboard-vows-calendar" } as const;
 const base = {
   ...workspace, version: 3, blueprintId: "calendar-culture", partialAudienceStrip: true,

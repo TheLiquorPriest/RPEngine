@@ -1,6 +1,51 @@
 // CORE §15.4 and UX §§4, 13.3, 13.9. Membership and offices remain useful even when nobody is voting.
 import { defineViewSpecV3, type MapOverlayProjection, type ViewSpecV3Document, type ActionDrawerSpec } from "../views-v3-contract";
 
+// CORE §16.4 and UX §14.1. Studio reads these bindings from the mounted pack.
+interface PackStudioBindings {
+  readonly quickDockTile?: {
+    readonly workspaceAppId?: string;
+    readonly title: string;
+    readonly coreRoute?: string;
+    readonly summarySlot?: string;
+    readonly alertSlot?: string;
+    readonly order: number;
+  };
+  readonly workspaceTitleOverride?: {
+    readonly targetWorkspaceAppId: string;
+    readonly title: string;
+    readonly priority: number;
+  };
+  readonly entityInspectorTargets?: readonly {
+    readonly entityKind: "collective" | "place" | "item" | "vehicle" | "person";
+    readonly workspaceAppId: string;
+    readonly targetSpecId: string;
+    readonly priority?: number;
+    readonly label?: string;
+  }[];
+  readonly conservationSlotActions?: readonly {
+    readonly slotKind?: string;
+    readonly label: string;
+    readonly verb: string;
+    readonly argKey?: string;
+    readonly recordTableId?: string;
+    readonly icon?: string;
+  }[];
+  readonly sceneHeaderSlots?: {
+    readonly storyDate?: { readonly label?: string; readonly timeLabel?: string; readonly tableId?: string; readonly projectorSlot?: string };
+    readonly weather?: { readonly label?: string; readonly projectorSlot?: string };
+  };
+}
+
+export const STUDIO_BINDINGS = {
+  quickDockTile: {
+    workspaceAppId: "orgs-governance-people", title: "Organizations, Governance & People", summarySlot: "offices", order: 5,
+  },
+  entityInspectorTargets: [{
+    entityKind: "collective", workspaceAppId: "orgs-governance-people", targetSpecId: "orgs", priority: 100, label: "Organizations",
+  }],
+} as const satisfies PackStudioBindings;
+
 export const territoryOverlay: MapOverlayProjection = {
   layerId: "territories", label: "Territories", blueprintId: "collectives-governance", tableId: "charters",
   geometryField: "headquartersPlaceId", placeRefField: "headquartersPlaceId", fogPolicy: "public_territory",
@@ -23,6 +68,7 @@ const actor = {
 const inspect = { kind: "drawer", audience: "pov_actor", previewMode: "none", writesManualWorldEdit: false } as const;
 
 const group = { kind: "entity_query", key: "collectiveEntityId", label: "Organization", entityKinds: ["collective"], required: true } as const;
+const storyTime = { kind: "date_story", includeTime: true, format: "clock_ms" } as const;
 const directive: ActionDrawerSpec = {
   ...edit, id: "directive", label: "Issue directive", title: "Issue directive",
   verb: "issue_office_directive", inputSchemaRef: "issue_office_directive", requiredAuthorityGrant: "policy_directive",
@@ -31,7 +77,9 @@ const directive: ActionDrawerSpec = {
       autoBind: "$activeOfficeId", required: true },
     { key: "title", kind: "text", label: "Subject", required: true },
     { key: "instruction", kind: "text", label: "Instructions", multiline: true, required: true },
-    { key: "dueClockMs", kind: "date_story", includeTime: true, label: "Due by" },
+    { key: "startAtClockMs", ...storyTime, label: "Takes effect", helpText: "Leave blank to take effect right away." },
+    { key: "endAtClockMs", ...storyTime, label: "Ends on", helpText: "Leave blank if this directive has no end date." },
+    { key: "dueClockMs", ...storyTime, label: "Due by" },
   ],
   submitLabel: "Issue directive",
 };
@@ -41,7 +89,7 @@ const propose: ActionDrawerSpec = {
   fields: [
     actor, group, { key: "title", label: "Motion", kind: "text", required: true },
     { key: "summary", label: "What would change?", kind: "text", required: true, multiline: true },
-    { key: "dueClockMs", kind: "date_story", includeTime: true, label: "Voting closes" },
+    { key: "dueClockMs", ...storyTime, label: "Voting closes" },
   ],
   submitLabel: "Open vote",
 };
@@ -61,20 +109,55 @@ const rules: ActionDrawerSpec = {
   fields: [actor, group],
   submitLabel: "Show rules",
 };
+// UX §14.5.5. A charter row identifies its organization separately from the charter itself.
+const organizationName = { key: "label", label: "Organization name", kind: "text", required: true } as const;
+const groupType = { key: "orgKind", label: "Group type", kind: "enum", required: true,
+  options: ["organization", "business", "household", "faction", "trust", "government", "party", "guild", "order", "council", "clan", "syndicate"] } as const;
+const votingRights = { key: "voteBasis", label: "Voting rights", kind: "enum", options: ["members", "trustees", "shares"] } as const;
+const headquartersField = { key: "headquartersPlaceId", label: "Headquarters", kind: "entity_query", entityKinds: ["place"] } as const;
+const organization = {
+  ...edit, audience: "gm_steward", verb: "upsert_collective", inputSchemaRef: "upsert_collective",
+  fields: [
+    { key: "parentCollectiveEntityId", label: "Parent organization", kind: "entity_query", entityKinds: ["collective"] },
+    headquartersField,
+    { key: "governanceStructure", label: "Governance style", kind: "text" },
+    { key: "summary", label: "Overview", kind: "text", multiline: true },
+    { key: "status", label: "Status", kind: "toggle_pill", options: [
+      { id: "active", label: "Active" }, { id: "suspended", label: "Suspended" }, { id: "dissolved", label: "Dissolved" },
+    ] },
+    votingRights,
+    { key: "quorumBps", label: "Quorum (%)", kind: "percent_bps", minPct: 0, maxPct: 100 },
+    { key: "passThresholdBps", label: "Approval (%)", kind: "percent_bps", minPct: 0.01, maxPct: 100 },
+    { key: "signatoryThreshold", label: "Signatures required", kind: "number", min: 1, step: 1 },
+    { key: "bylawsSummary", label: "Charter and purpose", kind: "text", multiline: true },
+  ],
+} as const;
+const createOrganization: ActionDrawerSpec = {
+  ...organization, id: "createOrganization", label: "+ Organization", title: "Create organization", variant: "secondary",
+  fields: [
+    { key: "collectiveEntityId", label: "Existing organization", kind: "entity_query", entityKinds: ["collective"],
+      helpText: "Choose an existing group or leave blank to create a new one." },
+    organizationName, groupType, ...organization.fields,
+  ],
+  submitLabel: "Save organization",
+};
+const editOrganization: ActionDrawerSpec = {
+  ...organization, id: "editOrganization", label: "Edit organization", title: "Edit organization",
+  fields: [{ ...organizationName, required: false }, { ...groupType, required: false }, ...organization.fields],
+  recordArg: "collectiveEntityId", submitLabel: "Update organization",
+};
 const adopt: ActionDrawerSpec = {
   ...edit, id: "adopt", label: "Set charter rules", title: "Set charter rules",
   verb: "adoptCharter", inputSchemaRef: "adoptCharter",
   audience: "gm_steward",
   fields: [
     group, { key: "label", label: "Charter name", kind: "text", required: true },
-    { key: "orgKind", label: "Group type", kind: "enum", required: true,
-      options: ["organization", "business", "household", "faction", "trust", "government", "party"] },
-    { key: "voteBasis", label: "Voting rights", kind: "enum", options: ["members", "trustees", "shares"] },
+    groupType, votingRights,
     { key: "quorumBps", label: "Quorum (%)", kind: "percent_bps", required: true, minPct: 0, maxPct: 100 },
     { key: "passThresholdBps", label: "Approval (%)", kind: "percent_bps", required: true, minPct: 0.01, maxPct: 100 },
     { key: "signatoryThreshold", label: "Signatures required", kind: "number", min: 1, step: 1, required: true },
     { key: "bylawsSummary", label: "Rules", kind: "text", multiline: true },
-    { key: "headquartersPlaceId", label: "Headquarters", kind: "entity_query", entityKinds: ["place"] },
+    headquartersField,
   ],
   submitLabel: "Save charter",
 };
@@ -111,7 +194,7 @@ export const governanceViewsV3: readonly ViewSpecV3Document[] = [
           enabled: true, povLabelTemplate: "My Organizations ($povName)", worldLabel: "Whole World", defaultScope: "pov",
         },
         actingAs: { enabled: true, grants: ["policy_directive"], personalLabel: "Myself" },
-        toolbarActions: [propose, directive, rules, adopt],
+        toolbarActions: [propose, createOrganization, directive, rules, adopt],
       },
       quickDockTile: { tileId: "organizations", label: "Organizations", workspaceAppId: workspace.workspaceAppId,
         primaryBind: "charters.label", secondaryBind: "offices.title", alertAggKey: "pending", icon: "landmark" },
@@ -122,6 +205,7 @@ export const governanceViewsV3: readonly ViewSpecV3Document[] = [
               badgeField: "status", statusToneMap: { active: "pos", suspended: "warn", dissolved: "neg" },
               metrics: [{ label: "Voting rights", field: "voteBasis" }, { label: "Quorum", field: "quorumBps", format: "percent_bps" }],
               footerAction: headquarters },
+            rowActions: [editOrganization],
             emptyNotice: { type: "EmptyNotice", title: "No organizations in view", body: "Households, groups and offices appear here as you join them." } },
           { type: "LedgerTable", query: "offices", primaryColumn: "title", secondaryColumn: "holderLabel",
             columns: [
@@ -155,6 +239,7 @@ export const governanceViewsV3: readonly ViewSpecV3Document[] = [
               { key: "quorumBps", label: "Quorum (%)", format: "percent_bps" },
               { key: "passThresholdBps", label: "Approval (%)", format: "percent_bps" },
             ],
+            rowActions: [editOrganization],
             emptyNotice: { type: "EmptyNotice", title: "No charter in view", body: "Each group’s voting rules appear here." } },
           { type: "LedgerTable", query: "laws", primaryColumn: "title", secondaryColumn: "lawText",
             columns: [

@@ -12,6 +12,46 @@ import {
   type NamedQueryV3, type ViewSpecV3Document, type ViewSpecV3Field,
 } from "../views-v3-contract";
 
+// CORE §16.4 and UX §14.1. Studio reads these bindings from the mounted pack.
+interface PackStudioBindings {
+  readonly quickDockTile?: {
+    readonly workspaceAppId?: string;
+    readonly title: string;
+    readonly coreRoute?: string;
+    readonly summarySlot?: string;
+    readonly alertSlot?: string;
+    readonly order: number;
+  };
+  readonly workspaceTitleOverride?: {
+    readonly targetWorkspaceAppId: string;
+    readonly title: string;
+    readonly priority: number;
+  };
+  readonly entityInspectorTargets?: readonly {
+    readonly entityKind: "collective" | "place" | "item" | "vehicle" | "person";
+    readonly workspaceAppId: string;
+    readonly targetSpecId: string;
+    readonly priority?: number;
+    readonly label?: string;
+  }[];
+  readonly conservationSlotActions?: readonly {
+    readonly slotKind?: string;
+    readonly label: string;
+    readonly verb: string;
+    readonly argKey?: string;
+    readonly recordTableId?: string;
+    readonly icon?: string;
+  }[];
+  readonly sceneHeaderSlots?: {
+    readonly storyDate?: { readonly label?: string; readonly timeLabel?: string; readonly tableId?: string; readonly projectorSlot?: string };
+    readonly weather?: { readonly label?: string; readonly projectorSlot?: string };
+  };
+}
+
+export const STUDIO_BINDINGS = {
+  quickDockTile: { workspaceAppId: "atlas-maps", title: "Atlas & Maps", coreRoute: "map", summarySlot: "weather", order: 1 },
+} as const satisfies PackStudioBindings;
+
 const sightlinesOverlay: MapOverlayProjection = {
   layerId: "sightlines", label: atlas.layers.sightlines.label, iconGlyph: atlas.layers.sightlines.iconGlyph,
   blueprintId: "travel-tactics", tableId: "tactical_positions", geometryField: "snappedPosM", placeRefField: "placeId",
@@ -143,7 +183,7 @@ const canvas: MapCanvasNode = {
         { label: "Line of sight (m)", field: "sightlineMeters", format: "number" },
         { label: "Background noise", field: "acousticSummary" },
         { label: "Door", field: "traversal" }, { label: "Light", field: "lightingLevel" },
-        { label: "Sound lost (dB)", field: "attenuationDb", format: "number" },
+        { label: "Sound lost (decibels)", field: "attenuationDb", format: "number" },
         { label: "Reach (m)", field: "reachMeters", format: "number" },
       ] },
       { id: "travel-tactics.weather", title: "Local sky", fields: [
