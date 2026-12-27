@@ -66,6 +66,7 @@ const actor = {
 const otherParty = {
   key: "counterpartyEntityId", label: "Other party", kind: "entity_query", entityKinds: ["person", "collective"],
 } as const;
+const storyTime = { kind: "date_story", includeTime: true, format: "clock_ms" } as const;
 const promise: ActionDrawerSpec = {
   ...edit, id: "promise", label: "+ Record a vow", title: "Record a promise, debt or quest", variant: "primary",
   verb: "record_promise_or_vow", inputSchemaRef: "record_promise_or_vow",
@@ -79,7 +80,7 @@ const promise: ActionDrawerSpec = {
     { key: "weight", label: "Weight", kind: "enum", options: ["minor", "binding", "sacred"], required: true },
     { key: "publicVisibility", label: "Public commitment", kind: "toggle", required: true },
     { key: "termsSummary", label: "What was promised?", kind: "text", multiline: true, required: true },
-    { key: "dueClockMs", label: "Due by", kind: "date_story", includeTime: true },
+    { key: "dueClockMs", ...storyTime, label: "Due by" },
     { key: "placeId", label: "Related place", kind: "entity_query", entityKinds: ["place"] },
   ],
   defaults: { publicVisibility: false }, submitLabel: "Save commitment",

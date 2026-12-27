@@ -59,7 +59,7 @@ const actor = {
 const condition = {
   key: "conditionId", label: "Condition", kind: "entity_query", blueprintTable: "health-vitality:condition_entries", required: true,
 } as const;
-const nextCheck = { key: "nextCheckClockMs", label: "Next check", kind: "date_story", includeTime: true } as const;
+const nextCheck = { key: "nextCheckClockMs", label: "Next check", kind: "date_story", includeTime: true, format: "clock_ms" } as const;
 const rest: ActionDrawerSpec = {
   ...edit, id: "rest", label: "+ Log rest", title: "Log rest or recovery", variant: "primary",
   verb: "log_rest_or_recovery", inputSchemaRef: "log_rest_or_recovery",

@@ -135,8 +135,7 @@ const organization = {
 const createOrganization: ActionDrawerSpec = {
   ...organization, id: "createOrganization", label: "+ Organization", title: "Create organization", variant: "secondary",
   fields: [
-    { key: "collectiveEntityId", label: "Existing organization", kind: "entity_query", entityKinds: ["collective"],
-      helpText: "Choose an existing group or leave blank to create a new one." },
+    { ...group, helpText: "Choose a group in this world to set up its charter and governance." },
     organizationName, groupType, ...organization.fields,
   ],
   submitLabel: "Save organization",

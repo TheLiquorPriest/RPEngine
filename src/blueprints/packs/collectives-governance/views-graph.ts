@@ -2,6 +2,7 @@
 // organizations workspace without changing its opening tab or its voting views.
 import type { ActionDrawerSpec, GraphCanvasNode, ViewSpecV3Document } from "../views-v3-contract";
 
+const storyTime = { kind: "date_story", includeTime: true, format: "clock_ms" } as const;
 const directive: ActionDrawerSpec = {
   kind: "drawer", id: "collectives-governance.directive", label: "Issue Office Directive",
   title: "Issue Office Directive", verb: "issue_office_directive", inputSchemaRef: "issue_office_directive",
@@ -13,7 +14,9 @@ const directive: ActionDrawerSpec = {
       autoBind: "$activeOfficeId", required: true },
     { kind: "text", key: "title", label: "Subject", required: true },
     { kind: "text", key: "instruction", label: "Instructions", multiline: true, required: true },
-    { kind: "date_story", key: "dueClockMs", label: "Due by", includeTime: true },
+    { key: "startAtClockMs", ...storyTime, label: "Takes effect", helpText: "Leave blank to take effect right away." },
+    { key: "endAtClockMs", ...storyTime, label: "Ends on", helpText: "Leave blank if this directive has no end date." },
+    { key: "dueClockMs", ...storyTime, label: "Due by" },
   ],
   previewMode: "dry_run", submitLabel: "Issue directive", writesManualWorldEdit: true,
 };
@@ -32,7 +35,7 @@ const assign: ActionDrawerSpec = {
     ] },
     { kind: "entity_query", key: "holderEntityId", label: "Officer", entityKinds: ["person"],
       helpText: "Choose a person for a filled office. Leave a vacancy empty." },
-    { kind: "date_story", key: "validUntilClockMs", label: "Term ends", includeTime: true },
+    { key: "validUntilClockMs", ...storyTime, label: "Term ends" },
     { kind: "toggle", key: "canVote", label: "May vote" },
     { kind: "text", key: "currency", label: "Spending currency" },
     { kind: "currency", key: "spendingLimitMinor", label: "Spending limit", currencyKey: "currency", minMajor: 0 },

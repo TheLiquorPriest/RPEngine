@@ -124,6 +124,7 @@ const register: ActionDrawerSpec = {
   ],
   submitLabel: "Register property", writesManualWorldEdit: true,
 };
+const storyTime = { kind: "date_story", includeTime: true, format: "clock_ms" } as const;
 const recordUpkeep: ActionDrawerSpec = {
   kind: "drawer", id: "properties-strongholds.upkeepDue", label: "Schedule Upkeep", title: "Schedule upkeep",
   verb: "record_upkeep_due", inputSchemaRef: "record_upkeep_due", audience: "gm_steward",
@@ -137,7 +138,7 @@ const recordUpkeep: ActionDrawerSpec = {
     { kind: "toggle_pill", key: "status", label: "Schedule", required: true, options: [
       { id: "active", label: "Active" }, { id: "paused", label: "Paused" }, { id: "closed", label: "Closed" },
     ] },
-    { kind: "date_story", key: "nextDueClockMs", label: "Next due", includeTime: true, required: true },
+    { key: "nextDueClockMs", ...storyTime, label: "Next due", required: true },
     { kind: "currency", key: "arrearsMinor", label: "Past due", currencyKey: "currency", minMajor: 0 },
   ],
   submitLabel: "Save schedule", writesManualWorldEdit: true,

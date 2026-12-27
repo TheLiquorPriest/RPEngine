@@ -60,12 +60,13 @@ const actor = {
 } as const;
 const inspect = { kind: "drawer", audience: "pov_actor", previewMode: "none", writesManualWorldEdit: false } as const;
 
+const storyTime = { kind: "date_story", includeTime: true, format: "clock_ms" } as const;
 const remind: ActionDrawerSpec = {
   ...edit, id: "remind", label: "+ Add reminder", title: "Add an appointment or reminder", variant: "primary",
   verb: "schedule_appointment_or_reminder", inputSchemaRef: "schedule_appointment_or_reminder",
   fields: [
     actor, { key: "name", label: "Name", kind: "text", required: true },
-    { key: "dueClockMs", label: "When", kind: "date_story", includeTime: true, required: true },
+    { key: "dueClockMs", ...storyTime, label: "When", required: true },
     { key: "description", label: "Details", kind: "text", multiline: true },
   ],
   submitLabel: "Add to calendar",

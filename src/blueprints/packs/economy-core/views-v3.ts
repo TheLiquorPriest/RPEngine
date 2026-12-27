@@ -128,6 +128,8 @@ const recurringPayment = {
     { key: "payerEntityId", label: "Payer", kind: "entity_query", entityKinds: ["person", "collective"], required: true },
     { key: "payeeEntityId", label: "Recipient", kind: "entity_query", entityKinds: ["person", "collective"], required: true },
     from, account("destAccountId", "Pay into"),
+    { key: "signatoryEntityIds", label: "Authorized signers", kind: "entity_query", entityKinds: ["person"], allowMultiple: true,
+      helpText: "Choose living signers for organization, trust or multi-signature accounts." },
     { key: "currency", label: "Currency", kind: "text", required: true },
     amount,
     { key: "scheduleId", label: "Pay schedule", kind: "toggle_pill", required: true,

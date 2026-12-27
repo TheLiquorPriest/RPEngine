@@ -60,6 +60,7 @@ const project = {
   key: "projectId", kind: "entity_query", label: "Project", blueprintTable: "endeavors-crafting:endeavor_projects", required: true,
 } as const;
 const currency = { key: "currency", label: "Currency", kind: "text" } as const;
+const storyDate = { kind: "date_story", format: "clock_ms" } as const;
 const start: ActionDrawerSpec = {
   ...edit, id: "start", label: "+ New project", title: "Start a project", variant: "primary",
   verb: "start_endeavor", inputSchemaRef: "start_endeavor",
@@ -72,7 +73,7 @@ const start: ActionDrawerSpec = {
     { key: "segments", label: "Steps", kind: "number", min: 1, step: 1, helpText: "Enter the number of steps or choose a plan." },
     { key: "workshopPlaceId", label: "Work site", kind: "entity_query", entityKinds: ["place"] },
     currency, { key: "costPerStepMinor", label: "Cost per step", kind: "currency", currencyKey: "currency", minMajor: 0 },
-    { key: "dueClockMs", label: "Target date", kind: "date_story" },
+    { key: "dueClockMs", ...storyDate, label: "Target date" },
   ],
   submitLabel: "Start project",
 };
