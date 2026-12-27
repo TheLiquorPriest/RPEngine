@@ -1,10 +1,10 @@
 ---
 name: promise_file
-description: "File a world detail, horizon arc or off-screen character promise to settle in topological order after release."
+description: "File a world detail or off-screen character promise to settle in topological order after release."
 doing: "filing a pending world detail"
 arguments:
   promiseId: "Optional stable identifier for this promise."
-  kind: "Promise category: inventory_currency, spatial_travel, entity_detail, clock_obligation, consequence_ruling, offscreen_character_beat or horizon_arc."
+  kind: "Promise category: inventory_currency, spatial_travel, entity_detail, clock_obligation, consequence_ruling or offscreen_character_beat."
   publicTitle: "Plain-language title for the pending world detail."
   beatIndex: "Zero-based beat index this promise belongs to."
   horizonTier: "Horizon tier: turn, short, medium or long."
