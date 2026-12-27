@@ -24,5 +24,3 @@ tools:
   - listen
   - window
   - tool_search
-restrictions:
-  bp_invoke: { audience: author_horizon }
