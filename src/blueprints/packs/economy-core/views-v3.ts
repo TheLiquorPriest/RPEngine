@@ -1,6 +1,49 @@
 // CORE §§15.4, 15.6.6 and UX §§4, 13.3, 13.8–9. A balance stays in its own currency and lens.
 import { defineViewSpecV3, type ViewSpecV3Document, type ActionDrawerSpec, type ViewSpecV3Field } from "../views-v3-contract";
 
+// CORE §16.4 and UX §14.1. Studio reads these bindings from the mounted pack.
+interface PackStudioBindings {
+  readonly quickDockTile?: {
+    readonly workspaceAppId?: string;
+    readonly title: string;
+    readonly coreRoute?: string;
+    readonly summarySlot?: string;
+    readonly alertSlot?: string;
+    readonly order: number;
+  };
+  readonly workspaceTitleOverride?: {
+    readonly targetWorkspaceAppId: string;
+    readonly title: string;
+    readonly priority: number;
+  };
+  readonly entityInspectorTargets?: readonly {
+    readonly entityKind: "collective" | "place" | "item" | "vehicle" | "person";
+    readonly workspaceAppId: string;
+    readonly targetSpecId: string;
+    readonly priority?: number;
+    readonly label?: string;
+  }[];
+  readonly conservationSlotActions?: readonly {
+    readonly slotKind?: string;
+    readonly label: string;
+    readonly verb: string;
+    readonly argKey?: string;
+    readonly recordTableId?: string;
+    readonly icon?: string;
+  }[];
+  readonly sceneHeaderSlots?: {
+    readonly storyDate?: { readonly label?: string; readonly timeLabel?: string; readonly tableId?: string; readonly projectorSlot?: string };
+    readonly weather?: { readonly label?: string; readonly projectorSlot?: string };
+  };
+}
+
+export const STUDIO_BINDINGS = {
+  quickDockTile: {
+    workspaceAppId: "finances-holdings", title: "Finances & Holdings",
+    summarySlot: "spendable_cash", alertSlot: "card_alert", order: 2,
+  },
+} as const satisfies PackStudioBindings;
+
 const workspace = { suiteId: "material-economy", workspaceAppId: "finances-holdings" } as const;
 const base = {
   ...workspace, version: 3, blueprintId: "economy-core", partialAudienceStrip: true,
@@ -75,6 +118,55 @@ const contract: ActionDrawerSpec = {
       helpText: "Leave blank to sign for yourself." }],
   submitLabel: "Sign contract",
 };
+// CORE §16.7. The activation window and the first due date are independent.
+const storyTime = { kind: "date_story", includeTime: true, format: "clock_ms" } as const;
+const recurringPayment = {
+  ...edit, audience: "gm_steward", verb: "upsertRecurringFlow", inputSchemaRef: "upsertRecurringFlow",
+  defaults: { scheduleId: "payday_1_15", cadence: "recurring", status: "active" },
+  fields: [
+    { key: "label", label: "Payment name", kind: "text", required: true },
+    { key: "payerEntityId", label: "Payer", kind: "entity_query", entityKinds: ["person", "collective"], required: true },
+    { key: "payeeEntityId", label: "Recipient", kind: "entity_query", entityKinds: ["person", "collective"], required: true },
+    from, account("destAccountId", "Pay into"),
+    { key: "signatoryEntityIds", label: "Authorized signers", kind: "entity_query", entityKinds: ["person"], allowMultiple: true,
+      helpText: "Choose living signers for organization, trust or multi-signature accounts." },
+    { key: "currency", label: "Currency", kind: "text", required: true },
+    amount,
+    { key: "scheduleId", label: "Pay schedule", kind: "toggle_pill", required: true,
+      options: [{ id: "payday_1_15", label: "1st and 15th" }],
+      helpText: "Settled automatically on the 1st and 15th of each month." },
+    { key: "cadence", label: "Frequency", kind: "toggle_pill", options: [
+      { id: "recurring", label: "Recurring" }, { id: "one_off", label: "One-time" },
+    ] },
+    { key: "flowKind", label: "Category", kind: "entity", options: [
+      { id: "wage", label: "Wage" }, { id: "stipend", label: "Stipend" }, { id: "rent", label: "Rent" },
+      { id: "dues", label: "Dues" }, { id: "lease", label: "Lease" }, { id: "allowance", label: "Allowance" },
+      { id: "dividend", label: "Dividend" }, { id: "loan_payment", label: "Loan payment" }, { id: "tithe", label: "Tithe" },
+      { id: "tribute", label: "Tribute" }, { id: "tax", label: "Tax" }, { id: "retainer", label: "Retainer" },
+      { id: "invoice", label: "Invoice" }, { id: "tab", label: "Tab" }, { id: "custom", label: "Custom" },
+    ] },
+    { key: "status", label: "Status", kind: "toggle_pill", options: [
+      { id: "active", label: "Active" }, { id: "suspended", label: "Suspended" },
+      { id: "disputed", label: "Disputed" }, { id: "closed", label: "Closed" },
+    ] },
+    { key: "dueAtClockMs", label: "First due date", ...storyTime },
+    { key: "startAtClockMs", label: "Active from", ...storyTime, helpText: "Leave blank to start right away." },
+    { key: "endAtClockMs", label: "Active until", ...storyTime, helpText: "Leave blank to continue until stopped." },
+  ],
+} as const;
+const schedulePayment: ActionDrawerSpec = {
+  ...recurringPayment, id: "schedulePayment", label: "Schedule payment", title: "Schedule a recurring payment", variant: "secondary",
+  fields: [
+    { key: "flowId", label: "Existing payment", kind: "entity_query", blueprintTable: "economy-core:recurring_flows",
+      helpText: "Leave blank to schedule a new payment." },
+    ...recurringPayment.fields,
+  ],
+  submitLabel: "Save payment",
+};
+const editPayment: ActionDrawerSpec = {
+  ...recurringPayment, id: "editPayment", label: "Edit schedule", title: "Edit recurring payment",
+  recordArg: "flowId", submitLabel: "Update payment",
+};
 const holding: ActionDrawerSpec = {
   ...edit, audience: "gm_steward", id: "holding", label: "Record holding", title: "Record a property or investment",
   verb: "upsertHolding", inputSchemaRef: "upsertHolding",
@@ -141,7 +233,7 @@ export const economyViewsV3: readonly ViewSpecV3Document[] = [
           enabled: true, povLabelTemplate: "My Finances ($povName)", worldLabel: "Whole World", defaultScope: "pov",
         },
         actingAs: { enabled: true, grants: ["treasury_spend"], personalLabel: "Myself" },
-        toolbarActions: [transfer, expense, contract, holding],
+        toolbarActions: [transfer, expense, contract, schedulePayment, holding],
       },
       quickDockTile: { tileId: "spendable", label: "Spendable", workspaceAppId: workspace.workspaceAppId,
         primaryBind: "spendable", alertAggKey: "frozen", icon: "wallet" },
@@ -162,8 +254,10 @@ export const economyViewsV3: readonly ViewSpecV3Document[] = [
         { id: "recurring", label: "Recurring & Contracts", badgeAggKey: "due", nodes: [
           { type: "LedgerTable", query: "payments", primaryColumn: "label", secondaryColumn: "amountMinor",
             columns: [{ key: "label", label: "Payment" }, { key: "amountMinor", label: "Amount", format: "currency" },
+              { key: "startAtClockMs", label: "Starts", format: "date_story" },
+              { key: "endAtClockMs", label: "Ends", format: "date_story" },
               { key: "dueAtClockMs", label: "Due", format: "date_story" }, { key: "arrearsMinor", label: "Overdue", format: "currency" },
-              { key: "statusLabel", label: "Status" }], rowActions: [pay, dispute],
+              { key: "statusLabel", label: "Status" }], rowActions: [pay, dispute, editPayment],
             emptyNotice: { type: "EmptyNotice", title: "No scheduled payments", body: "Income and bills appear here with their due dates." } },
           { type: "LedgerTable", query: "contracts", primaryColumn: "title", secondaryColumn: "termsSummary",
             columns: [{ key: "title", label: "Contract" }, { key: "termsSummary", label: "Terms" },

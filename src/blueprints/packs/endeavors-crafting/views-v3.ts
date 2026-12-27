@@ -1,6 +1,48 @@
 // CORE §15.4 and UX §§4, 13.3, 13.9. Progress and allocations stay with the project that uses them.
 import { defineViewSpecV3, type ViewSpecV3Document, type ActionDrawerSpec } from "../views-v3-contract";
 
+// CORE §16.4 and UX §14.1. Studio reads these bindings from the mounted pack.
+interface PackStudioBindings {
+  readonly quickDockTile?: {
+    readonly workspaceAppId?: string;
+    readonly title: string;
+    readonly coreRoute?: string;
+    readonly summarySlot?: string;
+    readonly alertSlot?: string;
+    readonly order: number;
+  };
+  readonly workspaceTitleOverride?: {
+    readonly targetWorkspaceAppId: string;
+    readonly title: string;
+    readonly priority: number;
+  };
+  readonly entityInspectorTargets?: readonly {
+    readonly entityKind: "collective" | "place" | "item" | "vehicle" | "person";
+    readonly workspaceAppId: string;
+    readonly targetSpecId: string;
+    readonly priority?: number;
+    readonly label?: string;
+  }[];
+  readonly conservationSlotActions?: readonly {
+    readonly slotKind?: string;
+    readonly label: string;
+    readonly verb: string;
+    readonly argKey?: string;
+    readonly recordTableId?: string;
+    readonly icon?: string;
+  }[];
+  readonly sceneHeaderSlots?: {
+    readonly storyDate?: { readonly label?: string; readonly timeLabel?: string; readonly tableId?: string; readonly projectorSlot?: string };
+    readonly weather?: { readonly label?: string; readonly projectorSlot?: string };
+  };
+}
+
+export const STUDIO_BINDINGS = {
+  quickDockTile: {
+    workspaceAppId: "character-vitality-endeavors", title: "Character, Vitality & Endeavors", summarySlot: "conditions", order: 6,
+  },
+} as const satisfies PackStudioBindings;
+
 const workspace = { suiteId: "character-vitality", workspaceAppId: "character-vitality-endeavors" } as const;
 const base = {
   ...workspace, version: 3, blueprintId: "endeavors-crafting", partialAudienceStrip: true,
@@ -18,6 +60,7 @@ const project = {
   key: "projectId", kind: "entity_query", label: "Project", blueprintTable: "endeavors-crafting:endeavor_projects", required: true,
 } as const;
 const currency = { key: "currency", label: "Currency", kind: "text" } as const;
+const storyDate = { kind: "date_story", format: "clock_ms" } as const;
 const start: ActionDrawerSpec = {
   ...edit, id: "start", label: "+ New project", title: "Start a project", variant: "primary",
   verb: "start_endeavor", inputSchemaRef: "start_endeavor",
@@ -30,7 +73,7 @@ const start: ActionDrawerSpec = {
     { key: "segments", label: "Steps", kind: "number", min: 1, step: 1, helpText: "Enter the number of steps or choose a plan." },
     { key: "workshopPlaceId", label: "Work site", kind: "entity_query", entityKinds: ["place"] },
     currency, { key: "costPerStepMinor", label: "Cost per step", kind: "currency", currencyKey: "currency", minMajor: 0 },
-    { key: "dueClockMs", label: "Target date", kind: "date_story" },
+    { key: "dueClockMs", ...storyDate, label: "Target date" },
   ],
   submitLabel: "Start project",
 };

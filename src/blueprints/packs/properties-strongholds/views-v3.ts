@@ -5,6 +5,46 @@ import type {
   ActionDrawerSpec, DetailSectionSpec, MapOverlayProjection, RowActionSpec, ViewSpecV3Document, ViewSpecV3Field,
 } from "../views-v3-contract";
 
+// CORE §16.4 and UX §14.1. Studio reads these bindings from the mounted pack.
+interface PackStudioBindings {
+  readonly quickDockTile?: {
+    readonly workspaceAppId?: string;
+    readonly title: string;
+    readonly coreRoute?: string;
+    readonly summarySlot?: string;
+    readonly alertSlot?: string;
+    readonly order: number;
+  };
+  readonly workspaceTitleOverride?: {
+    readonly targetWorkspaceAppId: string;
+    readonly title: string;
+    readonly priority: number;
+  };
+  readonly entityInspectorTargets?: readonly {
+    readonly entityKind: "collective" | "place" | "item" | "vehicle" | "person";
+    readonly workspaceAppId: string;
+    readonly targetSpecId: string;
+    readonly priority?: number;
+    readonly label?: string;
+  }[];
+  readonly conservationSlotActions?: readonly {
+    readonly slotKind?: string;
+    readonly label: string;
+    readonly verb: string;
+    readonly argKey?: string;
+    readonly recordTableId?: string;
+    readonly icon?: string;
+  }[];
+  readonly sceneHeaderSlots?: {
+    readonly storyDate?: { readonly label?: string; readonly timeLabel?: string; readonly tableId?: string; readonly projectorSlot?: string };
+    readonly weather?: { readonly label?: string; readonly projectorSlot?: string };
+  };
+}
+
+export const STUDIO_BINDINGS = {
+  quickDockTile: { workspaceAppId: "atlas-maps", title: "Atlas & Maps", coreRoute: "map", summarySlot: "weather", order: 1 },
+} as const satisfies PackStudioBindings;
+
 export const propertyOverlay: MapOverlayProjection = {
   layerId: "properties", label: atlas.layers.properties.label, iconGlyph: atlas.layers.properties.iconGlyph,
   blueprintId: "properties-strongholds", tableId: "property_records", geometryField: "geometry", placeRefField: "placeId",
@@ -84,6 +124,7 @@ const register: ActionDrawerSpec = {
   ],
   submitLabel: "Register property", writesManualWorldEdit: true,
 };
+const storyTime = { kind: "date_story", includeTime: true, format: "clock_ms" } as const;
 const recordUpkeep: ActionDrawerSpec = {
   kind: "drawer", id: "properties-strongholds.upkeepDue", label: "Schedule Upkeep", title: "Schedule upkeep",
   verb: "record_upkeep_due", inputSchemaRef: "record_upkeep_due", audience: "gm_steward",
@@ -97,7 +138,7 @@ const recordUpkeep: ActionDrawerSpec = {
     { kind: "toggle_pill", key: "status", label: "Schedule", required: true, options: [
       { id: "active", label: "Active" }, { id: "paused", label: "Paused" }, { id: "closed", label: "Closed" },
     ] },
-    { kind: "date_story", key: "nextDueClockMs", label: "Next due", includeTime: true, required: true },
+    { key: "nextDueClockMs", ...storyTime, label: "Next due", required: true },
     { kind: "currency", key: "arrearsMinor", label: "Past due", currencyKey: "currency", minMajor: 0 },
   ],
   submitLabel: "Save schedule", writesManualWorldEdit: true,

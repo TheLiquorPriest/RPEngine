@@ -1,6 +1,48 @@
 // CORE §15.4 and UX §§4, 13.3, 13.9. The commitment owns the Story Promise link and its place pin.
 import { defineViewSpecV3, type MapOverlayProjection, type ViewSpecV3Document, type ActionDrawerSpec } from "../views-v3-contract";
 
+// CORE §16.4 and UX §14.1. Studio reads these bindings from the mounted pack.
+interface PackStudioBindings {
+  readonly quickDockTile?: {
+    readonly workspaceAppId?: string;
+    readonly title: string;
+    readonly coreRoute?: string;
+    readonly summarySlot?: string;
+    readonly alertSlot?: string;
+    readonly order: number;
+  };
+  readonly workspaceTitleOverride?: {
+    readonly targetWorkspaceAppId: string;
+    readonly title: string;
+    readonly priority: number;
+  };
+  readonly entityInspectorTargets?: readonly {
+    readonly entityKind: "collective" | "place" | "item" | "vehicle" | "person";
+    readonly workspaceAppId: string;
+    readonly targetSpecId: string;
+    readonly priority?: number;
+    readonly label?: string;
+  }[];
+  readonly conservationSlotActions?: readonly {
+    readonly slotKind?: string;
+    readonly label: string;
+    readonly verb: string;
+    readonly argKey?: string;
+    readonly recordTableId?: string;
+    readonly icon?: string;
+  }[];
+  readonly sceneHeaderSlots?: {
+    readonly storyDate?: { readonly label?: string; readonly timeLabel?: string; readonly tableId?: string; readonly projectorSlot?: string };
+    readonly weather?: { readonly label?: string; readonly projectorSlot?: string };
+  };
+}
+
+export const STUDIO_BINDINGS = {
+  quickDockTile: {
+    workspaceAppId: "caseboard-vows-calendar", title: "Caseboard, Vows & Calendar", summarySlot: "urgent_vows", order: 8,
+  },
+} as const satisfies PackStudioBindings;
+
 export const questOverlay: MapOverlayProjection = {
   layerId: "quests", label: "Quests & Pins", blueprintId: "oaths-quests", tableId: "commitment_records",
   geometryField: "geometry", placeRefField: "placeId", fogPolicy: "witnessed_only",
@@ -24,6 +66,7 @@ const actor = {
 const otherParty = {
   key: "counterpartyEntityId", label: "Other party", kind: "entity_query", entityKinds: ["person", "collective"],
 } as const;
+const storyTime = { kind: "date_story", includeTime: true, format: "clock_ms" } as const;
 const promise: ActionDrawerSpec = {
   ...edit, id: "promise", label: "+ Record a vow", title: "Record a promise, debt or quest", variant: "primary",
   verb: "record_promise_or_vow", inputSchemaRef: "record_promise_or_vow",
@@ -37,7 +80,7 @@ const promise: ActionDrawerSpec = {
     { key: "weight", label: "Weight", kind: "enum", options: ["minor", "binding", "sacred"], required: true },
     { key: "publicVisibility", label: "Public commitment", kind: "toggle", required: true },
     { key: "termsSummary", label: "What was promised?", kind: "text", multiline: true, required: true },
-    { key: "dueClockMs", label: "Due by", kind: "date_story", includeTime: true },
+    { key: "dueClockMs", ...storyTime, label: "Due by" },
     { key: "placeId", label: "Related place", kind: "entity_query", entityKinds: ["place"] },
   ],
   defaults: { publicVisibility: false }, submitLabel: "Save commitment",

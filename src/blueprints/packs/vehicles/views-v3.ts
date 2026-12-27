@@ -1,6 +1,49 @@
 // CORE §15.4 and UX §§4, 13.3, 13.9. Each ride links back to the last place the viewer knew.
 import { defineViewSpecV3, type MapOverlayProjection, type ViewSpecV3Document, type ActionDrawerSpec } from "../views-v3-contract";
 
+// CORE §16.4 and UX §14.1. Studio reads these bindings from the mounted pack.
+interface PackStudioBindings {
+  readonly quickDockTile?: {
+    readonly workspaceAppId?: string;
+    readonly title: string;
+    readonly coreRoute?: string;
+    readonly summarySlot?: string;
+    readonly alertSlot?: string;
+    readonly order: number;
+  };
+  readonly workspaceTitleOverride?: {
+    readonly targetWorkspaceAppId: string;
+    readonly title: string;
+    readonly priority: number;
+  };
+  readonly entityInspectorTargets?: readonly {
+    readonly entityKind: "collective" | "place" | "item" | "vehicle" | "person";
+    readonly workspaceAppId: string;
+    readonly targetSpecId: string;
+    readonly priority?: number;
+    readonly label?: string;
+  }[];
+  readonly conservationSlotActions?: readonly {
+    readonly slotKind?: string;
+    readonly label: string;
+    readonly verb: string;
+    readonly argKey?: string;
+    readonly recordTableId?: string;
+    readonly icon?: string;
+  }[];
+  readonly sceneHeaderSlots?: {
+    readonly storyDate?: { readonly label?: string; readonly timeLabel?: string; readonly tableId?: string; readonly projectorSlot?: string };
+    readonly weather?: { readonly label?: string; readonly projectorSlot?: string };
+  };
+}
+
+export const STUDIO_BINDINGS = {
+  quickDockTile: { workspaceAppId: "fleet-transit", title: "Fleet & Transit", summarySlot: "vehicle", order: 3 },
+  entityInspectorTargets: [{
+    entityKind: "vehicle", workspaceAppId: "fleet-transit", targetSpecId: "fleet", priority: 100, label: "Fleet & Transit",
+  }],
+} as const satisfies PackStudioBindings;
+
 export const fleetOverlay: MapOverlayProjection = {
   layerId: "fleet", label: "Fleet", blueprintId: "vehicles", tableId: "vehicle_sightings",
   geometryField: "geometry", placeRefField: "observedPlaceId", fogPolicy: "last_known_turn",
