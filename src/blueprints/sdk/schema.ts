@@ -30,7 +30,9 @@ export const BlueprintVerbSpecSchema = obj({
   audience: BlueprintAudienceSchema, approvalPolicy: approvalPolicySchema,
   readOnly:opt(bool()),
   authorityGrant:opt(oneOf(OFFICE_AUTHORITY_GRANTS)),
-  authorityTargets:opt(arr(obj({arg:id,tableId:opt(id),blueprintId:opt(id)}),{minItems:1})),
+  authorityTargets:opt(arr(obj({arg:id,tableId:opt(id),blueprintId:opt(id),
+    lookupMode:opt(oneOf(["record_id","actor_pair","actor_key_match","actor_modifier"])),backingTableId:opt(id),
+    alternateGrants:opt(arr(oneOf(OFFICE_AUTHORITY_GRANTS)))}),{minItems:1})),
   public:opt(bool()), wordedStepTemplate: opt(text), wordedReceiptTemplate: opt(text), handlerSource: text,
 });
 export type BlueprintVerbSpec = Static<typeof BlueprintVerbSpecSchema>;
@@ -112,7 +114,7 @@ export function defineBlueprintTable(table:BlueprintTableSpec):BlueprintTableSpe
 }
 const slot = {key:text,label:text,priority:opt(int()),query:opt(id),field:opt(text),specId:opt(id)};
 export const ExtendsWorkspaceSchema = obj({
-  target:text,after:opt(identifiers),maxPriority:opt(int()),query:opt(id),tableId:opt(id),
+  target:text,titleOverride:opt(text),after:opt(identifiers),maxPriority:opt(int()),query:opt(id),tableId:opt(id),
   subTabs:opt(arr(obj(slot),{maxItems:5})),
   joinedColumns:opt(arr(obj({...slot,sortable:bool(),indexed:opt(bool())}),{maxItems:2})),
   badges:opt(arr(obj(slot),{maxItems:2})),detailSections:opt(arr(obj(slot))),
@@ -121,7 +123,46 @@ export const ExtendsWorkspaceSchema = obj({
 export const BlueprintCreativeExportsSchema = obj({ ...creative, extendsWorkspace:opt(ExtendsWorkspaceSchema), viewSpecs: arr(obj({ hostSlot, specAstRef: text })) });
 type DeepReadonly<T> = { readonly [K in keyof T]: DeepReadonly<T[K]> };
 export type BlueprintCreativeExports = DeepReadonly<Static<typeof BlueprintCreativeExportsSchema>>;
+// CORE 16.4. Host metadata is validated and persisted with the bundle.
+export const PackStudioBindingsSchema = obj({
+  quickDockTile:opt(obj({workspaceAppId:opt(text),title:text,coreRoute:opt(text),summarySlot:opt(text),alertSlot:opt(text),order:num()})),
+  workspaceTitleOverride:opt(obj({targetWorkspaceAppId:text,title:text,priority:num()})),
+  entityInspectorTargets:opt(arr(obj({entityKind:oneOf(["collective","place","item","vehicle","person"]),
+    workspaceAppId:text,targetSpecId:text,priority:opt(num()),label:opt(text)}))),
+  conservationSlotActions:opt(arr(obj({slotKind:opt(text),label:text,verb:text,argKey:opt(text),recordTableId:opt(text),icon:opt(text)}))),
+  sceneHeaderSlots:opt(obj({
+    storyDate:opt(obj({label:opt(text),timeLabel:opt(text),tableId:opt(text),projectorSlot:opt(text)})),
+    weather:opt(obj({label:opt(text),projectorSlot:opt(text)})),
+  })),
+});
+// The vocabulary names projection slots, including the scene header's weather slot.
+const projectorSlots = {spendable_cash:1,card_alert:1,vehicle:1,weather:1,unread_comms:1,conditions:1,
+  urgent_vows:1,offices:1,story_date:1,custom_pressure:1};
+export const PackV54DeclarationsSchema = obj({
+  authorityProvider:opt(obj({officeTableId:text,holderField:text,collectiveField:text,grantsField:text,
+    validUntilField:opt(text),activeStatuses:arr(text),relationType:lit("holds_office_in"),relationIdPrefix:str()})),
+  clockBoundaryDriver:opt(obj({calendarTableId:text,localStatusKey:text,configField:text,scheduleId:text,
+    participantListFields:arr(text),periodKind:lit("calendar_day")})),
+  periodSchedules:opt(arr(obj({scheduleId:text,event:oneOf(["onClockTick","onPeriodTick"]),
+    cadence:oneOf(["daily","hourly","payday_1_15","scheduled_timestamps","interval_elapsed"]),
+    minGranularity:opt(oneOf(["narrative","detailed","simulation"])),sourceTableId:text,activeStatuses:opt(arr(text)),
+    excludedStatuses:opt(arr(text)),entitySelector:oneOf(["place","owner","target","all_active_owners"]),
+    startAtField:opt(text),endAtField:opt(text),timestampArrayField:opt(text),expiryField:opt(text),
+    participantClosure:opt(obj({linkFields:arr(text),targetTableId:text,parentFilterValue:opt(text)})),stoppingHingeVerb:opt(text)}))),
+  actorBriefProjectors:opt(arr(obj({slot:oneOf(Object.keys(projectorSlots) as (keyof typeof projectorSlots)[]),
+    customSlotKey:opt(text),label:opt(text),tableId:text,matchMode:oneOf(["owner","target","place","field_equals_actor","global_active"]),
+    matchField:opt(text),includeStatuses:opt(arr(text)),excludeStatuses:opt(arr(text)),textFields:opt(arr(text)),
+    countField:opt(text),currencyFields:opt(arr(text)),vehicleFields:opt(arr(text))}))),
+  competenceContributors:opt(arr(obj({tableId:text,mode:oneOf(["ranked_skills_map","trait_row","office_authority","condition_limitation"]),
+    activeStatusKey:opt(text),validUntilField:opt(text),skillsField:opt(text),idField:opt(text),titleField:opt(text),summaryField:opt(text)}))),
+  promiseBindings:opt(arr(obj({promiseKinds:arr(text),tableId:text,hookId:opt(text),linkField:opt(text)}))),
+  artifactArchetypeBindings:opt(arr(obj({archetypes:arr(text),deliveryMode:oneOf(["advisory_hook","message_copy_fallback"]),
+    fallbackTableId:opt(text),threadTableId:opt(text)}))),
+  studioBindings:opt(PackStudioBindingsSchema),
+});
+export const briefSlots=Object.fromEntries(Object.keys(projectorSlots).map(key=>[key,key])) as {[K in keyof typeof projectorSlots]: K};
 const definition = {
+  v54:opt(PackV54DeclarationsSchema),
   tables:opt(arr(BlueprintTableSpecSchema)),extendsWorkspace:opt(ExtendsWorkspaceSchema),
   dependencyRanges:opt(map(text)),
   ...creative, title: text, description: text, defaultRuleBindingPolicy: ruleBindingPolicySchema,
@@ -168,6 +209,20 @@ export function defineBlueprint(definition: BlueprintDefinition): BlueprintBundl
     }
     if (subTabs.length>5) throw new TypeError("Choose up to five workspace tabs");
     fields.extendsWorkspace={...fields.extendsWorkspace,target,subTabs};
+    const title=panels.map(p=>p.extendsWorkspace!).filter(p=>p.titleOverride)
+      .sort((a,b)=>(b.priority ?? 0)-(a.priority ?? 0))[0];
+    const studio=fields.v54?.studioBindings;
+    if (title && !studio?.workspaceTitleOverride) {
+      const [prefix]=target.split(":",1);
+      const targetWorkspaceAppId=WORKSPACE_APP_IDS.find(id=>id===prefix) ?? target;
+      fields.v54={...fields.v54,studioBindings:{...studio,
+        workspaceTitleOverride:{targetWorkspaceAppId,title:title.titleOverride!,priority:title.priority ?? 0}}};
+    }
+  }
+  const studio=fields.v54?.studioBindings;
+  if (fields.v54 && studio?.conservationSlotActions) {
+    fields.v54={...fields.v54,studioBindings:{...studio,
+      conservationSlotActions:studio.conservationSlotActions.map(action=>({...action,argKey:action.argKey ?? "recordId"}))}};
   }
   return {...fields,...(declared && {dependencies:ids}),...(ranges.size && {dependencyRanges:Object.fromEntries(ranges)})};
 }
@@ -178,6 +233,7 @@ export function creativeExports(b: BlueprintBundle): BlueprintCreativeExports {
 }
 
 export const BlueprintEventSchema = obj({
+  blueprintId:opt(id),
   type: text, entityId: opt(text), scheduleId: opt(text), periodKey: opt(text), data: opt(unknown()),
   phase: opt(hookEventSchema),
 });

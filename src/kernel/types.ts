@@ -61,7 +61,7 @@ export const worldSurfaceVoiceSchema = oneOf(["parchment", "arcane", "editorial"
 export type WorldSurfaceVoice = Static<typeof worldSurfaceVoiceSchema>;
 export const surfaceModeSchema = oneOf(["light", "dark"]);
 export type SurfaceMode = Static<typeof surfaceModeSchema>;
-export const seatTierSchema = oneOf(["principal", "ensemble_member", "extra", "parked"]);
+export const seatTierSchema = oneOf(["principal", "supporting", "extra", "parked"]);
 export type SeatTier = Static<typeof seatTierSchema>;
 export const understudyModeSchema = oneOf(["off", "mind", "spirit", "free"]);
 export type UnderstudyMode = Static<typeof understudyModeSchema>;
@@ -95,6 +95,25 @@ export type PrincipalKind = Static<typeof principalKindSchema>;
 type Immutable<T> = { readonly [K in keyof T]: Immutable<T[K]> };
 const name = str({ minLength: 1 });
 const ids = arr(name);
+export function normalizeSeatTier(value: unknown): SeatTier {
+  if (value === "ensemble_member") return "supporting";
+  if (!kernelValidators.seatTier.check(value)) throw new TypeError("Invalid seat tier");
+  return value;
+}
+export const portrayalModeSchema = oneOf(["dedicated_agent", "ensemble_group", "direct_authorial", "post_release_agent"]);
+export type PortrayalMode = Static<typeof portrayalModeSchema>;
+export const horizonTierSchema = oneOf(["turn", "short", "medium", "long"]);
+export type HorizonTier = Static<typeof horizonTierSchema>;
+export const offscreenSpecSchema = obj({
+  actorIds: arr(name, { minItems: 1 }), placeId: opt(name), stakesSummary: name, maxExchanges: opt(int({minimum:1})),
+});
+export type OffscreenSpec = Immutable<Static<typeof offscreenSpecSchema>>;
+export interface DiegeticArtifactRecord {
+  worldId: string; branchId: string; realityId: string; artifactId: string; stateSeq: number;
+  archetype: string; blueprintId?: string; artifactKind?: string; title: string; medium: string;
+  placeId?: string; containerEntityId?: string; senderEntityId?: string; visibleToEntityIds: readonly string[];
+  concealed: boolean; payload: Readonly<Record<string, unknown>>; tombstoned: boolean; createdAt: number;
+}
 const uuid = str({ pattern: "^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$" });
 export const postureModeSchema = oneOf(["solo_play", "vtt_table", "book_showrun", "world_forge"]);
 export type PostureMode = Static<typeof postureModeSchema>;
@@ -145,6 +164,7 @@ const mindScope = { worldId: name, branchId: name, actorId: name, stateSeq: seq 
 const datedMind = { ...mindScope, realityId: name, literaryTurnSeq: nullable(seq), retconFenceId: opt(name),
   retconDisposition: opt(retconDispositionSchema), rootClaimId: opt(name) };
 export const castEpisodeSchema = obj({
+  enactedBySelf: opt(bool()), portrayalMode: opt(portrayalModeSchema), sourceArtifactId: opt(name),
   ...datedMind, episodeId: uuid, undated: bool(), worldClockMs: num(), mode: episodeModeSchema, rumorHops: seq,
   sourceActorId: opt(name), sourceEpisodeId: opt(uuid), sourceReceiptIds: arr(uuid), summaryMd: str(), agendaLens: str(),
   emotionalCharge: fraction, sensoryFidelity: oneOf(["vivid", "settled", "faded", "muffled", "visual_only"]),
@@ -503,7 +523,7 @@ export type Tier3GeologicalSelf = Immutable<Static<typeof tier3GeologicalSelfSch
 
 export const castSeatConfigSchema = obj({
   ...mindScope, seatTier: seatTierSchema, ensembleGroupId: opt(name), understudyMode: understudyModeSchema,
-  castLineTrusted: bool(), competenceEnvelope: competenceEnvelopeSchema, playerPersona: opt(playerPersonaSchema),
+  livedElapsedMs: seq, castLineTrusted: bool(), competenceEnvelope: competenceEnvelopeSchema, playerPersona: opt(playerPersonaSchema),
   geologicalSelf: obj({ actorId: opt(name), ideal: opt(str()), voiceFingerprint: str(), coreConvictions: arr(str()),
     scarsAndTraumas: arr(str()), instinctiveReflexes: arr(str()), originLensIds: ids,
     standingGraph: map(obj({ targetEntityId: opt(name), trust: num(), affection: num(), leverage: str(),
@@ -738,6 +758,7 @@ export const kernelValidators = {
   viewSpecHostSlot: compile(viewSpecHostSlotSchema),
   worldSurfaceVoice: compile(worldSurfaceVoiceSchema),
   surfaceMode: compile(surfaceModeSchema),
+  offscreenSpec: compile(offscreenSpecSchema), horizonTier: compile(horizonTierSchema),
   seatTier: compile(seatTierSchema),
   understudyMode: compile(understudyModeSchema),
   turnSituation: compile(turnSituationSchema),

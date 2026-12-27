@@ -19,7 +19,7 @@ function memberKey(input: Member) {
 export async function upsertEnsembleMember(sql: MindSql, input: Member &
   Omit<SelfInput, "actorId" | "seatTier" | "ensembleGroupId">) {
   return await upsertTier3Self(sql, {
-    ...input, ...memberKey(input), seatTier: "ensemble_member", ensembleGroupId: input.groupId,
+    ...input, ...memberKey(input), seatTier: "supporting", ensembleGroupId: input.groupId,
   });
 }
 
@@ -34,7 +34,7 @@ export async function readEnsembleMemberMind(sql: MindSql, input: Member & Memor
     if (!branch || (input.worldId != null && input.worldId !== branch.world_id)) throw new MembraneForbiddenError();
     const key = { ...actor, worldId: String(branch.world_id), asOfStateSeq: input.asOfStateSeq, asOfTurnSeq: input.asOfTurnSeq };
     const tier3 = await getTier3Self(tx, key);
-    if (tier3?.seatTier !== "ensemble_member" || tier3.ensembleGroupId !== input.groupId) throw new MembraneForbiddenError();
+    if (tier3?.seatTier !== "supporting" || tier3.ensembleGroupId !== input.groupId) throw new MembraneForbiddenError();
     const tier1 = await listTier1Slots(tx, key);
     const tier2 = await memoryTimeline(tx, { ...input, ...key });
     const inbox = await tx`WITH ${sensory(tx, key, key.actorId)} SELECT ${sensoryColumns(tx)} FROM sensory
@@ -53,7 +53,7 @@ export async function promoteEnsembleToPrincipal(sql: MindSql, input: Member & {
   return await onBranch(sql, input, async tx => {
     const key = { ...actor, worldId: input.worldId };
     const old = await selfRow(tx, key);
-    if (old?.seatTier !== "ensemble_member" || old.ensembleGroupId !== input.groupId) throw new MembraneForbiddenError();
+    if (old?.seatTier !== "supporting" || old.ensembleGroupId !== input.groupId) throw new MembraneForbiddenError();
     await writeSelf(tx, key, input.turnSeq, old, {
       ...old, seatTier: "principal", ensembleGroupId: null, updatedAtTurnSeq: input.turnSeq,
     });

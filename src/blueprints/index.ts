@@ -3,15 +3,14 @@
 import { arr, bigint, bool, int, map, num, obj, oneOf, opt, str, union, unknown, type Schema } from "@earendil-works/pi-schema";
 import { AsyncDisposableHandle, defineAsyncOp, defineSyncOp } from "../supervisor";
 import { blueprintRows } from "../kernel/cow/projections";
-import type { TransactionSql } from "postgres";
-import type { RecordEdit } from "./sdk/query";
-import { recordDelta, recordValidator, retainLiveRefs } from "./sdk/records";
-import { atomic, effective, type Cut, type Database } from "../kernel/cow/read";
+import { hasVehicleEvolution,evolveVehicles } from "./evolve/first-party";
+import { packV54 } from "./sdk/declarations";
+import { atomic, json, type Cut, type Database } from "../kernel/cow/read";
 import { deriveDeterministicSeed } from "../kernel/sovereignty/prng";
 import { BlueprintAudienceSchema, VIEW_SPEC_HOST_SLOTS } from "./viewspec";
 import { type BlueprintConfig, BlueprintConfigSchema as config, BlueprintBundleSchema, BlueprintDefinitionSchema, BlueprintEventSchema, creativeExports, id, text } from "./sdk/schema";
 import { hydrateViewSpecV2 } from "./sdk/hydrate";
-import { type BlueprintMount, type BlueprintWrite,configureBlueprint, lockedCut, mountBlueprint, mountsAt, persistDeltas } from "./sdk/store";
+import { type BlueprintMount, type BlueprintWrite,configureBlueprint, lockedCut, mountBlueprint, mountsAt } from "./sdk/store";
 import { invokeBlueprintVerb, runBlueprintHooks } from "./sdk/cascade";
 import { runBlueprintCodemodeBatch } from "./sdk/codemode";
 import type { BlueprintExecutor } from "./sdk/runtime";
@@ -27,7 +26,7 @@ export * from "./packs";
 export * from "./viewspec";
 export * from "./artifacts";
 export * from "./sdk/schema";
-export { definePackV53,type PackV53Declarations } from "./sdk/declarations";
+export { definePackV53, definePackV54, packV54, type PackV53Declarations, type PackV54Declarations, type PackStudioBindings, type PackV54MetaInput } from "./sdk/declarations";
 export * from "./sdk/query";
 export * from "./sdk/hydrate";
 export { putBlueprintRecord, tombstoneBlueprintRecord, planBlueprintEntityTombstone, omnibarFields } from "./sdk/records";
@@ -48,36 +47,52 @@ export * from "./forge";
 
 // Phase B1 and Epoch Forge take the same snapshot of local calendars and
 // payment endpoints. Observer copies are projections, never additional ticks.
-export async function localCalendars(sql:Database,c:Cut,start:number,end:number,limit:number,scheduled:string[]=[]) {
+export async function localCalendars(sql:Database,c:Cut,start:number,end:number,limit:number,scheduled:string[]=[],
+  mounts?:BlueprintMount[]) {
+  const drivers=(mounts ?? await mountsAt(sql,c)).flatMap(m=>{
+    const driver=packV54(m.bundle).clockBoundaryDriver;
+    return driver && m.enabled && m.granularity!=="off" ? [{...driver,blueprintId:m.blueprintId}] : [];
+  });
+  if (!drivers.length) return [];
   return sql`with local_dates as (
-    select place_id, coalesce(data_jsonb->'config','{}'::jsonb) as config
-    from (${blueprintRows(sql,c,"record",{blueprintId:"calendar-culture",componentId:"calendars"})}) p
-    where status_key='local'
+    select p.place_id,d.driver,coalesce(p.data_jsonb->(d.driver->>'configField'),'{}'::jsonb) as config
+    from jsonb_array_elements(${json(sql,drivers)}) d(driver)
+      join (${blueprintRows(sql,c,"record")}) p on p.blueprint_id=d.driver->>'blueprintId'
+        and p.table_id=d.driver->>'calendarTableId' and p.status_key=d.driver->>'localStatusKey'
   ), calendars as (
-    select place_id,config,((coalesce((config->>'offsetMinutes')::numeric,0)
+    select place_id,driver,config,((coalesce((config->>'offsetMinutes')::numeric,0)
       -coalesce((config->>'dayStartMinutes')::numeric,0))*60000
       -coalesce((config->>'epochClockMs')::numeric,0)) as shift from local_dates
-  ) select place_id as "entityId",config,floor((${end}+shift)/86400000)::text as day from calendars
+  ) select place_id as "entityId",driver,config,floor((${end}+shift)/86400000)::text as day from calendars
     where floor((${start}+shift)/86400000)<floor((${end}+shift)/86400000)
       or place_id=any(${scheduled}::text[])
-    order by place_id limit ${limit}`;
+    order by place_id,driver->>'blueprintId' limit ${limit}`;
 }
 
-export async function includeAccountOwners(sql:Database,c:Cut,ids:Set<string>) {
+export async function includeAccountOwners(sql:Database,c:Cut,ids:Set<string>,mounts?:BlueprintMount[]) {
   if (!ids.size) return;
-  const blueprintId="economy-core";
-  const owners=await sql`with flows as (
-    select data_jsonb from (${blueprintRows(sql,c,"record",{blueprintId,componentId:"recurring_flows"})}) f
-    where owner_entity_id=any(${[...ids]}::text[]) and status_key='active' and parent_record_id='payday_1_15'
-  ), selected as (
-    select unnest(${[...ids]}::text[]) as id
-    union all select data_jsonb->>'sourceAccountId' from flows
-    union all select data_jsonb->>'destAccountId' from flows
-  ) select distinct owner_entity_id from (${blueprintRows(sql,c,"record",{blueprintId,componentId:"accounts"})}) a
-    where owner_entity_id is not null and (record_id in (select id from selected)
-      or target_entity_id=any(${[...ids]}::text[])) limit 201`;
-  if (owners.length>200) throw new RangeError("Too many payment participants for one settlement");
-  for (const row of owners) ids.add(row.owner_entity_id);
+  for (const m of mounts ?? await mountsAt(sql,c)) {
+    if (!m.enabled || m.granularity==="off") continue;
+    const blueprintId=m.blueprintId;
+    for (const s of packV54(m.bundle).periodSchedules ?? []) {
+      const closure=s.participantClosure;
+      if (!closure) continue;
+      const owners=await sql`with flows as (
+        select data_jsonb from (${blueprintRows(sql,c,"record",{blueprintId,componentId:s.sourceTableId})}) f
+        where owner_entity_id=any(${[...ids]}::text[])
+          ${s.activeStatuses ? sql`and status_key=any(${[...s.activeStatuses]}::text[])` : sql``}
+          ${s.excludedStatuses ? sql`and coalesce(status_key,'')<>all(${[...s.excludedStatuses]}::text[])` : sql``}
+          ${closure.parentFilterValue ? sql`and parent_record_id=${closure.parentFilterValue}` : sql``}
+      ), selected as (
+        select unnest(${[...ids]}::text[]) as id
+        union all select data_jsonb->>field from flows cross join unnest(${[...closure.linkFields]}::text[]) as fields(field)
+      ) select distinct owner_entity_id from (${blueprintRows(sql,c,"record",{blueprintId,componentId:closure.targetTableId})}) a
+        where owner_entity_id is not null and (record_id in (select id from selected)
+          or target_entity_id=any(${[...ids]}::text[])) limit 201`;
+      if (owners.length>200) throw new RangeError("Too many payment participants for one settlement");
+      for (const row of owners) ids.add(row.owner_entity_id);
+    }
+  }
 }
 
 const scope = {worldId:text,branchId:text,realityId:opt(text)};
@@ -152,62 +167,6 @@ export function firstPartyOrder(ids:readonly string[]) {
   return [...ordered];
 }
 
-// Preserve each viewer's last observation when the sightings table first appears.
-async function evolveVehicles(tx:TransactionSql,q:EvolutionRequest & {expectedHeadSeq:number},executor:BlueprintExecutor) {
-  const cut=await lockedCut(tx,q);
-  const table=q.bundle.tables?.find(t=>t.tableId==="vehicle_sightings");
-  const [prior]=await mountsAt(tx,cut,"vehicles");
-  const result=await commitBlueprintEvolution(tx,q,executor);
-  if (!table || !prior?.bundle || prior.bundle.tables?.some(t=>t.tableId===table.tableId)) return result;
-  const blueprintId="vehicles",tableId=table.tableId;
-  const checkSighting=recordValidator(table);
-  let cursor=["","",""],seeded=0;
-  for (;;) {
-    q.signal?.throwIfAborted();
-    const current=await lockedCut(tx,{...q,expectedHeadSeq:result.headSeq});
-    const fleet=blueprintRows(tx,current,"record",{blueprintId,componentId:"fleet_records",allRealities:true});
-    // Page by viewer as well as vehicle so one large grant list cannot fill a receipt.
-    const page=await tx`select f.reality_id,f.record_id,f.data_jsonb->>'vehicleEntityId' vehicle_id,
-        (f.data_jsonb->'initialSighting')-'visibleToEntityIds' d,v.viewer_id
-      from (${fleet}) f cross join lateral (
-        select distinct value viewer_id from jsonb_array_elements_text(f.data_jsonb#>'{initialSighting,visibleToEntityIds}')
-      ) v join (${effective(tx,current,true)}) e on e.reality_id=f.reality_id and e.entity_id=v.viewer_id
-      where (f.reality_id,f.record_id,v.viewer_id)>(${cursor[0]},${cursor[1]},${cursor[2]})
-        and not e.deleted and e.alive_or_intact
-      order by f.reality_id,f.record_id,v.viewer_id limit 50`;
-    if (!page.length) break;
-    const partial=new Set<RecordEdit>();
-    const batch=page.map(({d,record_id:vehicleRecordId,reality_id,vehicle_id:vehicleEntityId,viewer_id:viewerId})=>{
-      const sightingId=JSON.stringify([vehicleRecordId,viewerId]);
-      const {position:pos,...observation}=d,detail=d.observedPlaceLabel;
-      const geometry={x:pos?.x ?? 0,y:pos?.y ?? 0,label:d.label,...(detail ? {detail} : {}),
-        visibleToEntityIds:[viewerId],entityId:vehicleEntityId,lastKnownBy:[viewerId]};
-      const doc={...observation,sightingId,vehicleRecordId,vehicleEntityId,ownerEntityId:viewerId,geometry,visibleToEntityIds:[viewerId]};
-      const strict=checkSighting(doc);
-      const delta=recordDelta({...current,realityId:reality_id},{blueprintId,tableId,recordId:sightingId},table,doc,{strict});
-      if (!strict) partial.add(delta);
-      return delta;
-    });
-    const existing=await tx`select reality_id,record_id from (${blueprintRows(tx,current,"record",{
-      blueprintId,componentId:tableId,allRealities:true,entityIds:batch.map(r=>r.key.record_id)})}) s
-      where (reality_id,record_id) in (select * from unnest(${batch.map(r=>r.key.reality_id)}::text[],
-        ${batch.map(r=>r.key.record_id)}::text[])) limit ${batch.length}`;
-    const edits=batch.filter(({key:k})=>!existing.some(r=>r.reality_id===k.reality_id && r.record_id===k.record_id));
-    if (edits.length) {
-      // Legacy observations can name unmigrated places. Keep the facts and only link live targets.
-      const linked=edits.filter(d=>partial.has(d) && d.value?.refs_jsonb?.length);
-      for (const [realityId,rows] of Map.groupBy(linked,d=>d.key.reality_id))
-        await retainLiveRefs(tx,{...current,realityId},rows);
-      Object.assign(result,await persistDeltas(tx,current,q,q.bundle,"blueprint.evolve",edits));
-      result.batches++;
-      seeded+=edits.length;
-    }
-    if (page.length<50) break;
-    const last=page.at(-1)!;
-    cursor=[last.reality_id,last.record_id,last.viewer_id];
-  }
-  return {...result,seededSightings:seeded};
-}
 export async function upgradeFirstParty(sql:Database,q:BlueprintWrite & {blueprintIds?:string[];conservationGroupId?:string},executor:BlueprintExecutor) {
   return atomic(sql,async tx=>{
     const cut=await lockedCut(tx,q);
@@ -220,7 +179,7 @@ export async function upgradeFirstParty(sql:Database,q:BlueprintWrite & {bluepri
       const m=mounts.get(blueprintId);
       if (!m || !firstPartyUpgradeAvailable(m)) continue;
       const bundle=FIRST_PARTY_BLUEPRINT_MAP.get(blueprintId)!;
-      const evolve=blueprintId==="vehicles" ? evolveVehicles : commitBlueprintEvolution;
+      const evolve=hasVehicleEvolution(bundle) ? evolveVehicles : commitBlueprintEvolution;
       const request={...q,bundle,expectedHeadSeq:headSeq,oldVersion:m.semver,conservationGroupId};
       const result=await evolve(tx,request,executor);
       headSeq=result.headSeq;
@@ -237,7 +196,7 @@ async function evolvePair(sql:Database,q:EvolutionRequest,executor:BlueprintExec
       realityId:q.realityId,actorSeat:q.actorSeat,signal:q.signal,expectedHeadSeq:cut.seq,
       blueprintIds:dependencyIds(q.bundle),conservationGroupId},executor);
     const request={...q,expectedHeadSeq,conservationGroupId};
-    if (q.bundle.id==="vehicles" && q.bundle.tables?.some(t=>t.tableId==="vehicle_sightings")) {
+    if (hasVehicleEvolution(q.bundle)) {
       const result=await evolveVehicles(sub,request,executor);
       if (!preview) return result;
       const {receiptId,headSeq,stateSeq,turnSeq,literaryTurnSeq,realityId,...summary}=result;
@@ -305,7 +264,7 @@ export function mountFirstParty(sql:Database,q:BlueprintWrite & {blueprintId:str
       const settings=root ? q.config : {enabled:true,
         ...(existing?.granularity==="off" && {granularity:existing.bundle!.defaultGranularity})};
       if (existing && firstPartyUpgradeAvailable(existing)) {
-        const evolve=key==="vehicles" ? evolveVehicles : commitBlueprintEvolution;
+        const evolve=hasVehicleEvolution(bundle) ? evolveVehicles : commitBlueprintEvolution;
         const result=await evolve(tx,{...group,bundle,expectedHeadSeq,oldVersion:existing.semver},executor);
         expectedHeadSeq=result.headSeq;
         if (root && !Object.keys(settings).length) return result;

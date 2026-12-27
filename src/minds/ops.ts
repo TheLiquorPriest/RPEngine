@@ -2,7 +2,7 @@
 // Database connections, model credentials and delivery callbacks stay off the wire.
 import { arr, bool, int, lit, map, num, obj, oneOf, opt, str, union, type Schema } from "@earendil-works/pi-schema";
 import { authPrincipalSchema, cognitiveProvenanceSchema, memoryRetentionSchema, seatRoleSchema,
-  beliefSubjectKindSchema, beliefStanceSchema, episodeModeSchema, episodeRetentionSchema,
+  beliefSubjectKindSchema, beliefStanceSchema, episodeModeSchema, episodeRetentionSchema, portrayalModeSchema,
   competenceEnvelopeSchema, playerPersonaSchema, tier1WorkingSlotSchema, tier3GrowthProposalSchema, seatTierSchema, understudyModeSchema } from "../kernel/types";
 import { defineAsyncOp, defineSyncOp } from "../supervisor";
 import * as desk from "./desk";
@@ -81,12 +81,12 @@ export function mindOperations(sql: MindSql, host: MindHost) {
       fn: (_, input) => tiers.serializeTier3Self(input),
     }),
     getSeatConfig: query("getSeatConfig",obj(projection),tiers.getSeatConfig),
-    upsertSeatConfig: actor("upsertSeatConfig",obj({ ...write, seatTier: opt(seatTierSchema),
+    upsertSeatConfig: actor("upsertSeatConfig",obj({ ...write, livedElapsedMs: opt(seq), seatTier: opt(seatTierSchema),
       ensembleGroupId: opt(union([id,lit(null)])), understudyMode: opt(understudyModeSchema), castLineTrusted: opt(bool()),
       competenceEnvelope: opt(competenceEnvelopeSchema), playerPersona: opt(union([playerPersonaSchema,lit(null)])),
       geologicalSelf: opt(geologicalSelf), workingSlots: opt(arr(tier1WorkingSlotSchema,{ maxItems: 12 })),
       crystallizedAtStateSeq: opt(seq), speakerColorOklch: opt(union([id,lit(null)])) }),tiers.upsertSeatConfig),
-    recordCastEpisode: actor("recordCastEpisode",obj({ ...write, episodeId: opt(id), turnSeq: opt(seq),
+    recordCastEpisode: actor("recordCastEpisode",obj({ ...write, enactedBySelf:opt(bool()),portrayalMode:opt(portrayalModeSchema),sourceArtifactId:opt(id), episodeId: opt(id), turnSeq: opt(seq),
       undated: opt(bool()), worldClockMs: opt(num()), mode: episodeModeSchema, rumorHops: opt(seq),
       sourceActorId: opt(id), sourceEpisodeId: opt(id), sourceReceiptIds: opt(arr(id)), summaryMd: id, agendaLens: opt(str()),
       emotionalCharge: opt(num({minimum:0,maximum:1})), sensoryFidelity: opt(oneOf(["vivid","settled","faded","muffled","visual_only"])),
@@ -126,7 +126,7 @@ export function mindOperations(sql: MindSql, host: MindHost) {
     memoryTimeline: query("memoryTimeline", obj({ ...read, limit, cursor }), tiers.memoryTimeline),
     getTier3Self: query("getTier3Self", obj(read), tiers.getTier3Self),
     upsertTier3Self: actor("upsertTier3Self", obj({ ...write, ...settings, seatTier: opt(seatTierSchema),
-      ensembleGroupId: opt(id) }), tiers.upsertTier3Self),
+      ensembleGroupId: opt(union([id,lit(null)])) }), tiers.upsertTier3Self),
     updateStanding: actor("updateStanding", obj({ ...write, standing }), tiers.updateStanding),
     listPendingGrowthProposals: query("listPendingGrowthProposals", obj({ ...read, limit }), growth.listPendingGrowthProposals),
     proposeTier3Growth: actor("proposeTier3Growth", obj({ ...write, turnSeq, field: growth.growthField, proposedText: id,

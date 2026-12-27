@@ -50,19 +50,8 @@ type Invocation = BlueprintInvocation | HookInvocation;
 type Active = BlueprintMount & { bundle: BlueprintBundle };
 type Journal = Omit<NonNullable<Delta["journal"]>,"result"> & { receiptId:string; audience:BlueprintAudience };
 
-// CORE §15.6.6. Only complete shipped bundles may delegate before an
-// upgrade. PostgreSQL jsonb need not retain key order.
-const PRIOR_SHIPPED_FIRST_PARTY_DIGESTS = new Map([
-  ["comms-media", new Set(["0e7a0c357c8fc5cde4c491ffc3475be975c6571df5af5c103c79e541af87e8d9"])],
-  ["economy-core", new Set([
-    "f13d57eef19569ce2748dea1134aaa6456e8f0f6703b511624b633b4305c418c",
-    "4dc986b0ba8dc8d9411db5003da937a8dfbdea099f5e8d0708d8f19eb49f6372",
-  ])],
-  ["economy-modern-banking", new Set([
-    "d68f6076aa9bf24484d9e248db2183ec22375eb7901eefa12ce8e8342916ed1c",
-    "5ba4f073f3e6b5de5808c35272d9fddf7b422e0a7154701e89ff814cbcc27d8a",
-  ])],
-]);
+import { PRIOR_SHIPPED_FIRST_PARTY_DIGESTS } from "../evolve/first-party";
+import { packV54 } from "./declarations";
 function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
   if (Array.isArray(value)) return "[" + value.map(v => v === undefined ? "null" : canonicalJson(v)).join(",") + "]";
@@ -275,12 +264,13 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
     const phases = event.phase ? [event.phase] : event.type==="onClockTick" ? ["onClockTick","onPeriodTick"] :
       ["onClockTick","onTurnClose","beforeEvent","onEvent","onBeforeVerb","onAfterVerb","onEntityDeath","onPeriodTick"].includes(event.type) ? [event.type] : ["beforeEvent","onEvent"];
     for (const phase of phases) for (const {m,h} of hooks) {
+      if (event.blueprintId && event.blueprintId!==m.blueprintId) continue;
       if (h.event!==phase || (h.eventFilter && h.eventFilter!==event.type && h.eventFilter!==phase)) continue;
       const selected=task?.event===event;
       if (selected && (task.blueprintId!==m.blueprintId || task.semver!==m.semver || task.hookId!==h.hookId)) continue;
-      const advisory=h.hookClass==="advisory" || (h.hookClass==null &&
-        phase!=="onBeforeVerb" && phase!=="onEntityDeath" &&
-        (m.blueprintId==="castlife" || /(?:^|_)(?:flavor|rumor|suggestion)(?:_|$)/.test(h.hookId)));
+      const bindings=packV54(m.bundle).promiseBindings;
+      const advisory=h.hookClass==="advisory" || (h.hookClass==null && phase!=="onBeforeVerb" && phase!=="onEntityDeath"
+        && bindings?.some(b=>b.hookId===h.hookId));
       if (selected && !advisory) throw new Error("Advisory hook definition changed");
       if (advisory && !selected) {
         if (event.scheduleId && (phase==="onClockTick" || phase==="onPeriodTick") && event.scheduleId!==h.scheduleId) continue;
@@ -352,16 +342,20 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
     if (dryRun) await tx.rollback();
     return result;
   }
-  // Oaths may only name a real Story Promise at the posting cut. The
-  // original revision and delivery remain owned by the promise ledger.
-  for (const d of effects.edits.values()) if (d.kind==="record" && d.key.blueprint_id==="oaths-quests" &&
-    d.value && !d.value.deleted) {
-    const id=(d.value.data_jsonb as {storyPromiseId?:string}).storyPromiseId;
-    if (id==null) continue;
-    const linked=await readPromise(tx,{worldId:c.worldId,branchId:c.branchId,asOfStateSeq:c.seq,realityId:c.realityId},id);
-    if (!linked || linked.realityId!==c.realityId || ["dropped","superseded"].includes(linked.status) ||
-        pov && !linked.witnessSeatIds.some(s=>s.replace(/^(player|character|ensemble|understudy):/,"")===viewer.povEntityId))
-      throw new RangeError("Choose a live Story Promise for this commitment");
+  // Resolve declared links against the same frozen ledger and audience as the write.
+  for (const d of effects.edits.values()) if (d.kind==="record" && d.value && !d.value.deleted) {
+    const pack=active.find(m=>m.blueprintId===d.key.blueprint_id);
+    const bindings=packV54(pack?.bundle).promiseBindings?.filter(b=>b.tableId===d.key.table_id && b.linkField) ?? [];
+    for (const field of new Set(bindings.map(b=>b.linkField!))) {
+      const id=(d.value.data_jsonb as Record<string,unknown>)[field];
+      if (id==null) continue;
+      if (typeof id!=="string") throw new RangeError("Invalid Story Promise link");
+      const linked=await readPromise(tx,{worldId:c.worldId,branchId:c.branchId,asOfStateSeq:c.seq,realityId:c.realityId},id);
+      if (!linked || ["dropped","superseded"].includes(linked.status) ||
+          !bindings.some(b=>b.linkField===field && b.promiseKinds.includes(linked.kind)) ||
+          pov && !linked.witnessSeatIds.some(s=>s.replace(/^(player|character|ensemble|understudy):/,"")===viewer.povEntityId))
+        throw new RangeError("Choose a live Story Promise for this record");
+    }
   }
   const op = root ? "blueprint.verb" : effects.ticks.size ? "blueprint.tick" : "blueprint.hook";
   await mutate(tx,{ ...q,expectedHeadSeq:c.seq,blueprintId:root?.m.blueprintId ?? calls[0].blueprintId,blueprintSemver:root?.m.semver ?? calls[0].semver },op,
@@ -456,18 +450,21 @@ export async function runAdvisoryHook(sql:Database,firingId:string,executor:Blue
     try {
       await tx.savepoint(async sub=>{
         const q={...request,...scope,seed:BigInt(seed),events:[item.event],[deferred]:item};
-        await lockedCut(sub,q);
+        const cut=await lockedCut(sub,q);
         if (q.takeId && q.literaryTurnSeq!=null) {
           const [active]=await sub`select 1 from rpe_v5.rpe_chronicle_turn where world_id=${scope.worldId}
             and branch_id=${scope.branchId} and turn_seq=${q.literaryTurnSeq} and active_take_id=${q.takeId}
             and (${q.pathEpoch ?? null}::int is null or path_epoch=${q.pathEpoch ?? null}) limit 1`;
           if (!active) {outcome="settlement.epoch_aborted";return;}
         }
-        if (item.blueprintId==="castlife" && item.event.entityId) {
+        const [mount]=await mountsAt(sub,cut,item.blueprintId);
+        const meta=packV54(mount?.bundle);
+        if (item.event.entityId && (meta.promiseBindings?.some(b=>b.hookId===item.hookId) ||
+            meta.periodSchedules?.some(s=>s.scheduleId===item.event.scheduleId && s.entitySelector==="owner"))) {
           const [busy]=await sub`select 1 from rpe_v5.rpe_structural_claim_lease where world_id=${scope.worldId}
             and branch_id=${scope.branchId} and claim_key=${"actor:"+item.event.entityId}
             and holder_stage='live_turn' and expires_at>${Date.now()} limit 1`;
-          if (busy) {outcome="castlife.yielded";return;}
+          if (busy) {outcome="blueprint.hook.advisory_yielded";return;}
         }
         const result=await runBlueprintHooks(sub,q,executor);
         if (!result.ok) throw new Error(result.fault?.limitKind ?? "Advisory hook refused");

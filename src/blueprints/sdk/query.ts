@@ -4,7 +4,8 @@ import type { Fragment, Row } from "postgres";
 import { blueprintRows, type BlueprintDelta } from "../../kernel/cow/projections";
 import { headers, json, lineage, type Database, type Cut, type Scope } from "../../kernel/cow/read";
 import type { HostSlotQuery } from "../forge";
-import { atReadCut, mountsAt } from "./store";
+import { packV54, type PackV54Declarations } from "./declarations";
+import { atReadCut, declarationsAt, mountsAt } from "./store";
 
 export type ViewerMembrane = HostSlotQuery["viewerMembrane"];
 export interface TableKey { blueprintId:string; tableId:string }
@@ -87,9 +88,63 @@ function liveFork(sql:Database,c:Cut,q:RecordQuery,cols:Fragment,skip:Fragment,w
 
 // CORE §§3.3, 9.3. Find only the actor's candidate relationships, then resolve
 // their winning revisions before checking either endpoint, expiry or authority.
-function memberships(sql:Database,c:Cut,actor:string|Fragment) {
+type Policy={bp:string;tbl:string;publication:boolean;actor:boolean;privateCopy:boolean;
+  observer:boolean;grants:string[];member:boolean;modifiers:boolean;actorFields:string[]};
+type Provider=NonNullable<PackV54Declarations["authorityProvider"]> & {bp:string};
+async function policiesAt(sql:Database,c:Cut) {
+  const mounts=await declarationsAt(sql,c),policies:Policy[]=[],providers:Provider[]=[];
+  for (const m of mounts) {
+    const meta=packV54(m),bp=m.blueprintId;
+    if (meta.authorityProvider) providers.push({...meta.authorityProvider,bp});
+    for (const t of m.tables) {
+      if (!t.pov) continue;
+      const tbl=t.tableId;
+      const projectors=meta.actorBriefProjectors?.filter(p=>p.tableId===tbl) ?? [];
+      const contributions=meta.competenceContributors?.filter(p=>p.tableId===tbl) ?? [];
+      const targets=m.verbs.flatMap(v=>(v.authorityTargets ?? []).filter(a=>(a.blueprintId ?? bp)===bp &&
+        (a.tableId===tbl || a.backingTableId===tbl)).map(a=>({...a,grant:v.authorityGrant})));
+      const grants=new Set<string>(targets.flatMap(a=>[...a.grant ? [a.grant] : [],...a.alternateGrants ?? []]));
+      if (grants.has("treasury_spend")) {grants.add("inspect_ledgers");grants.add("disburse_up_to");}
+      const actorFields=projectors.flatMap(p=>p.matchMode==="field_equals_actor" && p.matchField ? [p.matchField] : []);
+      // Table public is inter-pack access only. Publication requires an
+      // explicit row signal. An actor's own invitation stays private even
+      // when its parent proceeding is readable by every member.
+      const privateCopy=!!meta.authorityProvider && t.ownerField==="actorEntityId" ||
+        !!meta.artifactArchetypeBindings?.some(b=>b.fallbackTableId===tbl || b.threadTableId===tbl)
+        || projectors.some(p=>p.slot==="unread_comms") || t.fields.includes("inboxState");
+      policies.push({bp,tbl,
+        publication:t.fields.some(f=>["public","publicVisibility","publication","lens","visibility"].includes(f)),
+        actor:t.fields.includes("actorEntityId") || targets.some(a=>a.lookupMode==="actor_key_match"),
+        privateCopy,observer:targets.some(a=>a.lookupMode==="actor_pair") || t.fields.includes("observerEntityId"),
+        member:!!meta.authorityProvider && t.fields.some(f=>["charterId","officeId","motionId"].includes(f)) && !t.fields.includes("jurisdictionId"),
+        grants:[...grants],actorFields,modifiers:contributions.some(p=>p.mode==="ranked_skills_map") ||
+          targets.some(t=>t.lookupMode==="actor_modifier") || t.fields.some(f=>f==="activeModifiers" || f==="modifiers")});
+    }
+  }
+  return {policies,providers};
+}
+function policies(sql:Database,rules:Policy[]) {
+  return sql`select * from jsonb_to_recordset(${json(sql,rules)}) x(bp text,tbl text,publication boolean,
+    actor boolean,"privateCopy" boolean,observer boolean,member boolean,grants jsonb,"actorFields" jsonb)`;
+}
+function memberships(sql:Database,c:Cut,actor:string|Fragment,providers:Provider[]) {
+  if (!providers.length) return sql`select links.*,null::jsonb as declared from (${liveEdges(sql,c,actor)}) links where relation_type='member_of'`;
+  return sql`select links.*,o.data_jsonb->(provider->>'grantsField') as declared
+    from (${liveEdges(sql,c,actor)}) links left join lateral (
+      select d.provider,r.data_jsonb from jsonb_array_elements(${json(sql,providers)}) d(provider)
+      join (${blueprintRows(sql,c,"record")}) r on r.blueprint_id=d.provider->>'bp' and r.table_id=d.provider->>'officeTableId'
+      where links.relation_type=d.provider->>'relationType' and r.data_jsonb->>(d.provider->>'holderField')=${actor}
+        and r.data_jsonb->>(d.provider->>'collectiveField')=links.to_entity_id
+        and (d.provider->'activeStatuses') ? r.status_key
+        and (r.data_jsonb->>(d.provider->>'validUntilField') is null or
+          (r.data_jsonb->>(d.provider->>'validUntilField'))::float8>links.clock_ms)
+        and links.relation_id=(d.provider->>'relationIdPrefix')||'['||to_json(r.blueprint_id)::text||','||to_json(r.record_id)::text||']'
+      limit 1
+    ) o on true where links.relation_type='member_of' or o.data_jsonb is not null`;
+}
+function liveEdges(sql:Database,c:Cut,actor:string|Fragment) {
   if (c.seq===c.headSeq && !c.parentBranchId) return sql`
-    SELECT e.to_entity_id,e.relation_type,e.attributes_jsonb
+    SELECT e.relation_id,e.to_entity_id,e.relation_type,e.attributes_jsonb,h.clock_epoch_ms clock_ms
     FROM rpe_v5.rpe_relation_rev e JOIN rpe_v5.rpe_reality h USING(world_id,branch_id,reality_id)
     WHERE e.world_id=${c.worldId} AND e.branch_id=${c.branchId} AND e.reality_id=${c.realityId}
       AND e.from_entity_id=${actor} AND e.relation_type IN ('member_of','holds_office_in') AND NOT e.deleted
@@ -105,7 +160,7 @@ function memberships(sql:Database,c:Cut,actor:string|Fragment) {
     SELECT DISTINCT e.relation_id FROM layers l JOIN rpe_v5.rpe_relation_rev e USING(branch_id)
       WHERE e.world_id=${c.worldId} AND e.reality_id=${c.realityId} AND e.state_seq<=l.max_seq
         AND e.from_entity_id=${actor} AND e.relation_type IN ('member_of','holds_office_in')
-  ) SELECT e.to_entity_id,e.relation_type,e.attributes_jsonb FROM candidates k CROSS JOIN clock
+  ) SELECT e.relation_id,e.to_entity_id,e.relation_type,e.attributes_jsonb,ms clock_ms FROM candidates k CROSS JOIN clock
     CROSS JOIN LATERAL (
       SELECT r.* FROM layers l JOIN rpe_v5.rpe_relation_rev r USING(branch_id)
       WHERE r.world_id=${c.worldId} AND r.reality_id=${c.realityId}
@@ -129,6 +184,8 @@ export function revealedRow(sql:Database,data:Fragment) {
   return sql`(${data}->'hidden' IS DISTINCT FROM 'true'::jsonb
     AND ${data}->'revealed' IS DISTINCT FROM 'false'::jsonb
     AND ${data}->>'lens' IS DISTINCT FROM 'legal_omniscient'
+    AND ${data}->>'visibility' IS DISTINCT FROM 'secret'
+    AND ${data}->>'audience' IS DISTINCT FROM 'gm_steward'
     AND ${data}->'discoveredByPov' IS DISTINCT FROM 'false'::jsonb
     AND ${data}->'discoveredByHolder' IS DISTINCT FROM 'false'::jsonb)`;
 }
@@ -143,19 +200,18 @@ function visible(sql:Database,actor:string|Fragment,q:TableKey|null,field?:strin
   const trust=sql`(${data}->>'heldInTrustForEntityId' IS NOT NULL OR coalesce(${data}->>'kind','')='trust_escrow'
     OR coalesce(${data}->>'holdingKind','')='trust_beneficiary')`;
   const group=sql`coalesce(${data}->>'collectiveEntityId',${owner})`;
-  return sql`((${table}<>'vehicle_sightings' OR coalesce(${data}->>'observerEntityId',${data}->>'observerId',${owner})=${actor})
-    AND (${pack}<>'comms-media' OR ${table} NOT IN ('message_records','channel_threads') OR ${owner} IS NULL OR ${owner}=${actor})
+  return sql`(EXISTS (SELECT FROM policies rule WHERE rule.bp=${pack} AND rule.tbl=${table}
+    AND (NOT rule.observer OR coalesce(${data}->>'observerEntityId',${data}->>'observerId',${owner})=${actor})
+    AND (NOT rule."privateCopy" OR ${owner} IS NULL OR ${owner}=${actor})
     AND ${revealedRow(sql,data)}
     AND (NOT ${trust} OR ${data}->'trustRevealed'='true'::jsonb OR ${data}->>'trusteeEntityId'=${actor}
       OR EXISTS (SELECT FROM jsonb_array_elements(${grants}) g WHERE g->>'actorEntityId'=${actor} AND g->>'kind'='trustee'))
     AND (coalesce(${presumed},${data}#>>'{whoseOf,legalEntityId}',${data}->>'primaryHolderEntityId',
            ${owner},${data}->>'ownerEntityId',${data}->>'holderEntityId')=${actor}
-      OR (${pack}='calendar-culture' AND ${table}='language_fluency' AND ${data}->>'actorEntityId'=${actor})
-      OR ((${pack}='calendar-culture' AND ${table} IN ('calendars','observances','scheduled_events','cultural_norm_entries')
-        OR ${pack}='weather' AND ${table}='forecasts' OR ${pack}='combat' AND ${table}='encounters')
-        AND (${data}->>'lens'='public' OR ${data}->'public'='true'::jsonb OR ${data}->>'visibility'='public'
-          OR ${data}->'publicVisibility'='true'::jsonb OR ${data}->>'publication'='public'))
-      OR (${pack}='oaths-quests' AND ${data}->'publicVisibility'='true'::jsonb)
+      OR (rule.actor AND ${data}->>'actorEntityId'=${actor})
+      OR EXISTS (SELECT FROM jsonb_array_elements_text(rule."actorFields") f(key) WHERE ${data}->>f.key=${actor})
+      OR (rule.publication AND (${data}->>'lens'='public' OR ${data}->'public'='true'::jsonb OR ${data}->>'visibility'='public'
+         OR ${data}->'publicVisibility'='true'::jsonb OR ${data}->>'publication'='public'))
       OR ${data}->'signatoryEntityIds' ? ${actor}
       OR ${data}->'visibleToEntityIds' ? ${actor} OR ${data}->>'custodianEntityId'=${actor}
       OR ((${owner} IS NULL OR ${owner}=${actor}) AND
@@ -166,21 +222,16 @@ function visible(sql:Database,actor:string|Fragment,q:TableKey|null,field?:strin
       OR EXISTS (SELECT FROM jsonb_array_elements(${grants}) g WHERE
         (g=to_jsonb(${actor}::text) OR g->>'actorEntityId'=${actor}) AND g->>'kind' IS DISTINCT FROM 'bearer_access'
         AND (g->>'kind' IS DISTINCT FROM 'legal_owner' OR ${presumed} IS NULL))
-      ${!collective ? sql`` : sql`OR (${table}<>'jurisdiction_laws' AND ${data} ?| ARRAY['charterId','motionId','officeId'] AND ${data} ? 'collectiveEntityId'
+      ${!collective ? sql`` : sql`OR (rule.member AND ${data} ? 'collectiveEntityId'
         AND ${group} IN (SELECT to_entity_id FROM memberships))
       OR (EXISTS (
         SELECT FROM memberships m CROSS JOIN LATERAL jsonb_array_elements(m.attributes_jsonb->'authorityGrants') g
         WHERE m.relation_type='holds_office_in' AND m.to_entity_id=${group}
-          AND CASE ${pack}
-            WHEN 'economy-core' THEN ${table} IN ('accounts','holdings','recurring_flows')
-              AND coalesce(g->>'kind',g#>>'{}') IN ('inspect_ledgers','disburse_up_to','treasury_spend')
-            WHEN 'economy-modern-banking' THEN coalesce(g->>'kind',g#>>'{}')='treasury_spend'
-            WHEN 'properties-strongholds' THEN coalesce(g->>'kind',g#>>'{}')='property_access'
-            WHEN 'vehicles' THEN coalesce(g->>'kind',g#>>'{}')='fleet_dispatch'
-            WHEN 'collectives-governance' THEN coalesce(g->>'kind',g#>>'{}')=CASE
-              WHEN ${table} IN ('jurisdiction_laws','charters','motions','directives') THEN 'policy_directive' ELSE 'roster_assign' END
-            WHEN 'comms-media' THEN coalesce(g->>'kind',g#>>'{}')='comms_broadcast'
-            ELSE false END
+          AND rule.grants ? coalesce(g->>'kind',g#>>'{}')
+          AND EXISTS (SELECT FROM jsonb_array_elements(m.declared) declared
+            WHERE coalesce(declared->>'kind',declared#>>'{}')=coalesce(g->>'kind',g#>>'{}')
+              AND (declared->>'currency' IS NULL OR declared->>'currency'=${data}->>'currency')
+              AND (NOT declared ? 'scopeEntityIds' OR declared->'scopeEntityIds' ? ${group} OR declared->'scopeEntityIds' ? ${id}))
           AND (g->>'currency' IS NULL OR g->>'currency'=${data}->>'currency')
           AND (NOT g ? 'scopeEntityIds' OR g->'scopeEntityIds' ? ${group} OR g->'scopeEntityIds' ? ${id})))`}
       ${parent || field===null ? sql`` : sql`OR (p.parent_record_id IS NOT NULL AND EXISTS (
@@ -192,17 +243,18 @@ function visible(sql:Database,actor:string|Fragment,q:TableKey|null,field?:strin
           ${field ? sql`AND ref->>'fieldName'=${field}` : sql``}
           AND ${visible(sql,actor,q,null,true,true)}
       ))`}
-    ))`;
+    )))`;
 }
 
 // A fragment can reveal the existence of a record. Resolve the same live
 // actor, parent and grant predicates as a workspace read before activating it.
 export async function witnessedPacks(sql:Database,c:Cut,actors:string[],scene:string[],tables:{bp:string;tbl:string;component:boolean}[]) {
   if (!tables.length || !actors.length) return [];
+  const {policies:rules,providers}=await policiesAt(sql,c);
   const records=blueprintRows(sql,c,"record");
-  return sql<{actor:string;bp:string}[]>`select distinct a.actor,t.bp from unnest(${actors}::text[]) a(actor)
+  return sql<{actor:string;bp:string}[]>`with policies as (${policies(sql,rules)}) select distinct a.actor,t.bp from unnest(${actors}::text[]) a(actor)
     cross join jsonb_to_recordset(${json(sql,tables)}) t(bp text,tbl text,component boolean)
-    where exists(with memberships as (${memberships(sql,c,sql`a.actor`)}),
+    where exists(with memberships as (${memberships(sql,c,sql`a.actor`,providers)}),
       parent_records as not materialized (select * from (${records}) pr where not deleted)
       select from (${records}) p where not p.deleted and p.blueprint_id=t.bp and p.table_id=t.tbl
         and (p.record_id=any(${scene}::text[]) or p.owner_entity_id=any(${scene}::text[]) or
@@ -210,8 +262,19 @@ export async function witnessedPacks(sql:Database,c:Cut,actors:string[],scene:st
         and ((t.component and p.record_id=a.actor and ${revealedRow(sql,sql`p.data_jsonb`)}) or ${visible(sql,sql`a.actor`,null)}) limit 1) limit ${actors.length*tables.length}`;
 }
 
-function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,window=sql``) {
+async function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,window=sql``) {
   if (!q.blueprintId || !q.tableId) throw new TypeError("Choose a Blueprint and a table");
+  const viewer=q.viewerMembrane;
+  const restricted=!!viewer && (viewer.veilState!=="open" || !viewer.audiences.some(a=>a!=="pov_actor"));
+  const {policies:rules,providers}=restricted || q.q ? await policiesAt(sql,c) : {policies:[],providers:[]};
+  const rule=rules.find(r=>r.bp===q.blueprintId && r.tbl===q.tableId);
+  // SQL fragments are thenables. Keep the selection lazy until its caller
+  // supplies the page limit, aggregate or join.
+  return {source:buildSelection(sql,c,q,edits,seek,window,restricted,rule,rules,providers)};
+}
+function buildSelection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek:Fragment,window:Fragment,
+  restricted:boolean,rule:Policy|undefined,rules:Policy[],providers:Provider[]) {
+  const viewer=q.viewerMembrane;
   const changes=[...edits];
   const staged = changes.flatMap(d=>d.kind==="record" && d.key.blueprint_id===q.blueprintId &&
     d.key.table_id===q.tableId && d.key.reality_id===c.realityId ? [{...d.key,...d.value,
@@ -227,13 +290,12 @@ function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,win
     const pattern=sql`'%' || ${literal}::text || '%'`;
     where=sql`${where} AND (p.text_a ILIKE ${pattern} OR p.record_id ILIKE ${pattern}
       OR p.data_jsonb->>'sort_text' ILIKE ${pattern} OR p.data_jsonb->>'sortText' ILIKE ${pattern}
-      ${q.blueprintId==="d20" && q.tableId==="ability_profiles" ? sql`OR EXISTS (
-        SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.data_jsonb->'modifiers')='array'
+      ${rule?.modifiers ? sql`OR EXISTS (
+        SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.data_jsonb->'activeModifiers')='array'
+          THEN p.data_jsonb->'activeModifiers' WHEN jsonb_typeof(p.data_jsonb->'modifiers')='array'
           THEN p.data_jsonb->'modifiers' ELSE '[]'::jsonb END) m
         WHERE ${revealedRow(sql,sql`m`)} AND (m->>'label' ILIKE ${pattern} OR m->>'source' ILIKE ${pattern}))` : sql``})`;
   }
-  const viewer=q.viewerMembrane;
-  const restricted=!!viewer && (viewer.veilState!=="open" || !viewer.audiences.some(a=>a!=="pov_actor"));
   for (const [key,v] of Object.entries(q.filters ?? {})) {
     // Filtering a player-visible portfolio must use the same owner the
     // player can see. A legal owner hidden by a presumed one is not a match.
@@ -251,9 +313,8 @@ function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,win
   const actor=viewer?.povEntityId;
   const permitted=actor && viewer.audiences.includes("pov_actor") &&
     (!viewer.visibleEntityIds || viewer.visibleEntityIds.includes(actor));
-  const field=q.tableId==="pending_votes" ? null : q.parentField;
-  const collective=q.collective!==false || ["economy-core","economy-modern-banking","properties-strongholds",
-    "vehicles","collectives-governance","comms-media"].includes(q.blueprintId);
+  const field=rule?.privateCopy ? null : q.parentField;
+  const collective=q.collective!==false || !!rule?.grants.length || !!rule?.member;
   if (restricted) where=sql`${where} AND ${permitted ? visible(sql,actor,q,field,collective) : sql`FALSE`}`;
   // A cursor or extension may explicitly pin the current head. Only an
   // earlier state cut needs the full historical projection.
@@ -273,13 +334,14 @@ function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,win
     jsonb_populate_recordset(NULL::rpe_v5.rpe_blueprint_record_rev,${json(sql,staged)}) p
     WHERE NOT p.deleted AND ${where}` : source;
   if (!restricted || !permitted) return rows;
-  if (field===null) return !collective ? rows : sql`WITH memberships AS (${memberships(sql,c,actor)}) ${rows}`;
+  if (field===null) return sql`WITH policies AS (${policies(sql,rules)})
+    ${collective ? sql`, memberships AS (${memberships(sql,c,actor,providers)})` : sql``} ${rows}`;
   // Only a declared, same-reality record reference can convey visibility.
   // Currency codes and schedules also occupy parent_record_id but are not links.
   const pending=changes.flatMap(d=>d.kind==="record" && d.key.reality_id===c.realityId ?
     [{...d.key,...d.value,deleted:!d.value || !!d.value.deleted}] : []);
   const parents=blueprintRows(sql,{...c,historical:c.seq!==c.headSeq},"record");
-  return sql`WITH memberships AS (${memberships(sql,c,actor)}),
+  return sql`WITH policies AS (${policies(sql,rules)}), memberships AS (${memberships(sql,c,actor,providers)}),
     ${pending.length ? sql`pending AS (SELECT * FROM jsonb_populate_recordset(NULL::rpe_v5.rpe_blueprint_record_rev,${json(sql,pending)})),` : sql``}
     parent_records AS NOT MATERIALIZED (
       SELECT * FROM (${parents}) v ${pending.length ? sql`WHERE NOT EXISTS (
@@ -344,7 +406,7 @@ export async function queryRecordsAt(sql:Database,c:Cut,q:RecordQuery,edits:Pend
     : sql`AND (${key} ${cmp} ${after.value} OR (${key}=${after.value} AND record_id>${after.id}) OR ${key} IS NULL)`;
   const order=sql`${key} ${desc ? sql`DESC` : sql`ASC`} ${sort==="recordId" ? sql`` : sql`NULLS LAST,record_id ASC`}`;
   const window=sql`ORDER BY ${order} LIMIT ${limit+1}`;
-  const rows=await sql`WITH page AS (SELECT * FROM (${selection(sql,c,q,edits,seek,window)}) live ${window}), sized AS (
+  const rows=await sql`WITH page AS (SELECT * FROM (${(await selection(sql,c,q,edits,seek,window)).source}) live ${window}), sized AS (
       SELECT *,sum(octet_length(data_jsonb::text)) OVER (ORDER BY ${order}) AS bytes FROM page)
     SELECT record_id,state_seq,parent_record_id,${key}::text AS anchor,bytes,
       CASE WHEN bytes<=262144 THEN data_jsonb END AS data_jsonb FROM sized ORDER BY ${order} LIMIT ${limit+1}`;
@@ -369,7 +431,7 @@ export async function aggregateAt(sql:Database,c:Cut,q:AggregateQuery,edits:Pend
     op==="max" ? sql`max(${field})` : op==="count" ? sql`count(*)` : undefined;
   if (!expr || q.groupBy==="tags") throw new TypeError("Unsupported aggregation");
   const rows=await sql`SELECT ${group || sql`NULL`} AS bucket,${expr} AS value
-    ${q.byCurrency ? sql`,max((data_jsonb->>'minorUnits')::int) AS scale` : sql``} FROM (${selection(sql,c,q,edits)}) r
+    ${q.byCurrency ? sql`,max((data_jsonb->>'minorUnits')::int) AS scale` : sql``} FROM (${(await selection(sql,c,q,edits)).source}) r
     ${group ? sql`GROUP BY ${group} ORDER BY ${group}` : sql``} LIMIT ${limit+1}`;
   if (rows.length>limit) throw new RangeError("Narrow the grouping to fit the response");
   return rows.map(r=>{
@@ -407,7 +469,7 @@ export async function countBlueprintRecords(sql:Database,q:Scope & RecordQuery) 
 // One representative and the complete rollup per visible parent. Row numbers
 // are assigned *after* the contributor membrane, never on the parent's page.
 export async function joinedAt(sql:Database,c:Cut,q:AggregateQuery,parentIds:string[]) {
-  const source=selection(sql,c,{...q,parentIds},[]);
+  const source=(await selection(sql,c,{...q,parentIds},[])).source;
   const key=sql.identifier(indexed(q.sortBy ?? "recordId"));
   const field=sql.identifier(indexed(q.field ?? "sortNum"));
   const rollup=q.aggregate==="sum" ? sql`sum(${field})` : q.aggregate==="min" ? sql`min(${field})` :

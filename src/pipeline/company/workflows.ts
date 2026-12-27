@@ -101,17 +101,19 @@ export async function roster(sql:DB,ref:BranchRef,places:readonly string[],ids:r
         jsonb_build_object('observableIdentity',e.state_json#>>'{attributes,observableIdentity}','privateBackstory','') end) player_persona,
       coalesce(s.cast_line_trusted,false) AS cast_line_trusted,
       coalesce(s.understudy_mode,'off') AS mode,coalesce(e.state_json#>>'{attributes,pov}'='true',false)
-      OR e.state_json#>>'{attributes,playing}'='user' OR s.player_persona IS NOT NULL OR s.understudy_mode<>'off'
+      OR e.state_json#>>'{attributes,playing}'='user' OR s.understudy_mode='human_only'
+      OR nullif(trim(s.player_persona->>'observableIdentity'),'') IS NOT NULL
+      OR nullif(trim(s.player_persona->>'privateBackstory'),'') IS NOT NULL OR jsonb_array_length(s.player_persona->'outlets')>0
       OR EXISTS(SELECT 1 FROM rpe_v5.rpe_seat_grant g WHERE g.world_id=${ref.worldId}
         AND g.branch_id=ANY(${[ref.branchId,ref.branchId.slice(ref.branchId.indexOf(":")+1)]}::text[])
-        AND g.seat_id=e.entity_id AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at>${Date.now()})) AS human
+        AND regexp_replace(g.seat_id,'^(character|ensemble|understudy|player):','')=e.entity_id AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at>${Date.now()})) AS human
     FROM (${effective(sql,cut,{kind:"person"})}) e LEFT JOIN LATERAL (${seatRow(sql,sql`e.entity_id`)}) s ON true
     WHERE NOT e.deleted AND e.standing<>'retired' AND (e.place_id=ANY(${places}::text[]) OR e.entity_id=ANY(${ids}::text[]))
       AND e.entity_id>${cast.at(-1)?.entityId ?? ""}
     ORDER BY e.entity_id LIMIT 200`;
   cast.push(...rows.map((r):Participant=>({entityId:r.entity_id,canonicalName:r.canonical_name,humanHandle:r.human_handle,
     speakerColor:r.speaker_color_oklch ?? undefined,placeId:r.place_id ?? undefined,human:!!r.human,mode:r.mode,castLineTrusted:!!r.cast_line_trusted,
-    triggers:r.spirit_hard_halt_triggers,tier:r.seat_tier,persona:r.player_persona,role:r.human?"understudy":r.seat_tier==="ensemble_member"?"ensemble":"character"})));
+    triggers:r.spirit_hard_halt_triggers,tier:r.seat_tier,persona:r.player_persona,role:r.human?"understudy":"character"})));
     if (rows.length<200) return cast;
   }
 }
@@ -143,8 +145,9 @@ export function agency(beat:Beat,cast:readonly Participant[],players:readonly Pl
   const check=(id:string,action:string,channel:"speech"|"action")=>{
     const seat=cast.find(p=>p.entityId===id);
     if (channel==="speech" && submitted?.playerSeatId===id && submitted.prose===beat.prose) return;
+    if (String(seat?.mode)==="human_only") violation();
     if (seat?.human || players.some(p=>p.seatId===id)) {
-      if (!seat || seat.mode==="off" || seat.mode==="mind") violation();
+      if (!seat?.human || seat.mode==="off" || seat.mode==="mind") violation();
       if (seat.mode==="spirit" && !approved?.(id,action)) {
         const player=players.find(p=>p.seatId===id);
         if (channel==="speech" && !player?.channels.speech && silence.test(player?.channels.action?.toLowerCase() ?? "")) violation();
@@ -152,7 +155,7 @@ export function agency(beat:Beat,cast:readonly Participant[],players:readonly Pl
       }
       beat.playedBy="understudy";
     }
-    if (!consulted.has(id) && (!seat?.human || seat.mode!=="free" || beat.mode==="told")) violation();
+    if (seat?.human && !consulted.has(id) && (seat.mode!=="free" || beat.mode==="told")) violation();
   };
   for (const act of attributedActs(beat)) check(act.actorId,act.action,act.channel);
 }
@@ -229,8 +232,9 @@ export function companyPlan(text:string) {
   const plan:unknown=JSON.parse(text);
   // A recovered or standing Author may still name post-reply seats. They
   // cannot be dispatched in Phase A or appear in its actor enum.
+  const stage:import("../claims").ClaimStage="castlife";
   if (plan && typeof plan==="object" && "seats" in plan && Array.isArray(plan.seats))
-    plan.seats=plan.seats.filter(s=>!["keeper","clerk","castlife","stage-director:castlife"].includes(s));
+    plan.seats=plan.seats.filter(s=>!["keeper","clerk",stage,"stage-director:castlife"].includes(s));
   if (!company.check(plan) || plan.workflowId==="auto") throw problem("invalid_workflow",409);
   workflowPath(plan.workflowId);
   const beats=new Set(plan.beats.map(b=>b.id));

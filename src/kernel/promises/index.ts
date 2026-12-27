@@ -3,7 +3,7 @@
 import type { Fragment, Row, TransactionSql } from "postgres";
 import { json, lineage, pageSize, readCut, type BranchKey, type Cut, type Database, type Scope } from "../cow/read";
 import { HeadSeqConflictError, lockBranch } from "../cow/write";
-import type { SovereigntyProfile } from "../types";
+import { kernelValidators, type HorizonTier, type OffscreenSpec, type SovereigntyProfile } from "../types";
 
 export interface PromiseEpoch {
   turnSeq: number;
@@ -14,7 +14,12 @@ export type PromiseStatus = "promised" | "claimed" | "settled" | "landed_otherwi
 export interface PromiseDraft extends PromiseEpoch {
   promiseId: string;
   beatIndex: number;
-  kind: "inventory_currency" | "spatial_travel" | "entity_detail" | "clock_obligation" | "consequence_ruling";
+  realityId?: string;
+  horizonTier?: HorizonTier;
+  dueClockMs?: number;
+  triggerConditionMd?: string;
+  offscreenSpec?: OffscreenSpec;
+  kind: "inventory_currency" | "spatial_travel" | "entity_detail" | "clock_obligation" | "consequence_ruling" | "offscreen_character_beat";
   canonicalTargetId?: string;
   reconciliationUnitKey?: string;
   dependsOnIds: readonly string[];
@@ -27,7 +32,8 @@ export interface PromiseDraft extends PromiseEpoch {
   affectedWorkspaceIds: readonly string[];
   witnessSeatIds: readonly string[];
 }
-export interface PromiseRevision extends PromiseDraft, BranchKey {
+export interface PromiseRecord extends PromiseDraft, BranchKey {
+  horizonTier: HorizonTier;
   realityId: string;
   status: PromiseStatus;
   stateSeq: number;
@@ -37,10 +43,22 @@ export interface PromiseRevision extends PromiseDraft, BranchKey {
   deleted: boolean;
 }
 
+export type PromiseRevision = PromiseRecord;
+
+export function validatePromiseHorizon(p:Pick<PromiseDraft,"kind"|"horizonTier"|"dueClockMs"|"triggerConditionMd"|"offscreenSpec">) {
+  if (!kernelValidators.horizonTier.check(p.horizonTier ?? "turn") ||
+    p.dueClockMs!==undefined && !Number.isFinite(p.dueClockMs) ||
+    p.triggerConditionMd!==undefined && !p.triggerConditionMd.trim() ||
+    (p.kind==="offscreen_character_beat" ? !kernelValidators.offscreenSpec.check(p.offscreenSpec) : p.offscreenSpec!==undefined))
+    throw new TypeError("Invalid promise horizon or off-screen specification");
+}
+
 function revision(r: Row): PromiseRevision {
   return {
     worldId:r.world_id,branchId:r.branch_id,realityId:r.reality_id,promiseId:r.promise_id,
     stateSeq:Number(r.state_seq),turnSeq:Number(r.literary_turn_seq),takeId:r.take_id,
+    horizonTier:r.horizon_tier,dueClockMs:r.due_clock_ms ?? undefined,triggerConditionMd:r.trigger_condition_md ?? undefined,
+    offscreenSpec:r.offscreen_spec_jsonb ?? undefined,
     pathEpoch:r.path_epoch,beatIndex:r.beat_index,kind:r.kind,status:r.status,
     canonicalTargetId:r.canonical_target_id ?? undefined,reconciliationUnitKey:r.reconciliation_unit_key ?? undefined,
     dependsOnIds:r.depends_on_ids,publicTitle:r.public_title,spec:r.spec_jsonb,patches:r.patches_jsonb,
@@ -64,7 +82,7 @@ function latest(sql: Database, cut: Cut, id: Fragment) {
 export async function readPromise(sql: Database, scope: Scope, promiseId: string) {
   const cut=await readCut(sql,scope);
   const [row]=await sql`with slices as (${lineage(sql,cut)})
-    select * from (${latest(sql,cut,sql`${promiseId}`)}) p where not deleted limit 1`;
+    select * from (${latest(sql,cut,sql`${promiseId}`)}) p where not deleted and reality_id=${cut.realityId} limit 1`;
   return row && revision(row);
 }
 
@@ -76,6 +94,10 @@ function ready(sql: Database, cut: Cut) {
 
 export interface PromiseQuery extends Scope {
   epoch?: PromiseEpoch;
+  kind?: PromiseDraft["kind"];
+  horizonTier?: HorizonTier;
+  dueClockMs?: number;
+  status?: PromiseStatus;
   openOnly?: boolean;
   readyOnly?: boolean;
   cursor?: {turnSeq:number; promiseId:string};
@@ -86,7 +108,11 @@ export async function listPromises(sql: Database, q: PromiseQuery) {
   const rows=await sql`with slices as materialized (${lineage(sql,cut)})
     select p.* from slices l join rpe_v5.rpe_promise_ledger p on p.world_id=${cut.worldId}
       and p.branch_id=l.branch_id and p.state_seq<=l.max_seq
-    where not p.deleted ${q.realityId ? sql`and p.reality_id=${q.realityId}` : sql``}
+    where not p.deleted and p.reality_id=${cut.realityId}
+      ${q.kind ? sql`and p.kind=${q.kind}` : sql``}
+      ${q.status ? sql`and p.status=${q.status}` : sql``}
+      ${q.horizonTier ? sql`and p.horizon_tier=${q.horizonTier}` : sql``}
+      ${q.dueClockMs!==undefined ? sql`and p.due_clock_ms<=${q.dueClockMs}` : sql``}
       ${q.epoch ? sql`and p.literary_turn_seq=${q.epoch.turnSeq} and p.take_id=${q.epoch.takeId}
         and p.path_epoch=${q.epoch.pathEpoch}` : sql``}
       ${q.readyOnly ? sql`and p.status='promised' and ${ready(sql,cut)}` :
@@ -113,17 +139,20 @@ export async function isCurrentPromiseEpoch(tx: TransactionSql, key: BranchKey &
 
 async function append(tx: TransactionSql, c: Cut, p: PromiseDraft, status: PromiseStatus, created: number,
   otherwise?: object, deleted=false) {
+  validatePromiseHorizon(p);
+  if (p.realityId!==undefined && p.realityId!==c.realityId) throw new HeadSeqConflictError(c.seq);
   const settled=status==="settled" || status==="landed_otherwise";
   const [row]=await tx`insert into rpe_v5.rpe_promise_ledger(
     world_id,branch_id,promise_id,state_seq,reality_id,literary_turn_seq,take_id,beat_index,path_epoch,kind,status,
     canonical_target_id,reconciliation_unit_key,depends_on_ids,public_title,spec_jsonb,patches_jsonb,prose_additions_md,
     sovereignty_pole,sovereignty_snapshot,affected_workspace_ids,witness_seat_ids,landed_otherwise_jsonb,
-    settled_at_state_seq,deleted,created_at)
+    settled_at_state_seq,deleted,created_at,horizon_tier,due_clock_ms,trigger_condition_md,offscreen_spec_jsonb)
     values (${c.worldId},${c.branchId},${p.promiseId},${c.seq},${c.realityId},${p.turnSeq},${p.takeId},${p.beatIndex},
       ${p.pathEpoch},${p.kind},${status},${p.canonicalTargetId ?? null},${p.reconciliationUnitKey ?? null},
       ${[...p.dependsOnIds]}::text[],${p.publicTitle},${json(tx,p.spec)},${json(tx,p.patches)},${p.proseAdditionsMd},
       ${p.sovereigntyPole},${json(tx,p.sovereigntySnapshot)},${[...p.affectedWorkspaceIds]}::text[],${[...p.witnessSeatIds]}::text[],
-      ${otherwise ? json(tx,otherwise) : null},${settled ? c.seq : null},${deleted},${created}) returning *`;
+      ${otherwise ? json(tx,otherwise) : null},${settled ? c.seq : null},${deleted},${created},${p.horizonTier ?? "turn"},
+      ${p.dueClockMs ?? null},${p.triggerConditionMd ?? null},${p.offscreenSpec ? json(tx,p.offscreenSpec) : null}) returning *`;
   return revision(row);
 }
 

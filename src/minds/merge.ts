@@ -11,6 +11,7 @@ import { lookupPath } from "../blueprints/forge/validate";
 import { recordConflict, recordDelta, recordEditKey, RecordSession, recordValidator, retainLiveRefs } from "../blueprints/sdk/records";
 import { lineage, requireOwner, type WikiScope, type Stamp } from "../wiki/search/scope";
 import { revisions, writeArticle, type StoredArticle } from "../wiki/compiler/articles";
+import { redirectArtifacts } from "../kernel/artifacts";
 import { isHumanActor, mergeMemory } from "./merge-memory";
 
 type Track=(value:unknown)=>void;
@@ -243,7 +244,8 @@ export async function mergeActor(sql:Database,q:WriteRequest & {source:string;ta
         throw Object.assign(new Error("Choose two active characters."),{code:"not_found"});
       const human=(person:EntityState)=>person.attributes?.playing==="user" || person.attributes?.pov===true ||
         isHumanActor(db,c,person.entityId);
-      if (await human(from) && !await human(to))
+      const targetHuman=await human(to);
+      if (!targetHuman && await human(from))
         throw Object.assign(new Error("A player character cannot be merged into a non-player character."),
           {code:"player_agency_violation",status:403,details:{merge:true}});
       track([from,to]);
@@ -267,7 +269,8 @@ export async function mergeActor(sql:Database,q:WriteRequest & {source:string;ta
         if (children.length<100) break;
       }
       const relations=await edges(db,c,source,target,track);
-      const memory=await mergeMemory(db,c,source,target,track);
+      const memory=await mergeMemory(db,c,source,target,track,targetHuman);
+      const artifacts=await redirectArtifacts(db,c,source,target,track);
       const wiki=await articles(db,s,{seq:c.seq,now:Date.now(),take:receiptId,sovereignty:c.sovereigntyProfile,
         clock:(await realityAt(db,c))!.clockEpochMs},source,target,track);
       const bp=await records(db,c,source,target,track);
@@ -275,19 +278,19 @@ export async function mergeActor(sql:Database,q:WriteRequest & {source:string;ta
         and branch_id=${c.branchId} and active_pov_entity_id=${source} returning branch_id`;
       track(pov.length);
       const counts={...memory.counts,items,relations:relations.count,articles:wiki,
-        blueprintRecords:bp.after.length,activePov:pov.length};
+        artifacts:artifacts.after.length,blueprintRecords:bp.after.length,activePov:pov.length};
       const labels:Record<keyof typeof counts,string>={
         memories:"Memories",beliefs:"Beliefs",tier1:"Working memory slots",desk:"Private desk notes",
         growth:"Growth proposals",objections:"Objections",items:"Carried items",relations:"Relationships",
-        articles:"World Book entries",blueprintRecords:"Blueprint records",activePov:"Active point of view",
+        artifacts:"Artifacts",articles:"World Book entries",blueprintRecords:"Blueprint records",activePov:"Active point of view",
       };
       const wordedPreview="Merge "+from.canonicalName+" into "+to.canonicalName+" and retire the duplicate.";
       summary={counts,wordedPreview,collisionNotes:memory.collisionNotes,binding:digest.digest("hex"),
         beforeAfterDiff:[{fieldLabel:"Cast",before:[from.canonicalName,to.canonicalName],after:to.canonicalName},
           ...(Object.keys(counts) as (keyof typeof counts)[]).map(key=>({fieldLabel:labels[key],
             before:counts[key],after:counts[key]?"Linked to "+to.canonicalName:"Unchanged"}))]};
-      const before={relations:relations.before,blueprints:bp.local,...pov.length && {activePov:source}};
-      const after={revisions,relations:relations.after,blueprints:bp.after,counts:summary.counts,collisionNotes:summary.collisionNotes,...pov.length && {activePov:target}};
+      const before={artifacts:artifacts.before,relations:relations.before,blueprints:bp.local,...pov.length && {activePov:source}};
+      const after={artifacts:artifacts.after,revisions,relations:relations.after,blueprints:bp.after,counts:summary.counts,collisionNotes:summary.collisionNotes,...pov.length && {activePov:target}};
       return {before,after,wordedSummary:wordedPreview};
     });
     if (q.dryRun) {

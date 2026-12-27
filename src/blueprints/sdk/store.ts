@@ -58,6 +58,38 @@ export async function mountsAt(sql: Database, c: Cut, blueprintId?: string): Pro
     ...pauses(p.paused_hooks), enabled:p.enabled, bundle:p.bundle, updatedAt:Number(p.updated_at),
   }));
 }
+// CORE 16.4. One shared immutable declaration projection per frozen read.
+// Exclude guest code, workspace trees and handler source from hot lookups.
+export interface MountedDeclarations extends Pick<BlueprintBundle,"v54"> {
+  blueprintId:string;
+  tables:{tableId:string;ownerField?:string;fields:string[];pov:boolean}[];
+  components:{componentId:string;pov:boolean}[];
+  verbs:Pick<BlueprintBundle["verbs"][number],"authorityGrant"|"authorityTargets">[];
+}
+const declarationReads=new WeakMap<Cut,Promise<MountedDeclarations[]>>();
+export function declarationsAt(sql:Database,c:Cut) {
+  let read=declarationReads.get(c);
+  if (read) return read;
+  read=loadDeclarations(sql,c);
+  declarationReads.set(c,read);
+  return read;
+}
+async function loadDeclarations(sql:Database,c:Cut):Promise<MountedDeclarations[]> {
+  const rows=await sql`select blueprint_id as "blueprintId",bundle_jsonb->'v54' v54,
+    to_jsonb(array(select jsonb_build_object('tableId',t->>'tableId','ownerField',t#>>'{indexMap,ownerEntityId}',
+      'pov',not (t ? 'audiences') or t->'audiences' ? 'pov_actor',
+      'fields',array(select jsonb_object_keys(t#>'{schema,properties}')))
+      from jsonb_array_elements(bundle_jsonb->'tables') t)) as tables,
+    to_jsonb(array(select jsonb_build_object('componentId',t->>'componentId','pov',not (t ? 'audiences') or t->'audiences' ? 'pov_actor')
+      from jsonb_array_elements(bundle_jsonb->'components') t)) as components,
+    to_jsonb(array(select jsonb_build_object('authorityGrant',v->'authorityGrant','authorityTargets',v->'authorityTargets')
+      from jsonb_array_elements(bundle_jsonb->'verbs') v where v ? 'authorityTargets')) as verbs
+    from (${blueprintRows(sql,c,"mount")}) m where enabled and not deleted and granularity<>'off'
+    order by blueprint_id limit 201`;
+  if (rows.length>200) throw new RangeError("Blueprint declaration snapshot exceeds mount budget");
+  return rows.map(r=>({blueprintId:r.blueprintId,v54:r.v54,tables:r.tables,components:r.components,verbs:r.verbs}));
+}
+
 export function atReadCut<T>(sql:Database,q:Scope,fn:(tx:TransactionSql,c:Cut)=>Promise<T>):Promise<T> {
   const run = async (tx:TransactionSql)=>fn(tx,await readCut(tx,q));
   return "savepoint" in sql ? run(sql) : sql.begin("isolation level repeatable read read only",run);

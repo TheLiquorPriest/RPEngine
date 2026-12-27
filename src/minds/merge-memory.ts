@@ -61,12 +61,12 @@ async function memories(tx:TransactionSql,c:Cut,source:string,target:string,trac
         await tx`insert into rpe_v5.rpe_cast_episode(episode_id,world_id,branch_id,reality_id,actor_id,state_seq,
           literary_turn_seq,undated,world_clock_ms,mode,rumor_hops,source_actor_id,source_episode_id,source_receipt_ids,
           summary_md,agenda_lens,emotional_charge,sensory_fidelity,retention,entity_refs,place_id,root_claim_id,
-          inferred_by_understudy,source_artifact_id,retcon_fence_id,retcon_disposition)
+          inferred_by_understudy,enacted_by_self,portrayal_mode,source_artifact_id,retcon_fence_id,retcon_disposition)
           values(${id},${c.worldId},${c.branchId},${c.realityId},${target},${c.seq},${e.literary_turn_seq},${e.undated},
           ${e.world_clock_ms},${e.mode},${e.rumor_hops},${e.source_actor_id===source?target:e.source_actor_id},
           ${e.source_episode_id ?? e.episode_id},
           ${e.source_receipt_ids}::uuid[],${e.summary_md},${e.agenda_lens},${e.emotional_charge},${e.sensory_fidelity},
-          ${e.retention},${refs}::text[],${e.place_id},${e.root_claim_id},${e.inferred_by_understudy},${e.source_artifact_id},
+          ${e.retention},${refs}::text[],${e.place_id},${e.root_claim_id},${e.inferred_by_understudy},${e.enacted_by_self},${e.portrayal_mode},${e.source_artifact_id},
           ${e.retcon_fence_id},${e.retcon_disposition})`;
         await recordChanges(tx,author(c,target),"memory",c.seq,[{actorId:target,id,previous:null,
           next:{episodeId:id,provenance:e.original_provenance}}]);
@@ -148,7 +148,7 @@ function fillSelf(target:string,prior?:CastSeatConfig,other?:CastSeatConfig) {
   if (changed) return self;
 }
 
-export async function mergeMemory(tx:TransactionSql,c:Cut,source:string,target:string,track:(v:unknown)=>void) {
+export async function mergeMemory(tx:TransactionSql,c:Cut,source:string,target:string,track:(v:unknown)=>void,targetHuman:boolean) {
   const key=author(c,target),prior=await storedSeat(tx,key),other=await storedSeat(tx,author(c,source));
   track([prior,other]);
   const slots=positions(prior?.workingSlots ?? []),start=slots.length;
@@ -158,11 +158,12 @@ export async function mergeMemory(tx:TransactionSql,c:Cut,source:string,target:s
     // Old plans predate separate reasons. Keep their own words when copying.
     slots.push(slot.kind==="active_plan" && !slot.because?.trim()?{...slot,because:slot.text}:slot);
   }
-  const geologicalSelf=fillSelf(target,prior,other);
+  const livedElapsedMs=Math.max(prior?.livedElapsedMs ?? 0,other?.livedElapsedMs ?? 0);
+  const geologicalSelf=targetHuman ? undefined : fillSelf(target,prior,other);
   const speakerColorOklch=!prior?.speakerColorOklch?.trim() && other?.speakerColorOklch?.trim() ?
     other.speakerColorOklch:undefined;
-  if (slots.length!==start || geologicalSelf || speakerColorOklch)
-    await saveSeat(tx,key,c.seq,prior,{workingSlots:slots,geologicalSelf,speakerColorOklch,...!prior && {seatTier:"extra"}});
+  if (livedElapsedMs!==(prior?.livedElapsedMs ?? 0) || slots.length!==start || geologicalSelf || speakerColorOklch)
+    await saveSeat(tx,key,c.seq,prior,{livedElapsedMs,workingSlots:slots,geologicalSelf,speakerColorOklch,...!prior && {seatTier:"extra"}});
   const {copied,mapped}=await memories(tx,c,source,target,track);
   const collisionNotes:string[]=[];
   // Read the pre-merge target on every page. A source can have the same

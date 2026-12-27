@@ -4,7 +4,7 @@ import { lookupPath } from "../forge/validate";
 import type { Action, ActionDrawerSpec, BlueprintAudience, NodeOf, RowActionSpec, ToolbarActionSpec, ViewNode,
   ViewSpecV3Node, WorkspaceShellNode } from "../viewspec";
 import type { queryRecordsAt } from "./query";
-import { defineBlueprint, type BlueprintDefinition, type BlueprintVerbSpec } from "./schema";
+import { defineBlueprint, type BlueprintBundle, type BlueprintDefinition, type BlueprintVerbSpec } from "./schema";
 import type { WorkspaceAppId, SuiteId, OfficeAuthorityGrant, MapOverlayProjection } from "../viewspec";
 
 // CORE §15.4. A pack's subject area and the four user-facing suites have
@@ -18,29 +18,58 @@ const suites={
 
 // Structural subset of the pack-owned PackV53Meta. Only host declarations
 // enter bundle_jsonb, using the same schema as authored and mounted bundles.
+type ReadonlyTree<T> = {readonly [K in keyof T]:ReadonlyTree<T[K]>};
+export type PackV54Declarations=ReadonlyTree<NonNullable<BlueprintBundle["v54"]>>;
+export type PackStudioBindings=NonNullable<PackV54Declarations["studioBindings"]>;
+type Inspector=NonNullable<PackStudioBindings["entityInspectorTargets"]>[number];
+type StudioInput=PackStudioBindings & {readonly entityInspectorTarget?:Inspector};
+type Meta=Omit<PackV54Declarations,"studioBindings"> & {readonly studioBindings?:StudioInput;readonly entityInspectorTarget?:Inspector};
+type Target=ReadonlyTree<NonNullable<BlueprintVerbSpec["authorityTargets"]>[number]>;
+export type PackV54MetaInput=PackV53Declarations & Meta & {readonly declarations?:Meta;readonly v54?:Meta};
+export function packV54(bundle?:Pick<BlueprintBundle,"v54"> | null):PackV54Declarations {
+  return bundle?.v54 ?? {};
+}
 export interface PackV53Declarations {
   readonly workspaceAppId:WorkspaceAppId;
   readonly suiteId:keyof typeof suites;
   readonly mapOverlayProjections:readonly MapOverlayProjection[];
   readonly verbAuthority?:Readonly<Record<string,{
     readonly authorityGrant?:OfficeAuthorityGrant;
-    readonly authorityTargets?:readonly (string | {readonly arg:string;readonly tableId?:string;readonly blueprintId?:string})[];
+    readonly authorityTargets?:readonly (string | Target)[];
+    readonly authorityTargetResolvers?:readonly Target[];
     readonly readOnlyInspection?:boolean;
   }>>;
 }
 export function definePackV53(definition:BlueprintDefinition,meta:PackV53Declarations) {
+  return definePackV54(definition,meta);
+}
+export function definePackV54(definition:BlueprintDefinition,meta:PackV54MetaInput) {
+  const data={...definition.v54,...meta,...meta.declarations,...meta.v54};
+  const {authorityProvider,clockBoundaryDriver,periodSchedules,actorBriefProjectors,competenceContributors,
+    promiseBindings,artifactArchetypeBindings}=data;
+  const {entityInspectorTarget,...studio}={...definition.v54?.studioBindings,...meta.declarations?.studioBindings,
+    ...meta.studioBindings,...meta.v54?.studioBindings};
+  const singular=entityInspectorTarget ?? data.entityInspectorTarget;
+  if (singular) studio.entityInspectorTargets=[...studio.entityInspectorTargets ?? [],singular];
+  const declared={authorityProvider,clockBoundaryDriver,periodSchedules,actorBriefProjectors,competenceContributors,
+    promiseBindings,artifactArchetypeBindings,studioBindings:Object.keys(studio).length ? studio : undefined};
+  const v54=Object.fromEntries(Object.entries(declared).filter(([,v])=>v!==undefined));
+
   const workspaceAppId=meta.workspaceAppId;
   const primary=definition.viewSpecs.find(s=>s.workspaceAppId===workspaceAppId && !s.extendsWorkspace);
   const verbs=definition.verbs.map((v):BlueprintVerbSpec=>{
     const rule=meta.verbAuthority?.[v.name];
     if (!rule) return v;
-    const targets=rule.authorityTargets?.map(target=>typeof target==="string" ?
-      v.authorityTargets?.find(t=>t.arg===target) ?? {arg:target} : {...target});
+    const targets=(rule.authorityTargetResolvers ?? rule.authorityTargets)?.map(target=>{
+      const resolved=typeof target==="string" ? v.authorityTargets?.find(t=>t.arg===target) ?? {arg:target} : target;
+      const {alternateGrants,...fields}=resolved;
+      return {...fields,...alternateGrants && {alternateGrants:[...alternateGrants]}};
+    });
     return {...v,...rule.authorityGrant && {authorityGrant:rule.authorityGrant},
       ...targets?.length && {authorityTargets:targets},
       ...rule.readOnlyInspection!=null && {readOnly:rule.readOnlyInspection}};
   });
-  return defineBlueprint({...definition,workspaceAppId,suiteId:primary?.suiteId ?? suites[meta.suiteId],
+  return defineBlueprint({...definition,...Object.keys(v54).length>0 && {v54},workspaceAppId,suiteId:primary?.suiteId ?? suites[meta.suiteId],
     mapOverlayProjections:meta.mapOverlayProjections.map(p=>({...p})),verbs});
 }
 

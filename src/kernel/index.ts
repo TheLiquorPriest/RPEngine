@@ -8,6 +8,7 @@ export {
   memoryConfidenceSchema, turnWorkflowKindSchema, beatExecutionModeSchema, pacingPolicySchema,
   storySourceModeSchema, newestInputModeSchema, swipeModeSchema, secondaryKeyLogicSchema,
   blueprintAudienceSchema, viewSpecHostSlotSchema, worldSurfaceVoiceSchema, surfaceModeSchema,
+  portrayalModeSchema, horizonTierSchema, offscreenSpecSchema,
   seatTierSchema, understudyModeSchema, turnSituationSchema, seatRoleSchema,
   macroSurfaceSchema, apiErrorCodeSchema, principalKindSchema, postureModeSchema,
   vttTurnModeSchema, beatMembraneAclSchema, spatialGeometryModeSchema, viewSpecWorkspaceArchetypeSchema,
@@ -29,6 +30,8 @@ export { RPE_SCHEMA_VERSION, RPE_TABLE_LIFECYCLE_REGISTRY, RPE_V5_CORE_TABLES } 
 export { Xoshiro128StarStar, deriveDeterministicSeed } from "./sovereignty/prng";
 export { branchBaseSnapshot, HeadSeqConflictError, SnapshotDispatchError } from "./cow";
 export type * from "./cow";
+export { artifactOperations, type ArtifactQuery } from "./artifacts";
+export type { PromiseRecord } from "./promises";
 export { ProtectedUnknownLockedError, type Affordance } from "./entities";
 export { PORTAL_ACOUSTIC_PRESETS, solveSensoryEnvelope, solveActorSensoryEnvelope, type ParcelMap, type Portal, type SensoryInput } from "./spatial";
 export { fitVaultImage, type MediaAsset, type MediaBinding } from "./media";

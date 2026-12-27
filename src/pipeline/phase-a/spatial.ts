@@ -1,6 +1,7 @@
 // CORE §§3.3, 6.2–3. Replay the historical pose, weather, floor and portal
 // cut for changed prose, using the same kernel primitive as live whispers.
-import { computeWeatherPortalPermeability, readBlueprintComponents, readBlueprintMounts } from "../../blueprints";
+import { computeWeatherPortalPermeability, packV54, briefSlots, type BlueprintBundle } from "../../blueprints";
+import { blueprintRows } from "../../kernel/cow/projections";
 import { effective, lineage, readCut } from "../../kernel/cow/read";
 import { getPlaceFloorPlan } from "../../kernel/spatial";
 import { solveActorSensoryEnvelope, solveSensoryEnvelope, type SensoryInput } from "../../kernel/spatial/sensory";
@@ -58,23 +59,38 @@ export async function projectWitnesses(sql:DB,ref:BranchRef,beat:Beat,asOfStateS
       union all select z,y,passages||jsonb_build_array(jsonb_build_object('base',p,'id',portal_id,'from',x,'to',y)),hops+1 from reach join edges on a=reality_id and x=place_id
       where hops<2 and (z,y)<>(${h.r},${origin}))
     select * from reach order by hops,place_id,reality_id limit 201`;
-  const scopeAtFocus={...ref,realityId:h.r,asOfStateSeq:h.at,blueprintId:"weather"};
-  const [mount]=await readBlueprintMounts(sql,scopeAtFocus);
+  const mounts=await sql<{blueprint_id:string;enabled:boolean;granularity:string;v54:BlueprintBundle["v54"]}[]>`
+    select blueprint_id,enabled,granularity,bundle_jsonb->'v54' v54 from (${blueprintRows(sql,h.cut,"mount")}) m
+    where bundle_jsonb#>'{v54,actorBriefProjectors}' is not null order by blueprint_id limit 201`;
+  if (mounts.length>200) throw new RangeError("Blueprint snapshot exceeds the mount budget");
   type Base=SensoryInput["portals"][number];
   type Sky=Parameters<typeof computeWeatherPortalPermeability>[1] & {outdoorPortals:{portalId:string;basePermeability:Base}[]};
   const weather=new Map<string,Sky>();
-  if (mount?.bundle) {
-    const entityIds=[...new Set(paths.filter(p=>p.reality_id===h.r).map(p=>String(p.place_id)))];
-    for (const row of await readBlueprintComponents(sql,{...scopeAtFocus,entityIds,componentId:"weatherState"}))
-      weather.set(row.entityId,row.data as Sky);
+  const places=[...new Set(paths.filter(p=>p.reality_id===h.r).map(p=>String(p.place_id)))];
+  const bases=new Map<string,Base>();
+  for (const m of mounts) for (const p of packV54(m).actorBriefProjectors ?? []) {
+    if (p.slot!==briefSlots.weather || p.matchMode!=="place") continue;
+    const enabled=m.enabled && m.granularity!=="off";
+    const rows=await sql`select place_id,data_jsonb from (${blueprintRows(sql,h.cut,"record",
+      {blueprintId:m.blueprint_id,componentId:p.tableId})}) sky where place_id=any(${places}::text[])
+      ${p.includeStatuses ? sql`and status_key=any(${[...p.includeStatuses]}::text[])` : sql``}
+      ${p.excludeStatuses ? sql`and coalesce(status_key,'')<>all(${[...p.excludeStatuses]}::text[])` : sql``}
+      order by place_id,record_id limit 201`;
+    if (rows.length>200) throw new RangeError("Too many local sky records");
+    for (const r of rows) {
+      const sky=r.data_jsonb as Sky;
+      if (!Number.isFinite(sky.ambientNoiseDb) || !Number.isFinite(sky.visibilityMeters)) continue;
+      for (const portal of sky.outdoorPortals ?? []) {
+        if (enabled || !bases.has(portal.portalId)) bases.set(portal.portalId,portal.basePermeability);
+      }
+      if (enabled) weather.set(r.place_id,sky);
+    }
   }
-  const active=mount?.enabled && mount.granularity!=="off";
   function passage({base,id,from,to}:{base:Base;id:string;from:string;to:string}) {
     const skies=[weather.get(from),weather.get(to)].filter((s):s is Sky=>!!s);
-    const registered=skies.flatMap(s=>s.outdoorPortals).find(p=>p.portalId===id);
     const sky=skies.sort((a,b)=>b.ambientNoiseDb-a.ambientNoiseDb || a.visibilityMeters-b.visibilityMeters)[0];
-    const dry=registered?.basePermeability ?? base;
-    return active && sky ? computeWeatherPortalPermeability(dry,sky) : dry;
+    const dry=bases.get(id) ?? base;
+    return sky ? computeWeatherPortalPermeability(dry,sky) : dry;
   }
   const plan=await getPlaceFloorPlan(sql,{...ref,placeId:origin,realityId:h.r,asOfStateSeq:h.at});
   const walls=plan?.walls;
@@ -86,7 +102,7 @@ export async function projectWitnesses(sql:DB,ref:BranchRef,beat:Beat,asOfStateS
     where kind='person' and not deleted and entity_id<>${actorId}
       and place_id=any(${paths.map(p => p.place_id)}::text[]) order by entity_id limit 201`;
   function solve(listener: SensoryInput["listener"], portals: SensoryInput["portals"]) {
-    const local=active && !portals.length ? weather.get(origin) : undefined;
+    const local=!portals.length ? weather.get(origin) : undefined;
     const input:SensoryInput = { source:source!,listener,portals,ambientNoiseDb:local?.ambientNoiseDb,visibilityMeters:local?.visibilityMeters,voice,...(walls && { walls }) };
     return Bun.isMainThread ? supervisor.runSync(solveSensoryEnvelope,input) : supervisor.runSync(solveActorSensoryEnvelope,input);
   }

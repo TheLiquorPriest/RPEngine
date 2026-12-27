@@ -281,13 +281,63 @@ function checkPrompt(node: ts.Node, report: Report) {
   }
 }
 
-export async function checkBoundaries(root = ROOT) {
+// CORE 16.4. Inspect literal nodes and embedded SQL independently of imports.
+// Stage names describe claim ownership. A stage-named pack gets no exception.
+const packIds=new Set(["economy-core","economy-modern-banking","collectives-governance","outfits-edc","vehicles",
+  "travel-tactics","weather","calendar-culture","sheets","d20","combat","castlife","properties-strongholds",
+  "health-vitality","endeavors-crafting","comms-media","social-reputation","investigations-mysteries","oaths-quests"]);
+function enforceDeclaration(file:string,release:boolean) {
+  if (file.startsWith("src/kernel/migrate/") || /^src\/kernel\/ddl\/v5[23]\.ts$/.test(file)) return false;
+  return /^(?:src\/(?:kernel|pipeline|api\/(?:server|actions)|blueprints\/(?:sdk|artifacts))\/|src\/blueprints\/index\.ts$)/.test(file)
+    || release && file.startsWith("src/studio/");
+}
+const stageField=/^(stage|holder_stage|holderStage|settlementStage)$/;
+function claimStage(node:ts.Node,source:ts.SourceFile) {
+  const p=node.parent;
+  if (ts.isBinaryExpression(p) && [ts.SyntaxKind.EqualsEqualsEqualsToken,ts.SyntaxKind.ExclamationEqualsEqualsToken,
+    ts.SyntaxKind.EqualsEqualsToken,ts.SyntaxKind.ExclamationEqualsToken,ts.SyntaxKind.EqualsToken].includes(p.operatorToken.kind))
+    return stageField.test(fieldName(p.left===node ? p.right : p.left));
+  if (ts.isPropertyAssignment(p) || ts.isVariableDeclaration(p)) return p.initializer===node && stageField.test(fieldName(p.name));
+  if (ts.isCallExpression(p)) return fieldName(p.expression)==="settlementClaims" && p.arguments[2]===node;
+  if (ts.isLiteralTypeNode(p)) {
+    for (let t:ts.Node=p;ts.isTypeNode(t);t=t.parent) {
+      if (ts.isPropertySignatureDeclaration(t.parent)) return stageField.test(fieldName(t.parent.name));
+      if (ts.isTypeAliasDeclaration(t.parent)) return t.parent.name.text==="ClaimStage" ||
+        t.parent.name.text==="Stage" && /\bClaimStage\b/.test(t.getText(source));
+    }
+  }
+  return false;
+}
+function checkPackId(node:ts.Node,source:ts.SourceFile,report:Report) {
+  if (!ts.isStringLiteralLikeNode(node) && !ts.isTemplateExpression(node)) return;
+  const value=promptLiteral(node);
+  const fail=(id:string)=>report(node,"Blueprint pack ID "+JSON.stringify(id)+" must come from mounted declarations");
+  if (packIds.has(value) && !(value==="castlife" && claimStage(node,source))) fail(value);
+  for (const m of value.matchAll(/(['"])([\w-]+)\1/g)) {
+    if (!packIds.has(m[2])) continue;
+    const before=value.slice(0,m.index);
+    if (m[2]==="castlife" && /(?:\bholder_stage\s*(?:=|in\s*\([^)]*)|'settlementStage'\s*,)\s*$/i.test(before)) continue;
+    fail(m[2]);
+  }
+  // Table references, qualified verbs and workspace links also bind a pack.
+  for (const m of value.matchAll(/(?:^|\/)(?:blueprints|systems)\/([\w-]+)(?=\/|$)|(?:^|[^\w])(?:bp\.|blueprint:|pack:)([\w-]+)(?=[.:/]|$)|^([\w-]+):[\w-]*/g)) {
+    const id=m[1] ?? m[2] ?? m[3];
+    if (packIds.has(id)) fail(id);
+  }
+  if (ts.isBinaryExpression(node.parent) && node.parent.operatorToken.kind===ts.SyntaxKind.PlusToken && node.parent.left===node) {
+    const joined=promptLiteral(node.parent);
+    if (packIds.has(joined) && joined!==value) fail(joined);
+  }
+}
+
+export async function checkBoundaries(root = ROOT, release=process.argv.includes("--release")) {
   const files = sourceFiles(root).filter(file => extensions.test(file));
   const violations: string[] = [];
   await inspectSources(root, files, violations, async (file, source, report, checker) => {
     const bare: ts.Identifier[] = [];
     const hud = file.startsWith("src/studio/hud/");
     const prompts = promptZone.test(file);
+    const declarations=enforceDeclaration(file,release);
     if (file==="src/pipeline/seats/index.ts") await checkSeatTools(root,source,report);
     function visit(node: ts.Node) {
       const specifier = moduleSpecifier(node);
@@ -297,6 +347,7 @@ export async function checkBoundaries(root = ROOT) {
         else if (file !== "src/supervisor/planes/index.ts") report(node, "cannot check nonliteral import");
       }
       if (!hud) checkSpindle(node, bare, report);
+      if (declarations) checkPackId(node,source,report);
       if (prompts) checkPrompt(node,report);
       node.forEachChild(visit);
     }

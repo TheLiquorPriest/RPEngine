@@ -187,7 +187,7 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
     if (actor.startsWith("character:")) consulted.add(actor.slice(10));
   const active=cast.filter(p=>p.tier!=="parked" && (p.human ? p.mode!=="off" &&
     (p.mode!=="spirit" || playerIntent(players.find(s=>s.seatId===p.entityId)).trim()) :
-    p.tier==="principal" || p.tier==="ensemble_member" || originalActors.has("character:"+p.entityId)));
+    p.tier==="principal" || p.tier==="supporting" || originalActors.has("character:"+p.entityId)));
   const plan:Deliberation={...ref,takeId:run.takeId,stateSeq,cast,active,places,players,parts,historical:true,
     workflow:prior.workflow_kind,lineActorId:lineId,realityId,startClock,endClock:fresh?startClock:prior.provenance.endClock,
     retelling:{...instructions,fromBeatIndex:from,...continuing && {movementCount:1},

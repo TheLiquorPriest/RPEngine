@@ -46,7 +46,7 @@ export function recallAction(c:Context,role:NonNullable<Scope["role"]>) {
   return tool("recall",recallSchema,c,async(ctx,args)=>{
     const actorId=ctx.viewer.seatId ?? denied();
     const self=await selfRow(ctx.sql,{...ref(ctx),actorId});
-    assertSeatToolAllowed(role,"recall",{actorId,who:actorId,member:self?.seatTier==="ensemble_member",
+    assertSeatToolAllowed(role,"recall",{actorId,who:actorId,member:self?.seatTier==="supporting" && !!self.ensembleGroupId,
       understudy:self?.understudyMode});
     return recallMemories(ctx.sql,{...args,...ref(ctx),actorId,callerSeatId:actorId,callerRole:role,
       callerPrincipal:{...ctx.viewer,worldId:ctx.w,branchId:ctx.b}});

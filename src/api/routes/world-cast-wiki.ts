@@ -1,6 +1,6 @@
 // API §§4–5, 13. Physical graph, scene-first cast, memories and personal desks.
 import { bindHostSlotViewSpecs, pinnedScope } from "../../blueprints";
-import { arr, bool, int, num, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
+import { arr, lit, bool, int, num, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 import { crossRealityPortalKindSchema, entityKindSchema, entityStandingSchema, physicalParentEdgeSchema, portalPermeabilitySchema, poseSchema } from "../../kernel/types";
 import { bindMediaAsset } from "../../kernel/media";
 import { relationsAt } from "../../kernel/entities/relations";
@@ -12,7 +12,7 @@ import { createCrossRealityPortal, transitCrossReality } from "../../kernel/real
 import { getPlaceFloorPlan, savePlaceFloorPlan, setEntityPose, portalAt, upsertPortal, deletePortal } from "../../kernel/spatial";
 import { belongings, transferPhysicalEntity } from "../../kernel/conservation";
 import { beliefSubjectKindSchema, beliefStanceSchema, playerPersonaSchema,
-  cognitiveProvenanceSchema, memoryRetentionSchema, seatTierSchema, understudyModeSchema } from "../../kernel/types";
+  cognitiveProvenanceSchema, memoryRetentionSchema, normalizeSeatTier, seatTierSchema, understudyModeSchema } from "../../kernel/types";
 import { consolidateSensoryInbox, readFourLensMindSheet, inspectEpistemicDivergence } from "../../minds/membrane";
 import { resolveCastObjection, resolveGrowthProposal } from "../../minds/growth";
 import { listPrivateDeskDocs, readPrivateDeskDoc, writePrivateDeskDoc, deletePrivateDeskDoc } from "../../minds/desk";
@@ -79,11 +79,11 @@ export async function castRoster(c:Context,h:Head,world=false) {
         k.reality_id=${h.r} and k.state_json->>'presence' is distinct from 'away' and
           case when here is null then coalesce(k.state_json->>'presence' in ('present','on_stage'),false)
             else k.place_id is not distinct from here end co_present
-        ${open ? sql`,s.working_slots,s.ensemble_group_id,s.understudy_mode` : sql``}
+        ${open ? sql`,s.working_slots,s.lived_elapsed_ms,s.ensemble_group_id,s.understudy_mode` : sql``}
       from people k cross join focus left join lateral (${seatRow(sql,sql`k.entity_id`)}) s on true
     ), ranked as (
       select *,coalesce(observable and not retired and co_present,false) in_current_scene,
-        case seat_tier when 'principal' then 0 when 'ensemble_member' then 1 when 'extra' then 2 else 3 end tier_order
+        case seat_tier when 'principal' then 0 when 'supporting' then 1 when 'extra' then 2 else 3 end tier_order
       from roster)`};
 }
 async function castPage(c:Context,{trustedOnly,includeRetired,...q}:Static<typeof castAsk>) {
@@ -96,7 +96,7 @@ async function castPage(c:Context,{trustedOnly,includeRetired,...q}:Static<typeo
     SELECT k.entity_id,k.display_name AS canonical_name,k.human_handle,k.kind,k.standing,k.reality_id,
       coalesce(k.literary_turn_seq,0) AS turn_seq,CASE WHEN ${open} OR k.entity_id=${seat} OR k.in_current_scene THEN k.place_id END place_id,
       k.in_current_scene,k.tier_order,k.speaker_color,k.seat_tier,k.cast_line_trusted
-      ${open ? sql`,k.ensemble_group_id,k.understudy_mode,k.state_seq,k.receipt_id,k.literary_turn_seq,k.state_json,
+      ${open ? sql`,k.lived_elapsed_ms,k.ensemble_group_id,k.understudy_mode,k.state_seq,k.receipt_id,k.literary_turn_seq,k.state_json,
         (select w->>'text' from jsonb_array_elements(k.working_slots) w
           where w->>'kind' in ('active_want','active_plan','acute_fear','material_pressure') and trim(w->>'text')<>''
           order by (w->>'updatedAtTurnSeq')::bigint desc nulls last limit 1) active_stakes_badge` : sql``}
@@ -104,7 +104,7 @@ async function castPage(c:Context,{trustedOnly,includeRetired,...q}:Static<typeo
       ${q.standing==="retired" || includeRetired===true || includeRetired==="true" ? sql`` : sql`AND NOT k.retired`}
       ${q.cursor ? sql`AND (not k.in_current_scene,k.tier_order,lower(k.display_name),k.entity_id)>
         (SELECT not r.in_current_scene,r.tier_order,lower(r.display_name),r.entity_id FROM ranked r WHERE r.entity_id=${q.cursor} LIMIT 1)`:sql``}
-      ${trustedOnly===true || trustedOnly==="true" ? sql`AND k.cast_line_trusted` : sql``}
+      ${trustedOnly===true || trustedOnly==="true" ? sql`AND k.cast_line_trusted AND k.seat_tier IN ('principal','supporting')` : sql``}
       ${q.standing ? sql`AND k.standing=${q.standing}` : sql``}
       ${q.placeId ? sql`AND k.place_id=${q.placeId} AND k.observable` : sql``}
       ${pattern ? sql`AND (k.display_name ILIKE ${pattern} OR k.human_handle ILIKE ${pattern})` : sql``}
@@ -122,6 +122,7 @@ async function castPage(c:Context,{trustedOnly,includeRetired,...q}:Static<typeo
     ORDER BY e.in_current_scene DESC,e.tier_order,lower(e.canonical_name),e.entity_id LIMIT ${limit+1}`;
   return slice(rows.map(({state_json,tier_order,place_name,active_stakes_badge,...r})=>({
     ...state_json,...wire(r),entityId:r.entity_id,castLineTrusted:Boolean(r.cast_line_trusted),
+    ...(open && {livedElapsedMs:Number(r.lived_elapsed_ms ?? 0)}),
     ...(place_name && {placeName:place_name}),...(active_stakes_badge && {activeStakesBadge:active_stakes_badge})
   })),limit,p=>p.entityId,h.at,h.r,h.cut.asOfTurnSeq);
 }
@@ -254,7 +255,8 @@ async function writeDesk(c: Context, q: { contentMd?: string; expectedHeadSeq?: 
     return { docPath:args.docPath,deleted:true };
   });
 }
-const settings=obj({ ...revision,speakerColorOklch:opt(label),playerPersona:opt(playerPersonaSchema),seatTier:opt(seatTierSchema),ensembleGroupId:opt(id),speakerColor:opt(label),
+const settings=obj({ ...revision,speakerColorOklch:opt(label),playerPersona:opt(playerPersonaSchema),seatTier:opt(seatTierSchema),
+  livedElapsedMs:opt(int({minimum:0})),ensembleGroupId:opt(union([id,lit(null)])),speakerColor:opt(label),
   spiritHardHaltTriggers:opt(arr(oneOf(["irreversible_financial","violence","oath_or_contract","secret_disclosure","relational_rupture"]),{uniqueItems:true})),
   understudyMode:opt(understudyModeSchema),castLineTrusted:opt(bool()),ideal:opt(str()),voiceFingerprint:opt(str()),
   portraitMediaSha256:opt(str({ pattern:"^[a-f0-9]{64}$" })),expressionMedia:opt(map(str({ pattern:"^[a-f0-9]{64}$" }))) });
@@ -288,9 +290,8 @@ async function configure(c:Context,q:Static<typeof settings>) {
     if (headSeq===request.expectedHeadSeq) headSeq=(await advance(tx,request)).headSeq;
     const prior=await storedSeat(tx,author(c));
     const old=prior ?? initialSeat(person);
-    if (q.ensembleGroupId && prior?.ensembleGroupId !== q.ensembleGroupId) invalid();
     const next=await upsertSeatConfig(tx,{ ...access(c),...author(c),realityId:request.realityId,literaryTurnSeq:null,
-      seatTier:q.seatTier ?? old.seatTier,competenceEnvelope:old.competenceEnvelope,ensembleGroupId:q.ensembleGroupId,understudyMode:q.understudyMode,castLineTrusted:q.castLineTrusted,
+      livedElapsedMs:q.livedElapsedMs,seatTier:normalizeSeatTier(q.seatTier ?? old.seatTier),competenceEnvelope:old.competenceEnvelope,ensembleGroupId:q.ensembleGroupId,understudyMode:q.understudyMode,castLineTrusted:q.castLineTrusted,
       spiritHardHaltTriggers:q.spiritHardHaltTriggers,
       playerPersona:q.playerPersona,speakerColorOklch:speakerColor ?? old.speakerColorOklch,
       ...((!prior || q.ideal !== undefined || q.voiceFingerprint !== undefined) && {

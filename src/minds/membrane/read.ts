@@ -223,7 +223,7 @@ export async function readFourLensMindSheet(sql: MindSql, input: SheetInput) {
     whatTheyKnow: { ...beliefs(known.items,inspect), blindScope, blindTo, nextCursor: known.nextCursor },
     whatTheyRemember: { ...timeline, asOfStateSeq, asOfTurnSeq, realityId, pendingSensoryCount: Number(counts[0].pending) },
     inTheWorld: { ...location, realityId, seatTier: config.seatTier, understudyMode: config.understudyMode,
-      castLineTrusted: config.castLineTrusted, ensembleGroupId: config.ensembleGroupId },
+      livedElapsedMs: config.livedElapsedMs, castLineTrusted: config.castLineTrusted, ensembleGroupId: config.ensembleGroupId },
   });
 }
 

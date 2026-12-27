@@ -2,7 +2,7 @@
 // deltas. Rebuild the editorial projections on the very same undo cut.
 import type { TransactionSql } from "postgres";
 import { readCut } from "../../kernel/cow/read";
-import { undoMind } from "../../minds/undo";
+import { undoArtifacts, undoMind, undoRevealWitnesses } from "../../minds/undo";
 import { writeArticle } from "../../wiki/compiler/articles";
 import { lineage, receipt, requireOwner } from "../../wiki/search/scope";
 import { collectionView } from "../../wiki/modules";
@@ -13,10 +13,12 @@ import { conflict, head, ref, type Context } from "../server/wire";
 export async function undoEditorial(tx:TransactionSql,c:Context,receiptId:string,undoId:string) {
   const [parent]=await tx`select state_seq,op_kind,before_slice,after_slice,reality_id from rpe_v5.rpe_kernel_receipt
     where world_id=${c.w} and branch_id=${c.b} and receipt_id=${receiptId}
-    and op_kind in ('cast.merge','wiki.batch_triage','mcp.change') limit 1`;
+    and op_kind in ('cast.merge','artifacts.upsert_artifact','artifacts.reveal_artifact','wiki.batch_triage','mcp.change') limit 1`;
   if (!parent) return;
   const h=await head(c,{realityId:parent.reality_id},tx),cut=await readCut(tx,{...ref(c),realityId:h.r});
   const s=scope(c,h),at={seq:h.n,now:Date.now(),take:undoId,clock:h.clock,sovereignty:cut.sovereigntyProfile};
+  if (parent.before_slice.artifacts) await undoArtifacts(tx,cut,Number(parent.state_seq),parent.before_slice.artifacts);
+  if (parent.op_kind==="artifacts.reveal_artifact") await undoRevealWitnesses(tx,cut,Number(parent.state_seq),receiptId);
   const start=parent.before_slice.startSeq ?? parent.state_seq;
   if (parent.before_slice.activePov) {
     const changed=await tx`update rpe_v5.rpe_branch set active_pov_entity_id=${parent.before_slice.activePov}

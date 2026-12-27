@@ -34,6 +34,8 @@ export function formatEpisodeForPrompt(e: LabelledEpisode, sourceName?: string) 
 export function episode(row: Row): CastEpisode {
   return { worldId: row.world_id, branchId: row.branch_id, actorId: row.actor_id, episodeId: row.episode_id,
     stateSeq: Number(row.state_seq), realityId: row.reality_id, literaryTurnSeq: row.literary_turn_seq == null ? null : Number(row.literary_turn_seq),
+    enactedBySelf: row.enacted_by_self, ...(row.portrayal_mode && {portrayalMode:row.portrayal_mode}),
+    ...(row.source_artifact_id && {sourceArtifactId:row.source_artifact_id}),
     undated: row.undated, worldClockMs: row.world_clock_ms, mode: row.mode, rumorHops: row.rumor_hops,
     sourceReceiptIds: row.source_receipt_ids, summaryMd: row.summary_md, agendaLens: row.agenda_lens,
     emotionalCharge: row.emotional_charge, sensoryFidelity: row.sensory_fidelity, retention: row.retention, entityRefs: row.entity_refs,
@@ -50,7 +52,7 @@ export function episodes(sql: MindSql, key: BranchCut, actor?: string, audit = f
       e.literary_turn_seq,e.undated,e.world_clock_ms,e.mode,e.rumor_hops,e.source_actor_id,e.source_episode_id,
       CASE WHEN revision.state ? 'sourceReceiptIds' THEN ARRAY(SELECT jsonb_array_elements_text(
         revision.state->'sourceReceiptIds')::uuid) ELSE e.source_receipt_ids END AS source_receipt_ids,
-      e.source_artifact_id,e.source_receipt_ids AS indexed_receipt_ids,e.agenda_lens,e.emotional_charge,e.entity_refs,e.place_id,e.root_claim_id,e.inferred_by_understudy,
+      e.enacted_by_self,e.portrayal_mode,e.source_artifact_id,e.source_receipt_ids AS indexed_receipt_ids,e.agenda_lens,e.emotional_charge,e.entity_refs,e.place_id,e.root_claim_id,e.inferred_by_understudy,
       ${audit ? sql`e.retcon_fence_id,e.retcon_disposition` : sql`
         case when shadow.retcon_disposition='permitted_character_error' then shadow.retcon_fence_id
           when shadow.retcon_disposition is null then e.retcon_fence_id end as retcon_fence_id,
@@ -126,6 +128,8 @@ export async function appendEpisode(tx: TransactionSql, input: EpisodeInput, hea
   const turn = input.literaryTurnSeq === undefined ? input.turnSeq ?? null : input.literaryTurnSeq;
   const e: CastEpisode = { actorId, worldId, branchId, mode, episodeId: input.episodeId ?? crypto.randomUUID(),
     stateSeq: head, literaryTurnSeq: turn, realityId: scope.realityId, undated: input.undated ?? turn == null,
+    enactedBySelf:input.enactedBySelf ?? false,...input.portrayalMode && {portrayalMode:input.portrayalMode},
+    ...input.sourceArtifactId && {sourceArtifactId:input.sourceArtifactId},
     rumorHops: input.rumorHops ?? (mode === "rumor" ? 2 : mode === "told_by" ? 1 : 0),
     ...(sourceActorId && { sourceActorId }), ...(sourceEpisodeId && { sourceEpisodeId }), ...(placeId && { placeId }),
     summaryMd: input.summaryMd, worldClockMs: input.worldClockMs ?? scope.clockEpochMs, agendaLens: input.agendaLens ?? "",
@@ -150,11 +154,11 @@ export async function appendEpisode(tx: TransactionSql, input: EpisodeInput, hea
   }
   await tx`INSERT INTO rpe_v5.rpe_cast_episode (episode_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,
     undated,world_clock_ms,mode,rumor_hops,source_actor_id,source_episode_id,source_receipt_ids,summary_md,agenda_lens,
-    emotional_charge,sensory_fidelity,retention,entity_refs,place_id,root_claim_id,inferred_by_understudy)
+    emotional_charge,sensory_fidelity,retention,entity_refs,place_id,root_claim_id,inferred_by_understudy,enacted_by_self,portrayal_mode,source_artifact_id)
     VALUES (${e.episodeId},${worldId},${branchId},${e.realityId},${actorId},${head},${turn},${e.undated},${e.worldClockMs},
       ${mode},${e.rumorHops},${sourceActorId ?? null},${sourceEpisodeId ?? null},${e.sourceReceiptIds}::uuid[],${e.summaryMd},
       ${e.agendaLens},${e.emotionalCharge},${e.sensoryFidelity},${e.retention},${e.entityRefs}::text[],${placeId ?? null},
-      ${rootClaimId ?? null},${input.inferredByUnderstudy ?? false})`;
+      ${rootClaimId ?? null},${input.inferredByUnderstudy ?? false},${e.enactedBySelf ?? false},${e.portrayalMode ?? null},${e.sourceArtifactId ?? null})`;
   await recordChanges(tx, { ...input, literaryTurnSeq: turn }, "memory", head,
     [{ id: e.episodeId, actorId, previous: null, next: { provenance, episodeId: e.episodeId } }]);
   for (const claim of claims ?? []) {

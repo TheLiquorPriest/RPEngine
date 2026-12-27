@@ -24,7 +24,7 @@ type Mind = {
     seatTier: SeatTier; understudyMode: UnderstudyMode; ensembleGroupId?: string; realityId: string };
 };
 type Subject = { actorId: string; root: string; head: number };
-const tierNames = { principal: "Principal", ensemble_member: "Supporting Ensemble Group", extra: "Extra", parked: "Parked" };
+const tierNames = { principal: "Principal", supporting: "Supporting", extra: "Extra", parked: "Parked" };
 const lenses = ["Right Now", "What They Know", "What They Remember", "In the World","My Persona"] as const;
 function Identity({ subject, person, world, people }: { people:readonly Person[]; subject: Subject; person?: Person; world: Mind["inTheWorld"] }) {
   const { save, busy, onStepIntoSeat, media, veilOpen, crystallize, client, path, epoch, surfaceVoice } = useStage();
@@ -33,7 +33,7 @@ function Identity({ subject, person, world, people }: { people:readonly Person[]
     query("media", { targetId: actorId }) : undefined);
   const portrait = person?.portraitMediaSha256 ?? photos.data?.items.find(p => p.targetKind === "entity_portrait")?.mediaSha256;
   const name = actorName(person);
-  const ensemble = world.seatTier === "ensemble_member";
+  const ensemble = world.seatTier === "supporting" && !!world.ensembleGroupId;
   const configure = (data: object) => save(root + "/settings", { ...data, expectedHeadSeq: head }, "Character updated", "PATCH");
   function promote() {
     if (world.ensembleGroupId) void save("cast/ensembles/" + enc(world.ensembleGroupId) + "/members/" + enc(actorId) + "/promote",
@@ -53,8 +53,7 @@ function Identity({ subject, person, world, people }: { people:readonly Person[]
         if (ensemble && e.currentTarget.value === "principal") promote();
         else void configure({ seatTier: e.currentTarget.value });
       }}>
-        {Object.entries(tierNames).map(([k,v]) => <option value={k}
-          disabled={ensemble ? k !== "principal" && k !== "ensemble_member" : k === "ensemble_member"}>{v}</option>)}
+        {Object.entries(tierNames).map(([k,v]) => <option value={k}>{v}</option>)}
       </select></label>
       {world.seatTier!=="principal" && <button disabled={busy} onClick={()=>ensemble ? promote() : void configure({seatTier:"principal"})}>Promote → Principal</button>}
       {world.understudyMode != null && <label>Understudy Mode<select disabled={busy} value={world.understudyMode}

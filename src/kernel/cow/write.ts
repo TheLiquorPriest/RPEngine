@@ -351,7 +351,7 @@ async function reverseGroup(tx:TransactionSql,c:Cut,groupId:string,id:string,leg
   return {before:after,after:before,targetEntityIds:targets,undoneReceiptIds:ids as string[]};
 }
 
-export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: string }) {
+export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: string; allowRevealEpisodes?: boolean }) {
   const legs:Row[]=[];
   let undoneReceiptIds=[q.receiptId],conservationGroupId:string|undefined;
   return mutate(sql, q, "undo", async (tx, c, id) => {
@@ -372,9 +372,14 @@ export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: 
     const blueprints = effects.blueprints?.map(({kind,key})=>({kind,key})) ?? [];
     const portals = (effects.portals ?? (effects.portal ? [effects.portal] : [])).map(p=>p.portalId);
     const horizons = (effects.horizons ?? (effects.story ? [effects.story] : [])).map(h=>h.horizonId);
+    // Only editorial Undo strikes a reveal's own witnesses in this transaction.
+    const ownReveal = q.allowRevealEpisodes === true && r.op_kind === "artifacts.reveal_artifact";
     const [dependent] = await tx`SELECT 1 WHERE EXISTS (SELECT FROM rpe_v5.rpe_cast_episode
         WHERE source_receipt_ids @> ARRAY[${q.receiptId}]::uuid[]
-          AND NOT (branch_id=${c.branchId} AND episode_id=ANY(${publication?.memoryIds ?? []}::uuid[])))
+          AND NOT (branch_id=${c.branchId} AND episode_id=ANY(${publication?.memoryIds ?? []}::uuid[]))
+          AND NOT (${ownReveal} AND world_id=${c.worldId} AND branch_id=${c.branchId}
+            AND state_seq=${r.state_seq} AND source_receipt_ids=ARRAY[${q.receiptId}]::uuid[]
+            AND source_artifact_id IS NOT NULL))
       OR EXISTS (SELECT FROM rpe_v5.rpe_kernel_receipt k WHERE k.world_id=${c.worldId} AND k.branch_id=${c.branchId}
         AND k.state_seq>${r.state_seq} AND k.superseded_by_receipt_id IS NULL AND (
           k.target_entity_ids && ${r.target_entity_ids}::text[] OR k.after_slice->'sourceReceiptIds' ? ${q.receiptId}

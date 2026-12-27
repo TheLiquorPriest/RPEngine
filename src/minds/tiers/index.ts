@@ -251,7 +251,7 @@ export type Tier3State = Omit<Tier3GeologicalSelf, "pendingGrowthProposals"> & {
   pendingGrowthProposals: Awaited<ReturnType<typeof listPendingGrowthProposals>>;
 };
 export type SelfInput = MindWrite & {
-  self: GeologicalCore; turnSeq: number; speakerColor?: string; competenceEnvelope?: CompetenceEnvelope; seatTier?: SeatTier; ensembleGroupId?: string;
+  self: GeologicalCore; turnSeq: number; speakerColor?: string; competenceEnvelope?: CompetenceEnvelope; seatTier?: SeatTier; ensembleGroupId?: string | null;
   understudyMode?: UnderstudyMode; castLineTrusted?: boolean;
 };
 interface SelfRow {
@@ -312,14 +312,13 @@ export async function upsertTier3Self(sql: MindSql, input: SelfInput) {
   const payload = { voiceFingerprint, coreConvictions, scarsAndTraumas, instinctiveReflexes, originLensIds, standingGraph };
   if (!kernelValidators.tier3GeologicalSelf.check({ ...payload, actorId, pendingGrowthProposals: [] })
     || Object.entries(standingGraph).some(([id, s]) => id !== s.targetEntityId)
-    || (seatTier === "ensemble_member") !== !!ensembleGroupId
     || (self.ideal !== undefined && typeof self.ideal !== "string")) throw new TypeError("Invalid geological self");
   return await onBranch(sql, input, async tx => {
     const old = await selfRow(tx, input);
-    if (old && seatTier && old.ensembleGroupId !== (ensembleGroupId ?? null)) throw new MembraneForbiddenError();
+    if (old && !input.explicitShowrunnerEdit && ensembleGroupId !== undefined && old.ensembleGroupId !== ensembleGroupId) throw new MembraneForbiddenError();
     const ideal = self.ideal ?? old?.payloadJsonb.ideal;
     await writeSelf(tx, input, turnSeq, old, {
-      seatTier: seatTier ?? old?.seatTier ?? "principal", ensembleGroupId: ensembleGroupId ?? old?.ensembleGroupId ?? null,
+      seatTier: seatTier ?? old?.seatTier ?? "principal", ensembleGroupId: ensembleGroupId === undefined ? old?.ensembleGroupId ?? null : ensembleGroupId,
       understudyMode: understudyMode ?? old?.understudyMode ?? "off", castLineTrusted: castLineTrusted ?? old?.castLineTrusted ?? false,
       updatedAtTurnSeq: turnSeq, payloadJsonb: { ...payload, ...(ideal !== undefined && { ideal }) },
     }, input);

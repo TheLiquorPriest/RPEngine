@@ -1,5 +1,6 @@
 // CORE §§5 and 13.1. Fold each projected item in version order. Preserve the full
 // source under the actor's private desk, including overflow and superseded notes.
+import { normalizeSeatTier } from "../types";
 import { entity } from "./spatial";
 import { parse, put, scope, receipt, rows, unref, uuid, type Scope, type Doc } from "./staging";
 
@@ -90,8 +91,9 @@ export async function seat(c:Scope,id:string,name:string,payload:Doc,slots:Doc[]
     where world_id=${c.world} and branch_id=${c.branch} and actor_id=${id} and state_seq=${c.seq}
     returning actor_id`).length) return;
   await put(tx,"cast_seat_config",{world_id:c.world,branch_id:c.branch,state_seq:c.seq,actor_id:id,
-    seat_tier:["ensemble_member","extra","parked"].includes(tier) ? tier:"principal",
-    ensemble_group_id:config.ensemble_group_id,cast_line_trusted:config.cast_line_trusted,
+    seat_tier:normalizeSeatTier(["ensemble_member","supporting","extra","parked"].includes(tier) ? tier : "principal"),
+    ensemble_group_id:config.ensemble_group_id ?? config.ensembleGroupId,cast_line_trusted:config.cast_line_trusted ?? config.castLineTrusted ?? false,
+    lived_elapsed_ms:config.lived_elapsed_ms ?? config.livedElapsedMs ?? 0,
     understudy_mode:["mind","spirit","free"].includes(mode) ? mode:"off",working_slots:slots,
     speaker_color_oklch:config.speaker_color,competence_envelope:config.competenceEnvelope ??
       {entityId:id,backgroundLensIds:[],domains:{},hardLimitations:[],authorityGrants:[]},

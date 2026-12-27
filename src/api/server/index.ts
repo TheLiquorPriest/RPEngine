@@ -9,6 +9,7 @@ import { ALL_FIRST_PARTY_BLUEPRINTS } from "../../blueprints/packs";
 import { isV50 } from "../../kernel/migrate/legacy-compiler/backup";
 import { runOfflineV4Migration } from "../../kernel";
 import { configuredLumiverse } from "../../kernel/migrate/lumiverse-reader";
+import { runV54StartupHygiene } from "../../kernel/ddl/hygiene-v54";
 import { runV53StartupHygiene } from "../../kernel/ddl/hygiene-v53";
 import { ensureRpeV5Schema, RPE_SCHEMA_VERSION } from "../../kernel/ddl";
 import { KernelSupervisor } from "../../supervisor";
@@ -278,20 +279,22 @@ async function startRuntime(options:RpeV5Options) {
     else {
       const schemaState = await readObject(dataDir, "pg/schema-state.json");
       const [existingV5] = await pg.sql`SELECT to_regclass('rpe_v5.rpe_world') IS NOT NULL AS has_v5,
-        to_regclass('rpe_v5.rpe_caseboard_pin_shortcut') IS NOT NULL AS has_v53`;
-      const needsPreV53Backup = existingV5?.has_v5 && (!existingV5.has_v53 ||
+        to_regclass('rpe_v5.rpe_caseboard_pin_shortcut') IS NOT NULL AS has_v53,
+        to_regclass('rpe_v5.rpe_diegetic_artifact') IS NOT NULL AS has_v54 LIMIT 1`;
+      const needsPreV54Backup = existingV5?.has_v5 && (!existingV5.has_v53 || !existingV5.has_v54 ||
         (typeof schemaState?.schemaVersion === "number" && schemaState.schemaVersion < RPE_SCHEMA_VERSION));
-      if (needsPreV53Backup) {
+      if (needsPreV54Backup) {
         const journal = await readObject(join(dataDir, "app"), "update.json");
         const paired = journal?.schemaPending && journal.stage === "unit-prestart" && journal.preUpgradeBackupId;
         const archive = await supervisor.dispatch(runOfflineV4Migration, {
           connectionUrl: pg.connectionUrl, dataDir, upgradeFromV50: false, sourceKind: "pg_v4", backupOnly: true,
           ...(paired && { backupId: paired, backupSha256: journal.backupSha256 }),
         });
-        if (!archive.summary.backupVerified) throw new Error("Pre-v53 backup verification failed");
+        if (!archive.summary.backupVerified) throw new Error("Pre-v54 backup verification failed");
       }
     }
-    const pgvector = await ensureRpeV5Schema(pg.sql);
+    let migrated = 0;
+    const pgvector = await ensureRpeV5Schema(pg.sql, { onSupportingMigration: n => { migrated = n; } });
     await ensureSystemOpsSchema(pg.sql,pg.connectionUrl);
     await ensureGuidanceRevision(pg.sql);
     await syncGrants(pg.sql,dataDir);
@@ -299,6 +302,9 @@ async function startRuntime(options:RpeV5Options) {
     if (!upgradeFromV50) await migrateV4(pg, supervisor, dataDir, false);
     await migrateV4SystemState(pg.sql, dataDir, { supervisor,connectionUrl:pg.connectionUrl });
     await runV53StartupHygiene(pg.sql,{flightLog});
+    const hygiene = await runV54StartupHygiene(pg.sql, migrated);
+    flightLog.info({ area:"migration", event:"migration.done", message:"Casting migration complete",
+      data:{schemaVersion:RPE_SCHEMA_VERSION,...hygiene} });
     const providers = await createProviders(options.models,{sql:pg.sql,connectionUrl:pg.connectionUrl,
       supervisor,daemon:()=>rph,lifetime:lifetime.signal,log});
     const tools = providers.tools = await hostTools(providers,()=>rph!,supervisor,dataDir);

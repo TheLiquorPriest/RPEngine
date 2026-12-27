@@ -361,7 +361,7 @@ export const NamedQuerySchema = obj({
 });
 export const viewMetadata = {
   version:opt(oneOf([2,3])),blueprintId:opt(text),suiteId:opt(oneOf(SUITE_IDS)),workspaceAppId:opt(oneOf(WORKSPACE_APP_IDS)),
-  extendsWorkspace:opt(obj({target:text,tabId:opt(text),priority:opt(int())})),partialAudienceStrip:opt(lit(true)),
+  extendsWorkspace:opt(obj({target:text,titleOverride:opt(text),tabId:opt(text),priority:opt(int())})),partialAudienceStrip:opt(lit(true)),
   mapOverlayProjections:opt(arr(MapOverlayProjectionSchema)),subtitle:opt(text),
   workspace:opt(obj({ archetype:WorkspaceArchetypeSchema, id:opt(text), query:opt(text), title:opt(text),
     detailQuery:opt(text), geometryMode:opt(SpatialGeometryModeSchema) })),

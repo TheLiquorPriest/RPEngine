@@ -140,7 +140,7 @@ export async function allocateCastColors(tx:TransactionSql,worldId?:string) {
         SELECT s.actor_id,bool_or(s.seat_tier='principal') principal,
           bool_or(e.state_json->>'presence' IS DISTINCT FROM 'away' AND h.standing NOT IN ('retired','archived')
             AND CASE WHEN f.here IS NULL THEN e.state_json->>'presence' IN ('present','on_stage') ELSE h.place_id=f.here END) on_stage,
-          min(CASE s.seat_tier WHEN 'principal' THEN 0 WHEN 'ensemble_member' THEN 1 WHEN 'extra' THEN 2 ELSE 3 END) tier
+          min(CASE s.seat_tier WHEN 'principal' THEN 0 WHEN 'supporting' THEN 1 WHEN 'extra' THEN 2 ELSE 3 END) tier
         FROM latest s JOIN focus f USING(branch_id)
         LEFT JOIN rpe_v5.rpe_kernel_head_ptr h ON h.world_id=${after} AND h.branch_id=f.branch_id
           AND h.reality_id=f.active_reality_id AND h.entity_id=s.actor_id AND NOT h.deleted

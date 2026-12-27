@@ -2,6 +2,7 @@
 import { probePgVector, type PgVectorProbeResult } from "rp-harness";
 import type { Sql, TransactionSql } from "postgres";
 import { upgradeCampaignRoles } from "./roles";
+import { v54Ddl } from "./v54";
 import { v53Ddl } from "./v53";
 import { v52Ddl } from "./v52";
 import { verifyTableLifecycleRegistry } from "./registry";
@@ -181,14 +182,15 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_chronicle_beat (
   world_clock_ms DOUBLE PRECISION NOT NULL, prose_literal TEXT NOT NULL,
   speaker_spans JSONB NOT NULL DEFAULT '[]'::jsonb,
   membrane_acl JSONB NOT NULL DEFAULT '{"visibility":"public","knownSeatIds":[]}'::jsonb,
-  receipt_ids UUID[] NOT NULL DEFAULT '{}',
+  receipt_ids UUID[] NOT NULL DEFAULT '{}', artifacts_jsonb JSONB NOT NULL DEFAULT '[]'::jsonb,
+  beat_actor_entry_points JSONB NOT NULL DEFAULT '{}'::jsonb,
   PRIMARY KEY (world_id, branch_id, turn_seq, take_id, beat_index)
 );
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_seat_config (
   world_id TEXT NOT NULL, branch_id TEXT NOT NULL, actor_id TEXT NOT NULL,
   state_seq BIGINT NOT NULL,
-  seat_tier TEXT NOT NULL CHECK (seat_tier IN ('principal','ensemble_member','extra','parked')),
+  seat_tier TEXT NOT NULL CHECK (seat_tier IN ('principal','supporting','extra','parked')),
   ensemble_group_id TEXT,
   understudy_mode TEXT NOT NULL DEFAULT 'off' CHECK (understudy_mode IN ('off','mind','spirit','free')),
   cast_line_trusted BOOLEAN NOT NULL DEFAULT FALSE,
@@ -197,7 +199,8 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_seat_config (
   working_slots JSONB NOT NULL DEFAULT '[]'::jsonb, crystallized_at_state_seq BIGINT,
   speaker_color_oklch TEXT,
   deleted BOOLEAN NOT NULL DEFAULT FALSE,
-  PRIMARY KEY (world_id, branch_id, actor_id, state_seq)
+  spirit_hard_halt_triggers TEXT[] NOT NULL DEFAULT ARRAY['irreversible_financial','violence','oath_or_contract','secret_disclosure','relational_rupture'],
+  lived_elapsed_ms BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (world_id, branch_id, actor_id, state_seq)
 );
 
 ALTER TABLE rpe_v5.rpe_cast_seat_config ADD COLUMN IF NOT EXISTS speaker_color_oklch TEXT;
@@ -216,7 +219,10 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_episode (
   retention TEXT NOT NULL CHECK (retention IN ('ephemeral','standard','scar','oath','secret')),
   entity_refs TEXT[] NOT NULL DEFAULT '{}', place_id TEXT, struck_at_state_seq BIGINT,
   retcon_fence_id TEXT,
-  tsv_en TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', summary_md)) STORED
+  tsv_en TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', summary_md)) STORED,
+  retcon_disposition TEXT CHECK (retcon_disposition IN ('aligned','excised','permitted_character_error')), root_claim_id TEXT,
+  inferred_by_understudy BOOLEAN NOT NULL DEFAULT FALSE, source_artifact_id TEXT, enacted_by_self BOOLEAN NOT NULL DEFAULT FALSE,
+  portrayal_mode TEXT CHECK (portrayal_mode IS NULL OR portrayal_mode IN ('dedicated_agent','ensemble_group','direct_authorial','post_release_agent'))
 );
 CREATE INDEX IF NOT EXISTS rpe_episode_receipts_gin ON rpe_v5.rpe_cast_episode USING GIN (source_receipt_ids);
 CREATE INDEX IF NOT EXISTS rpe_episode_actor_state_idx ON rpe_v5.rpe_cast_episode (branch_id, actor_id, state_seq DESC);
@@ -754,7 +760,7 @@ function locked<T>(sql: Sql | TransactionSql, fn: (tx: TransactionSql) => Promis
   return "savepoint" in sql ? sql.savepoint(migrate) : sql.begin(migrate);
 }
 
-export async function ensureRpeV5Schema(sql: Sql | TransactionSql, options: { allowPendingV50Drop?: boolean } = {}): Promise<PgVectorProbeResult> {
+export async function ensureRpeV5Schema(sql: Sql | TransactionSql, options: { allowPendingV50Drop?: boolean; onSupportingMigration?: (count: number) => void } = {}): Promise<PgVectorProbeResult> {
   return locked(sql, async tx => {
     // v50 is rebuilt from the verified spool. A live v51 installation
     // migrates its persisted roles in the very same transaction as its DDL.
@@ -765,6 +771,11 @@ export async function ensureRpeV5Schema(sql: Sql | TransactionSql, options: { al
     await tx.unsafe(ddl).simple();
     await tx.unsafe(v52Ddl).simple();
     await tx.unsafe(v53Ddl).simple();
+    await tx.unsafe(v54Ddl).simple();
+    if (options.onSupportingMigration) {
+      const [r] = await tx`select current_setting('rpe.migrated_supporting_seats') as migrated limit 1`;
+      options.onSupportingMigration(Number(r.migrated));
+    }
     if (old.v51) await upgradeCampaignRoles(tx);
     await verifyTableLifecycleRegistry(tx,options);
     // RPH isolates a denied optional extension install in its own savepoint.

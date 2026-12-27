@@ -216,7 +216,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     // Promotion changes the member's seat tier before the standing conversation
     // is next ensured. Keep Understudy restrictions independent of that tier.
     const self=actor && await selfRow(c.sql,{...ref(c),actorId,asOfStateSeq:h.at});
-    const role=sessionRole==="Ensemble" && self && self.seatTier==="principal" ? "Principal Character" : sessionRole;
+    const role=sessionRole==="Ensemble" && self && (self.seatTier==="principal" || self.seatTier==="supporting" && !self.ensembleGroupId) ? "Principal Character" : sessionRole;
     const ceilings=[role,...helper?.parents ?? []];
     const authorize=(options:Parameters<typeof assertSeatToolAllowed>[2])=>{
       for (const seat of ceilings) assertSeatToolAllowed(seat,name,{...options,assigned:seat==="Co-GM"});
@@ -250,7 +250,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       const audience=actor ? "pov_actor" : role==="Author" ? "author_horizon" : role==="Workshop Architect"
         ? "workshop_architect" : role==="Assistant" ? undefined : "gm_steward";
       const dryRun=inspecting || q.dryRun || (role==="Assistant" && !call.approved);
-      authorize({actorId,who:actorId,member:!!self && self.seatTier==="ensemble_member",
+      authorize({actorId,who:actorId,member:!!self && self.seatTier==="supporting" && !!self.ensembleGroupId,
         audience,understudy:self ? self.understudyMode : undefined,writing:!dryRun,ownerApproved:call.approved});
       try {
         return await invokeVerb(inspecting ? c : await writable(),{...q,dryRun,...inspecting && {expectedHeadSeq:h.at}},
@@ -262,8 +262,8 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     }
     const line=actor && name==="write_reply";
     if (line && (!live || live.workflowId!=="line" || live.lineActorId!==actorId || live.writing!=="0" ||
-      sessionRole==="Ensemble" || !self || self.seatTier!=="principal" || !self.castLineTrusted)) denied();
-    authorize({ actorId,who:actorId,member:!!self && self.seatTier==="ensemble_member",...line && { workflow:"line" },targetActorId:typeof args.actorId==="string" ? args.actorId : undefined,
+      sessionRole==="Ensemble" || !self || (self.seatTier!=="principal" && self.seatTier!=="supporting") || !self.castLineTrusted)) denied();
+    authorize({ actorId,who:actorId,member:!!self && self.seatTier==="supporting" && !!self.ensembleGroupId,...line && { workflow:"line" },targetActorId:typeof args.actorId==="string" ? args.actorId : undefined,
       writing:!["chronicle_search","chronicle_span","world_graph_query","recall","canon_read","canon_check","epistemic_query","desk_read","macro_eval"].includes(name),
       ownerApproved:call.approved,veilOpen:c.viewer.veilPolicy==="open",trusted:!!self && self.castLineTrusted,understudy:self ? self.understudyMode : undefined });
     const run=async (method:string,path:string,input:Record<string,unknown>,extra:Record<string,string>={})=>{

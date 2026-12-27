@@ -244,7 +244,7 @@ async function preDraft(sql:Sql,plan:Deliberation,host:TurnHost) {
       });
     } catch (e) { if (e!==discard) throw e; }
   }
-  // Author chooses an unpinned Line. Offer only trusted principals in the
+  // Author chooses an unpinned Line. Offer only trusted principal and supporting seats in the
   // room, never a human whose mandate forbids supplying that line.
   const speakers=new Set<string>();
   if (plan.workflow==="line") {
@@ -255,7 +255,7 @@ async function preDraft(sql:Sql,plan:Deliberation,host:TurnHost) {
       const ids=candidates.map(p=>p.entityId);
       const rows=await sql`WITH ${lineage(sql,{worldId,branchId,asOfStateSeq:plan.stateSeq})}
         SELECT actor FROM unnest(${ids}::text[]) actor CROSS JOIN LATERAL (${seatRow(sql,sql`actor`)}) s
-        WHERE s.cast_line_trusted AND s.seat_tier='principal' LIMIT ${ids.length}`;
+        WHERE s.cast_line_trusted AND s.seat_tier in ('principal','supporting') LIMIT ${ids.length}`;
       for (const row of rows) speakers.add(row.actor);
     }
     if (!speakers.size) throw problem("line_review_required",409);
@@ -263,7 +263,7 @@ async function preDraft(sql:Sql,plan:Deliberation,host:TurnHost) {
   const eligible=cast.filter(p=>plan.workflow==="line" ? speakers.has(p.entityId) :
     (plan.alerts.has(p.entityId) || p.placeId && plan.places.includes(p.placeId) || plan.players.some(s=>s.seatId===p.entityId))
       && (!p.human || p.mode!=="spirit" || plan.players.some(s=>s.seatId===p.entityId))
-      && p.tier!=="parked" && (p.human ? p.mode!=="off" : p.tier==="principal" || p.tier==="ensemble_member" || plan.alerts.has(p.entityId)));
+      && p.tier!=="parked" && (p.human ? p.mode!=="off" : p.tier==="principal" || p.tier==="supporting" || plan.alerts.has(p.entityId)));
   const priority=(p:Participant)=>direct.has(p.entityId)?0:plan.alerts.has(p.entityId)?1:p.human?2:3;
   plan.active=eligible.sort((a,b)=>priority(a)-priority(b));
   const active=new Set(plan.active.map(p=>p.entityId));
@@ -303,7 +303,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   const parsed = parsedInput.newestInputMode==="directive" && !parsedInput.directive && !input.rawInput?.trim()
     ? {...parsedInput,directive:parsedInput.channels.proseGuidance} : parsedInput;
   const self = input.lineActorId && await getTier3Self(sql, { ...input, actorId: input.lineActorId });
-  let workflow = routeTurn(input, parsed, !!self && self.castLineTrusted && self.seatTier === "principal");
+  let workflow = routeTurn(input, parsed, !!self && self.castLineTrusted && (self.seatTier === "principal" || self.seatTier === "supporting"));
   let ruling = workflow === "ruling";
   const delta = ruling ? 0 : (input.advanceMs ?? 0) * rate;
   if (!Number.isFinite(delta) || delta < 0) throw problem("schema_invalid");

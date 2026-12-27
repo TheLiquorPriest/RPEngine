@@ -2,7 +2,7 @@
 import type { TransactionSql } from "postgres";
 import { json, problem, receipt, storedBeats, witness, type Data, type TakeState, type Schedule, type TakeRef } from "../phase-a/store";
 import { flightLog } from "../../kernel/log";
-import { invokeBlueprintVerb } from "../../blueprints";
+import { invokeBlueprintVerb, packV54 } from "../../blueprints";
 import { storyTimeCut } from "../../kernel/cow";
 import { commitKernelMutation } from "../../kernel/cow/write";
 import type { EntityState } from "../../kernel/cow/read";
@@ -13,7 +13,7 @@ import { includeAccountOwners,localCalendars,readBlueprintMounts,readBlueprintCo
 import { blueprintRows, captureBlueprintDeltas } from "../../kernel/cow/projections";
 import { effective, readCut } from "../../kernel/cow/read";
 import { mutate } from "../../kernel/cow/write";
-import { cascade } from "../blueprints";
+import { cascade, scheduledEvents, schedulesFor } from "../blueprints";
 
 // A declarative schedule can carry its own posting instead of naming an installed hook.
 // Admit the posting and its period key as one reversible cut, including inherited preimages.
@@ -45,90 +45,39 @@ export async function settleHooks(tx:TransactionSql,ref:TakeRef,state:TakeState,
   const ids=new Set([...state.changedEntities ?? [],...schedules.map(s=>s.entityId)]);
   let ticks=0;
   for (const job of schedules) {
-    if (job.blueprintId === "castlife") continue;
     const m=mounts.find(m=>m.blueprintId===job.blueprintId);
+    if (m && schedulesFor(m,true).some(s=>s.scheduleId===job.scheduleId)) continue;
     if (!m) ticks+=await post(tx,ref,realityId,endClock,job);
     else if (active.includes(m) && m.bundle?.hooks.some(h=>h.scheduleId===job.scheduleId)) {
-      events.push({type:"onClockTick",scheduleId:job.scheduleId,entityId:job.entityId,periodKey:job.periodKey,data:job.changes});
+      events.push({blueprintId:job.blueprintId,type:"onClockTick",scheduleId:job.scheduleId,entityId:job.entityId,periodKey:job.periodKey,data:job.changes});
     }
   }
   const cut=await readCut(tx,scope);
   // Calendar guests own the projection and pay cycle. Select observers and payees
   // in the same cut so their derived events can post in this one savepoint.
-  if (endClock>startClock && active.some(m=>m.blueprintId==="calendar-culture")) {
+  const drivers=active.flatMap(m=>packV54(m.bundle).clockBoundaryDriver ?? []);
+  if (endClock>startClock && drivers.length) {
     const days=await localCalendars(tx,cut,startClock,endClock,201,
-      events.filter(e=>e.scheduleId==="calendar_day").map(e=>e.entityId!));
+      events.filter(e=>drivers.some(d=>d.scheduleId===e.scheduleId)).map(e=>e.entityId!),active);
     if (days.length>200) throw new RangeError("Too many local calendars for one settlement");
-    for (const {entityId,config:calendar,day} of days) {
+    for (const {entityId,config,day,driver} of days) {
       ids.add(entityId);
-      for (const id of [...calendar.paydayEntityIds ?? [],...calendar.observerEntityIds ?? []]) ids.add(id);
-      if (!events.some(e=>e.entityId===entityId && e.scheduleId==="calendar_day"))
-        events.push({type:"onClockTick",scheduleId:"calendar_day",entityId,periodKey:"day-"+day,
+      for (const field of driver.participantListFields) for (const id of config[field] ?? []) ids.add(id);
+      if (!events.some(e=>e.blueprintId===driver.blueprintId && e.entityId===entityId && e.scheduleId===driver.scheduleId))
+        events.push({blueprintId:driver.blueprintId,type:"onClockTick",scheduleId:driver.scheduleId,entityId,periodKey:"day-"+day,
           data:{fromClockMs:startClock,toClockMs:endClock}});
     }
   }
-  if (events.some(e=>e.scheduleId==="payday_1_15" || e.scheduleId==="calendar_day")) {
-    await includeAccountOwners(tx,cut,ids);
-  }
-  const startDay = Math.floor(startClock/86400000), endDay = Math.floor(endClock/86400000);
-  if (endDay > startDay && active.some(m=>m.blueprintId==="vehicles" && m.granularity==="simulation")) {
-    const vehicles = await tx`select v.target_entity_id as entity_id,v.owner_entity_id
-      from (${blueprintRows(tx,cut,"record",{blueprintId:"vehicles",componentId:"fleet_records"})}) v
-      join (${effective(tx,cut)}) e on e.entity_id=v.target_entity_id
-      where not e.deleted and e.kind='vehicle' and e.state_json->>'aliveOrIntact'='true'
-        and v.status_key in ('parked','in_transit')
-      order by v.target_entity_id limit 201`;
-    for (const {entity_id:entityId,owner_entity_id:owner} of vehicles) {
-      ids.add(entityId);
-      if (owner) ids.add(owner);
-      if (!events.some(e=>e.entityId===entityId && e.scheduleId==="vehicle_daily"))
-        events.push({type:"onClockTick",scheduleId:"vehicle_daily",entityId,periodKey:"day-"+endDay,
-          data:{elapsedDays:endDay-startDay}});
-    }
-  }
-  const hour=Math.floor(endClock/3600000), crossedHour=hour!==Math.floor(startClock/3600000);
-  function schedule(entityId:string,scheduleId:string,times:number[]) {
-    const due=times.filter(t=>t>startClock && t<=endClock);
-    if (!crossedHour && !due.length) return;
-    ids.add(entityId);
-    if (!events.some(e=>e.entityId===entityId && e.scheduleId===scheduleId))
-      events.push({type:"onClockTick",scheduleId,entityId,periodKey:due.length ? "at-"+Math.max(...due) : "hour-"+hour});
-  }
-  if (endClock>startClock && active.some(m=>m.blueprintId==="weather")) {
-    const regions=await tx`select place_id,data_jsonb from
-      (${blueprintRows(tx,cut,"record",{blueprintId:"weather",componentId:"region_weather"})}) p
-      order by place_id limit 201`;
-    if (regions.length>200) throw new RangeError("Too many weather regions for one settlement");
-    for (const {place_id:place,data_jsonb:weather} of regions)
-      schedule(place,"weather_step",[...weather.stagedCourse.map((s:{atClockMs:number})=>s.atClockMs),
-        weather.abnormalOverride?.expiresAtClockMs ?? Infinity]);
-  }
-  // First-party period handlers page the actor's records. A single event
-  // covers the elapsed interval, including skips that cross several deadlines.
-  for (const m of active) {
-    const schedules=new Set(m.bundle!.hooks.filter(h=>h.event==="onPeriodTick" && h.scheduleId &&
-      ["property_upkeep","endeavor_progress","commitment_deadline"].includes(h.scheduleId)).map(h=>h.scheduleId!));
-    if (!schedules.size) continue;
-    const owners=await tx`select distinct owner_entity_id from
-      (${blueprintRows(tx,cut,"record",{blueprintId:m.blueprintId})}) r
-      where not deleted and owner_entity_id is not null
-        and coalesce(status_key,'') not in ('cancelled','expired','fulfilled','completed','closed','archived')
-      order by owner_entity_id limit 201`;
-    if (owners.length>200) throw new RangeError("Too many scheduled owners for one settlement");
-    for (const {owner_entity_id:entityId} of owners) for (const scheduleId of schedules) {
-      if (events.some(e=>e.entityId===entityId && e.scheduleId===scheduleId)) continue;
-      ids.add(entityId);
-      events.push({type:"onClockTick",scheduleId,entityId,periodKey:"turn-"+ref.turnSeq+"-"+endClock,
-        data:{fromClockMs:startClock,toClockMs:endClock,elapsedDays:endDay-startDay}});
-    }
-  }
-  // Combat's onTurnClose guest selects active encounters through its own indexed cursor.
+  const places=await scheduledEvents(tx,cut,active,events,ids,startClock,endClock,ref.turnSeq,false);
+  if (events.some(e=>e.scheduleId)) await includeAccountOwners(tx,cut,ids,active);
   if (active.some(m=>m.bundle!.hooks.some(h=>h.event==="onTurnClose"))) events.push({type:"onTurnClose"});
   if (events.length) {
-    const places=events.filter(e=>e.scheduleId==="weather_step").map(e=>e.entityId!);
-    if (places.length) {
+    for (const m of active) for (const s of schedulesFor(m,false)) if (s.entitySelector==="place")
+      for (const e of events) if (e.blueprintId===m.blueprintId && e.scheduleId===s.scheduleId && e.entityId) places.add(e.entityId);
+    if (places.size) {
       const occupants=await tx`select entity_id from (${effective(tx,cut)}) e where not deleted and kind='person'
-        and place_id=any(${places}::text[]) order by entity_id limit 201`;
+        and place_id=any(${[...places]}::text[]) order by entity_id limit 201`;
+      if (occupants.length>200) throw new RangeError("Too many place occupants for one settlement");
       for (const row of occupants) ids.add(row.entity_id);
     }
     const result=await cascade(tx,{...scope,actorSeat:"Clerk",clockMs:endClock,events,entityIds:[...ids]},executor,active);
@@ -157,14 +106,16 @@ interface Specification extends Detail {
   promiseReceiptId?:string;
   priorPostingReceiptId?:string;
 }
-export interface PromiseFiling {
-  promiseId:string; kind:"inventory_currency"|"spatial_travel"|"entity_detail"|"clock_obligation"|"consequence_ruling";
+import { validatePromiseHorizon, type PromiseDraft } from "../../kernel/promises";
+export interface PromiseFiling extends Pick<PromiseDraft,"kind"|"realityId"|"horizonTier"|"dueClockMs"|"triggerConditionMd"|"offscreenSpec"> {
+  promiseId:string;
   publicTitle:string; beatIndex:number; canonicalTargetId?:string; reconciliationUnitKey?:string;
   dependsOnIds?:string[]; affectedWorkspaceIds?:string[]; witnessSeatIds?:string[];
   sovereigntyPole:"cold_entropy"|"plausible_drama"|"story_defined"; spec:Specification;
 }
 
 export async function filePromise(tx:TransactionSql,ref:TakeRef,item:PromiseFiling) {
+  validatePromiseHorizon(item);
   if ((item.spec.posting || item.spec.preReleasePlan?.posting || item.spec.releasedProse?.posting) &&
       !item.reconciliationUnitKey?.trim()) throw problem("missing_reconciliation_unit",409);
   if (!item.promiseId || !item.publicTitle.trim() || item.dependsOnIds?.includes(item.promiseId)) throw problem("invalid_promise");
@@ -173,15 +124,18 @@ export async function filePromise(tx:TransactionSql,ref:TakeRef,item:PromiseFili
   const inserted=await tx`insert into rpe_v5.rpe_promise_ledger as prior
     (world_id,branch_id,promise_id,state_seq,reality_id,literary_turn_seq,take_id,beat_index,path_epoch,kind,status,
       canonical_target_id,reconciliation_unit_key,depends_on_ids,public_title,spec_jsonb,sovereignty_pole,sovereignty_snapshot,
-      affected_workspace_ids,witness_seat_ids,created_at)
+      affected_workspace_ids,witness_seat_ids,created_at,horizon_tier,due_clock_ms,trigger_condition_md,offscreen_spec_jsonb)
     select b.world_id,b.branch_id,${item.promiseId},b.head_seq,b.active_reality_id,t.turn_seq,t.active_take_id,${item.beatIndex},
       t.path_epoch,${item.kind},'promised',${item.canonicalTargetId ?? null},${item.reconciliationUnitKey ?? null},
       ${item.dependsOnIds ?? []},${item.publicTitle},${json(tx,item.spec)},${item.sovereigntyPole},b.sovereignty_profile,
-      ${item.affectedWorkspaceIds ?? []},${item.witnessSeatIds ?? []},${Date.now()}
+      ${item.affectedWorkspaceIds ?? []},${item.witnessSeatIds ?? []},${Date.now()},${item.horizonTier ?? "turn"},
+      ${item.dueClockMs ?? null},${item.triggerConditionMd ?? null},${item.offscreenSpec ? json(tx,item.offscreenSpec) : null}
     from rpe_v5.rpe_branch b join rpe_v5.rpe_chronicle_turn t using(world_id,branch_id)
     where b.world_id=${ref.worldId} and b.branch_id=${ref.branchId} and t.turn_seq=${ref.turnSeq} and t.active_take_id=${ref.takeId}
+      ${item.realityId!==undefined ? tx`and b.active_reality_id=${item.realityId}` : tx``} limit 1
     ON CONFLICT (world_id,branch_id,promise_id,state_seq) DO UPDATE SET
-      reality_id=excluded.reality_id,beat_index=excluded.beat_index,kind=excluded.kind,status=excluded.status,
+      horizon_tier=excluded.horizon_tier,due_clock_ms=excluded.due_clock_ms,trigger_condition_md=excluded.trigger_condition_md,
+      offscreen_spec_jsonb=excluded.offscreen_spec_jsonb,reality_id=excluded.reality_id,beat_index=excluded.beat_index,kind=excluded.kind,status=excluded.status,
       canonical_target_id=excluded.canonical_target_id,reconciliation_unit_key=excluded.reconciliation_unit_key,
       depends_on_ids=excluded.depends_on_ids,public_title=excluded.public_title,
       spec_jsonb=case when prior.reconciliation_unit_key=excluded.reconciliation_unit_key
@@ -191,7 +145,7 @@ export async function filePromise(tx:TransactionSql,ref:TakeRef,item:PromiseFili
       affected_workspace_ids=excluded.affected_workspace_ids,witness_seat_ids=excluded.witness_seat_ids,
       patches_jsonb=excluded.patches_jsonb,prose_additions_md=excluded.prose_additions_md,
       landed_otherwise_jsonb=null,settled_at_state_seq=null,deleted=false,created_at=excluded.created_at
-    where prior.literary_turn_seq=excluded.literary_turn_seq and prior.take_id=excluded.take_id
+    where prior.reality_id=excluded.reality_id and prior.literary_turn_seq=excluded.literary_turn_seq and prior.take_id=excluded.take_id
       and prior.path_epoch=excluded.path_epoch and prior.status='promised'`;
   if (!inserted.count) throw problem("head_seq_conflict",409);
   flightLog.info({...ref,area:"turn",event:"promise.opened",message:"World detail filed",data:{promiseId:item.promiseId}});
@@ -277,17 +231,19 @@ async function delivery(tx:TransactionSql,ref:TakeRef,state:TakeState,p:Pending,
       if (!p.reconciliation_unit_key) throw problem("missing_reconciliation_unit",409);
       if (!executor) throw problem("blueprint_executor_unavailable",503);
       let args=detail.posting.args;
-      if (detail.posting.blueprintId==="oaths-quests" && args && typeof args==="object") {
+      if (args && typeof args==="object") {
         const [mount]=await readBlueprintMounts(tx,{...scope,blueprintId:detail.posting.blueprintId});
         const schema=mount?.bundle?.verbs.find(v=>v.name===detail.posting?.verb)?.inputSchema;
-        const declares=(s:Record<string,unknown>):boolean=>{
+        const declares=(s:Record<string,unknown>,field:string):boolean=>{
           const variants=s.anyOf ?? s.oneOf;
-          return Object.hasOwn(s.properties ?? {},"storyPromiseId") ||
-            Array.isArray(variants) && variants.some(v=>v && typeof v==="object" && declares(v));
+          return Object.hasOwn(s.properties ?? {},field) ||
+            Array.isArray(variants) && variants.some(v=>v && typeof v==="object" && declares(v,field));
         };
-        if (schema && declares(schema)) {
-          if ("storyPromiseId" in args && args.storyPromiseId!==p.promise_id) throw problem("promise_posting_conflict",409);
-          args={...args,storyPromiseId:p.promise_id};
+        for (const b of packV54(mount?.bundle).promiseBindings ?? []) {
+          const field=b.linkField;
+          if (!field || !b.promiseKinds.includes(p.kind) || !schema || !declares(schema,field)) continue;
+          if (Object.hasOwn(args as object,field) && (args as Data)[field]!==p.promise_id) throw problem("promise_posting_conflict",409);
+          args={...args as object,[field]:p.promise_id};
         }
       }
       const result=await invokeBlueprintVerb(tx,{...scope,blueprintId:detail.posting.blueprintId,
@@ -350,7 +306,8 @@ export async function reconcile(tx:TransactionSql,ref:TakeRef & {pathEpoch:numbe
       order by p.promise_id,l.hop desc,p.state_seq desc)
     select p.*,b.prose_literal,b.receipt_ids,b.place_id from current p
       left join (${storedBeats(tx,ref,ref.turnSeq,ref.takeId)}) b on b.beat_index=p.beat_index
-      where not p.deleted and p.status in ('promised','claimed')
+      where not p.deleted and p.status in ('promised','claimed') and p.reality_id=${state.realityId}
+        and p.kind<>'offscreen_character_beat' and p.horizon_tier='turn' and (p.due_clock_ms is null or p.due_clock_ms<=${state.endClock})
         ${last ? tx`and (p.beat_index,p.promise_id)>(${last.beat_index},${last.promise_id})` : tx``}
         order by p.beat_index,p.promise_id limit 100`;
     rows.push(...page);
@@ -369,7 +326,7 @@ export async function reconcile(tx:TransactionSql,ref:TakeRef & {pathEpoch:numbe
       or (p.literary_turn_seq=${ref.turnSeq} and p.canonical_target_id=any(${rows.flatMap(p=>p.canonical_target_id ?? [])}::text[]))
     order by p.promise_id,l.hop desc,p.state_seq desc)
     select promise_id,reconciliation_unit_key,case when literary_turn_seq=${ref.turnSeq} then canonical_target_id end canonical_target_id from current
-      where not deleted and status in ('settled','landed_otherwise') and promise_id>${last?.promise_id ?? ""}
+      where not deleted and reality_id=${state.realityId} and status in ('settled','landed_otherwise') and promise_id>${last?.promise_id ?? ""}
       order by promise_id limit 100`;
     settled.push(...page);
     if (page.length<100) break;
