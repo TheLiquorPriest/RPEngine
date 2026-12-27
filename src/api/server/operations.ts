@@ -18,6 +18,7 @@ import { blueprints } from "../routes/blueprints-upgrade";
 import { atlasCaseboardRoutes } from "../routes/atlas-caseboard";
 import { hamfastRoutes, branchPov } from "../routes/v53-hamfast";
 import { catalogRoute, protectEffort } from "../actions";
+import { effortDocument } from "../actions/actions";
 import { artifactRoutes } from "../routes/artifacts";
 import { promiseRoutes } from "../routes/promises";
 import { windowsWorkspaceRoutes } from "../routes/windows-workspace";
@@ -41,17 +42,17 @@ export interface RpeV5ServiceHooks {
 }
 
 const request = obj({ db: str(), path: str(), method: str(), params: map(str()), input: map(unknown()),
-  workspace:opt(str()), viewer: map(unknown()), w: str(), b: str(), session: opt(str()) });
+  workspace:opt(str()), dataDir:opt(str()), viewer: map(unknown()), w: str(), b: str(), session: opt(str()) });
 function declare(plane: "worker-actor" | "worker-terminal") {
   return defineAsyncOp({
     name: "api." + plane, plane, inputSchema: request, moduleUrl: import.meta.url,
     memoryBudgetMiB: 128, timeoutMs: 30000, maxInputBytes: 256 * 1024,
-    async fn(ctx, { db, path, method, params, viewer, w, b, input, session, workspace }) {
+    async fn(ctx, { db, path, method, params, viewer, w, b, input, session, workspace, dataDir }) {
       const route = routes.find(r => r.path === path && r.method === method) ?? missing();
       const batch = plane === "worker-terminal" && route.path === world + "/macros/evaluate";
       if (!batch && "worker-" + route.plane !== plane) invalid();
       await using sql = createPostgresPool(db, { max: 1 });
-      return await route.run({ sql,workspace,connectionUrl:db,supervisor:{ dispatch:ctx.dispatch },params, w, b, signal: ctx.signal, viewer: viewer as unknown as Viewer, session }, route.parse(input));
+      return await route.run({ sql,workspace,dataDir,connectionUrl:db,supervisor:{ dispatch:ctx.dispatch },params, w, b, signal: ctx.signal, viewer: viewer as unknown as Viewer, session }, route.parse(input));
     },
   });
 }
@@ -101,11 +102,16 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
   const { path, method, plane } = route;
   if (path===branch+"/turns/send" && raw.role==="understudy")
     throw new ApiFault("player_agency_violation","A player must choose their own action.");
-  if (method!=="GET" && (path.startsWith("/guidance/") || path.startsWith("/files/") || path.endsWith("/cast/:actorId/settings")))
-    protectEffort(raw);
+  if (method!=="GET" && (path.startsWith("/guidance/") || path.startsWith("/files/") || path.endsWith("/cast/:actorId/settings"))) {
+    // A complete editor save can legitimately echo the existing effort.
+    // Only the YAML writer can compare that value with its locked preimage.
+    const {content,...metadata}=raw;
+    const yaml=typeof raw.path==="string" && effortDocument(raw.path);
+    protectEffort(yaml ? metadata : raw);
+  }
   const input = upload ? {} : route.parse(raw) as Record<string, unknown>;
   const w = params.worldId ?? viewer.worldId ?? String(input.worldId ?? key()), b = branchKey(w, params.branchId ?? viewer.branchId ?? String(input.branchId ?? "main"));
-  const c: Context = { sql: daemon.pg.sql,connectionUrl:daemon.pg.connectionUrl,supervisor,owner:{dataDir,daemon,kernel:supervisor,providers,...events}, w, b, viewer, params, signal, runSync: supervisor.runSync.bind(supervisor),
+  const c: Context = { sql: daemon.pg.sql,connectionUrl:daemon.pg.connectionUrl,dataDir,supervisor,owner:{dataDir,daemon,kernel:supervisor,providers,...events}, w, b, viewer, params, signal, runSync: supervisor.runSync.bind(supervisor),
     embedQuery: services.embedQuery ?? providers.embedding?.embedQuery,
     macroBatch(ask) {
       return supervisor.dispatch(apiTerminal, {
@@ -145,7 +151,7 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
   try {
     const handBack=path===branch+"/live/hand-back" ? bindHandBack(c) : undefined;
     const dispatchWorker = (payload: Record<string, unknown>) => supervisor.dispatch(plane === "terminal" ? apiTerminal : apiActor,
-      { db: daemon.pg.connectionUrl, method, path, params, input: payload, workspace:providers.workspace, w, b, viewer: { ...viewer }, session: c.session },
+      { db: daemon.pg.connectionUrl, method, path, params, input: payload, workspace:providers.workspace, dataDir, w, b, viewer: { ...viewer }, session: c.session },
       { actorKey: b, signal });
     const result = plane === "main" || plane === "blueprint" ? await route.run(c,input) :
       method === "DELETE" && path === branch + "/turns/:turnSeq"

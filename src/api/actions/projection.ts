@@ -1,15 +1,16 @@
 // CORE §16.3. Project only character-facing arguments. The server injects
 // identity into the matching closed schema arm after verifying membership.
-import { bool, type Schema } from "@earendil-works/pi-schema";
+import { arr, bool, int, lit, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import { castText, auditCharacterMembrane } from "../../guidance/world";
 import { storedSeat } from "../../minds/tiers/seat";
 import { readState } from "../../kernel/cow/read";
-import { povIdentities } from "../server/blueprint";
-import { denied, head, id, seq } from "../server/wire";
+import { isInspection, povIdentities } from "../server/blueprint";
+import { denied, head, id, label, seq } from "../server/wire";
 import { roles, type Args, type Scope } from "./actions";
 import type { verbs } from "./blueprints";
 
 const hidden=new Set(["expectedHeadSeq","realityId","asActorId","blueprintId","dryRun","headSeq","asOfStateSeq",
+  "concealed","seatTier","understudyMode","veilOpen","veilState","beatIndex","actingCharacterId",
   "asOfTurnSeq","actorSeat","receiptId","turnSeq","stateSeq","beforeAfterDiff","undo","branchId","worldId","approvalPolicy","actor_seat","legacyV4","privateBackstory","playerPersona","player_persona"]);
 export const isCast=(s:Scope)=>s.role && roles[s.role]==="pov_actor";
 export function characterView(value:unknown):unknown {
@@ -19,44 +20,67 @@ export function characterView(value:unknown):unknown {
   return Object.fromEntries(Object.entries(value).filter(([k])=>!hidden.has(k)).map(([k,v])=>[k,characterView(v)]));
 }
 export function characterWords(text:string,fallback:string) {
-  const words=castText(text) || castText(fallback.replaceAll("_"," ")) || castText(fallback);
-  const audit=auditCharacterMembrane(words);
-  if (audit.fourthWallHits.length || audit.foreignPersonaHits.length || audit.unexpandedMacros.length) denied();
-  return words;
+  for (const candidate of [text,fallback.replaceAll("_"," ")]) {
+    const words=castText(candidate);
+    const audit=auditCharacterMembrane(words);
+    if (words && !audit.fourthWallHits.length && !audit.foreignPersonaHits.length && !audit.unexpandedMacros.length) return words;
+  }
+  return "Action";
 }
-function project(schema:Args,omit:Set<string>,add:Args,cast:boolean,root=true):Args {
+function project(schema:Args,omit:Set<string>,add:Args,cast:boolean,root=true,trial=false):Args {
   const next={...schema};
-  for (const key of ["oneOf","anyOf","allOf"]) if (Array.isArray(schema[key]))
-    next[key]=schema[key].map(arm=>project(arm,omit,add,cast,root));
-  if (schema.properties && typeof schema.properties==="object") {
+  const unions=["oneOf","anyOf","allOf"].filter(key=>Array.isArray(schema[key]));
+  for (const key of unions) next[key]=(schema[key] as Args[]).map(arm=>project(arm,omit,add,cast,root,trial));
+  if (schema.properties && typeof schema.properties==="object" || root && !unions.length && schema.type==="object") {
     const kept=(k:string)=>!omit.has(k) && (!cast || !hidden.has(k));
-    next.properties={...Object.fromEntries(Object.entries(schema.properties).filter(([k])=>kept(k))
+    next.properties={...Object.fromEntries(Object.entries(schema.properties ?? {}).filter(([k])=>kept(k))
       .map(([k,v])=>[k,cast ? project(v,new Set(),{},true,false):v])),...root && add};
-    if (Array.isArray(schema.required)) next.required=schema.required.filter(kept);
+    const required=Array.isArray(schema.required) ? schema.required.filter(kept) : [];
+    if (root && trial) required.push("dryRun");
+    if (required.length || schema.required) next.required=required;
+    if (root) next.additionalProperties=false;
   }
   if (cast && schema.items && typeof schema.items==="object") next.items=project(schema.items as Args,new Set(),{},true,false);
-  if (cast) for (const k of ["title","description"]) if (typeof schema[k]==="string") next[k]=castText(schema[k]);
+  if (cast) for (const k of ["title","description"]) if (typeof schema[k]==="string") {
+    const words=castText(schema[k]);
+    if (words) next[k]=words;
+    else delete next[k];
+  }
   return next;
 }
 export const castSchema=(schema:Schema)=>project(schema as Args,new Set(),{},true) as Schema;
-// A session has a single transport schema even when its standing actors
-// have different ceilings. Leave room for the server-bound controls in
-// every root variant. Invocation still validates the exact seat schema.
-export function sessionSchema(schema:Schema):Schema {
-  const next:Args={...schema,additionalProperties:true};
-  for (const k of ["oneOf","anyOf","allOf"]) if (Array.isArray(next[k]))
-    next[k]=next[k].map(sessionSchema);
-  return next as Schema;
+// The transport validates a union. Its arms overlap (notably solo and
+// Ensemble), so oneOf would reject legitimate calls. The host then validates
+// the actual caller's closed arm before supplying any trusted fields.
+export function sessionSchema(schemas:readonly Args[]) {
+  const arms:Args[]=[];
+  for (const schema of schemas) if (!arms.some(arm=>Bun.deepEquals(arm,schema))) arms.push(schema);
+  return arms.length===1 ? arms[0] : {type:"object",anyOf:arms};
+}
+// These are the inline host parameters audited in the waking preview.
+export const castInline={
+  recall:obj({query:label,entityRefs:opt(arr(id)),limit:opt(int({minimum:1,maximum:8}))}),
+  canon_read:obj({slug:id}),
+  desk_read:obj({docPath:label}),
+  desk_write:obj({docPath:label,contentMd:str()}),
+  cast_objection:obj({reason:label}),
+  write_reply:obj({content:str({pattern:"\\S"})}),
+};
+export function inlineMembraneKeys(schema:Schema) {
+  return Object.keys((schema as Args).properties ?? {}).filter(k=>hidden.has(k) || k==="actorId");
 }
 export function checkCharacterInput(args:Args) {
-  if (Object.keys(args).some(k=>hidden.has(k))) denied();
+  if (Object.keys(args).some(k=>hidden.has(k) && k!=="actingCharacterId")) denied();
 }
 export type Target=ReturnType<typeof verbs>[number];
 export function verbSchema(s:Scope,{v}:Target) {
   const pov=v.audience==="pov_actor",cast=!!isCast(s);
-  const add=cast ? s.role==="Ensemble" ? {actingCharacterId:id}:{} :
-    {expectedHeadSeq:seq,realityId:id,dryRun:bool(),...pov && {actingAsOfficeId:id,...s.role!=="Author" && {asActorId:id}}};
-  return project(v.inputSchema,new Set(pov ? povIdentities : []),add,cast) as Schema<Args>;
+  const author=s.role==="Author";
+  const add={...pov && {actingAsOfficeId:id},...cast ?
+    s.role==="Ensemble" && {actingCharacterId:id} :
+    {expectedHeadSeq:seq,realityId:id,dryRun:author ? lit(true) : bool(),...pov && {asActorId:id}}};
+  const bound=new Set(["actingCharacterId","actingAsOfficeId","asActorId","dryRun","expectedHeadSeq","realityId",...pov ? povIdentities : []]);
+  return project(v.inputSchema,bound,add,cast,true,author && !isInspection(v)) as Schema<Args>;
 }
 
 export async function asCharacter(s:Scope,actingCharacterId?:string) {

@@ -365,12 +365,13 @@ export async function invoke(c:Context,q:Invocation,access:{role?:SeatRole; owne
   if (access.expectedPolicy && access.expectedPolicy!==policy) conflict();
   let args={...q.args};
   const inspection=isInspection(spec);
+  const previewOnly=inspection || q.dryRun===true;
+  if (access.role==="Author" && !previewOnly) denied();
   if (q.asActorId) {
-    if (restricted || audience!=="pov_actor" || !canDelegatePov(access.role)) denied();
+    if (restricted || audience!=="pov_actor" || !canDelegatePov(access.role,previewOnly)) denied();
     const person=await readState(c.sql,cut,q.asActorId);
     if (person?.kind!=="person" || person.standing==="retired" || person.attributes?.retired===true) missing();
   }
-  if (access.role==="Author" && !inspection && !q.dryRun && audience!=="author_horizon") denied();
   const actor=audience==="pov_actor" ? q.asActorId ?? await pov(c,cut) ?? denied() : undefined;
   const office=q.actingAsOfficeId ?? args.actingAsOfficeId;
   if (office!==undefined && (typeof office!=="string" || !office || !actor ||

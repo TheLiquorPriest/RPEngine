@@ -22,9 +22,28 @@ function artifact(r: Row): Artifact {
     visibleToEntityIds:r.visible_to_entity_ids, concealed:r.concealed, payload:r.payload_jsonb,
     tombstoned:r.tombstoned, createdAt:Number(r.created_at) };
 }
-function visible(sql:Database,q:Visibility) {
-  if (q.povEntityId) return sql`(not a.concealed or a.visible_to_entity_ids ? ${q.povEntityId})`;
-  return q.veilState==="down" || q.povEntityId != null ? sql`not a.concealed` : sql`true`;
+function visible(sql:Database,c:Cut,q:Visibility) {
+  if (q.veilState==="open" && !q.povEntityId) return sql`true`;
+  const seat=q.povEntityId ?? "";
+  // Match the entity membrane at this same CoW cut, before either search or
+  // pagination. Both references must resolve, including on inherited takes.
+  return sql`((not a.concealed and jsonb_array_length(a.visible_to_entity_ids)=0
+      or (${!!seat} and a.visible_to_entity_ids ? ${seat}))
+    and not exists (
+      select from (values (a.place_id),(a.container_entity_id)) ref(id)
+      where ref.id is not null and not exists (
+        select from (${effective(sql,c)}) e
+        left join (${effective(sql,c,false,seat)}) me on not me.deleted and me.kind='person' and me.state_seq<=${c.seq}
+        where e.entity_id=ref.id and not e.deleted and e.standing<>'retired' and e.state_seq<=${c.seq}
+          and (e.entity_id=${seat} or e.state_json#>'{attributes,visibleToEntityIds}' ? ${seat}
+            or e.state_json#>'{attributes,knownBySeatIds}' ? ${seat}
+            or (e.state_json#>>'{attributes,concealed}' is distinct from 'true'
+              and (e.state_json#>>'{attributes,public}'='true' or (e.kind='place' and
+                (me.place_id=e.entity_id or me.state_json#>'{attributes,cellsSeen}' ? e.entity_id
+                  or e.state_json#>'{attributes,visitedBySeatIds}' ? ${seat})))))
+          and (e.kind<>'place' or me.place_id=e.entity_id or e.state_json#>>'{attributes,cellId}' is null
+            or me.state_json#>'{attributes,cellsSeen}' ? (e.state_json#>>'{attributes,cellId}'))
+      )))`;
 }
 // Head pointers are derived and absent on import. The indexed revision seek
 // works for imported and frozen slices as well as current local revisions.
@@ -44,7 +63,7 @@ function candidates(sql:Database,c:Cut) {
 export async function listDiegeticArtifacts(sql:Database,q:ArtifactQuery) {
   const c=await readCut(sql,q), limit=pageSize(q.limit);
   const rows=await sql`with slices as materialized (${lineage(sql,c)})
-    select a.* ${candidates(sql,c)} and a.reality_id=${c.realityId} and ${visible(sql,q)}
+    select a.* ${candidates(sql,c)} and a.reality_id=${c.realityId} and ${visible(sql,c,q)}
       and a.artifact_id>${q.cursor ?? ""}
       ${q.placeId ? sql`and a.place_id=${q.placeId}` : sql``}
       ${q.containerEntityId ? sql`and a.container_entity_id=${q.containerEntityId}` : sql``}
@@ -55,13 +74,15 @@ export async function listDiegeticArtifacts(sql:Database,q:ArtifactQuery) {
   return { items,nextCursor:rows.length>limit ? items.at(-1)!.artifactId : null,
     asOfStateSeq:c.seq,asOfTurnSeq:c.asOfTurnSeq,realityId:c.realityId };
 }
-export async function artifactAt(sql:Database,c:Cut,artifactId:string,viewer:Visibility={}) {
+export async function artifactAt(sql:Database,c:Cut,artifactId:string,viewer:Visibility={veilState:"open"}) {
   const [r]=await sql`with slices as (${lineage(sql,c)}) select a.* from
-    (${latest(sql,c,sql`${c.realityId}`,sql`${artifactId}`)}) a where not a.tombstoned and ${visible(sql,viewer)} limit 1`;
+    (${latest(sql,c,sql`${c.realityId}`,sql`${artifactId}`)}) a where not a.tombstoned and ${visible(sql,c,viewer)} limit 1`;
   return r ? artifact(r) : undefined;
 }
 export async function getDiegeticArtifact(sql:Database,q:Scope & Visibility & {artifactId:string}) {
-  return artifactAt(sql,await readCut(sql,q),q.artifactId,q);
+  // Owner writes check existence against the unprojected preimage.
+  const preimage=q.veilState===undefined && q.povEntityId===undefined && "callerRole" in q && q.callerRole==="owner";
+  return artifactAt(sql,await readCut(sql,q),q.artifactId,preimage ? undefined : q);
 }
 export async function appendArtifact(tx:TransactionSql,c:Cut,a:Artifact):Promise<Artifact> {
   await tx`insert into rpe_v5.rpe_diegetic_artifact

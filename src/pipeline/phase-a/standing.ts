@@ -63,6 +63,7 @@ export async function resolveSeat(sql:Sql,options:RphHostOptions,actor:string,pe
   if (tools.includes("tool_search")) {
     const mounted=await standingActions(options,roles[role]);
     for (const name of mounted) {
+      if (name==="cast_mind.recall" && tools.includes("recall")) continue;
       if ((name.startsWith("bp.") || name.startsWith("blueprints.")) && !spec.tools.includes("bp_invoke")) continue;
       tools.push(name);
     }

@@ -23,6 +23,8 @@ import { branch, change, denied, empty, head, id, invalid, missing, one, page, r
   type Context, type Route } from "../server/wire";
 import { pov as initialPov } from "../server/blueprint";
 import { visibleEntities } from "./perception";
+import { castInline, inlineMembraneKeys } from "../actions/projection";
+import { effortDocument, EffortLocked } from "../actions/actions";
 
 const cast=branch+"/cast/:actorId",quarantine=branch+"/guidance/quarantine";
 const peek=opt(oneOf(["true","false"])),paging={cursor:page.cursor,limit:page.limit};
@@ -159,7 +161,10 @@ async function preview(c:Context,q:{peek?:string}) {
   const zones=Object.fromEntries(prompt.breakdown.map(z=>["z"+z.zone,{tokens:z.estimatedTokens,
     percentage:prompt.totalEstimatedTokens ? 100*z.estimatedTokens/prompt.totalEstimatedTokens : 0}]));
   const blocks=[...prompt.systemBlocks.filter(b=>b.zone<2),...prompt.workingSetBlocks,...prompt.volatileBlocks];
-  const membraneAudit=auditCharacterMembrane(blocks.map(b=>b.text).join("\n"));
+  const inline=Object.entries(castInline).filter(([name])=>tools.includes(name));
+  const membraneAudit=auditCharacterMembrane([...blocks.map(b=>b.text),JSON.stringify(Object.fromEntries(inline))].join("\n"));
+  // The prose vocabulary alone does not include every host-only key.
+  membraneAudit.fourthWallHits=[...new Set([...membraneAudit.fourthWallHits,...inline.flatMap(([,schema])=>inlineMembraneKeys(schema))])];
   return {actorId,zones,totalTokens:prompt.totalEstimatedTokens,sections:{"cast-stakes":castStakes,"z3.beat.0":arrival},membraneAudit};
 }
 
@@ -261,7 +266,8 @@ async function restore(c:Context,q:{mode:"append"|"replace"}) {
   return c.sql.begin(async tx=>{
     const row=one(await tx`select rel_path,quarantine_reason from rpe_v5.rpe_guidance_artifact
       where artifact_id=${artifactId} and ${quarantineScope(c)} and not deleted limit 1 for update`);
-    if (/^\.agents\/.*\/config\.ya?ml$/i.test(row.rel_path)) denied();
+    // The legacy tool archive cannot switch on a seat or profile document.
+    if (effortDocument(row.rel_path)) throw new EffortLocked();
     if (row.quarantine_reason!=="legacy_v3_tool_override") missing();
     // Keep the original timestamp as the explicit restoration marker.
     const restored=one(await tx`update rpe_v5.rpe_guidance_artifact set mode=${q.mode},off_flag=false,quarantine_reason=null,

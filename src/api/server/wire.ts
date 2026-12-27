@@ -23,6 +23,7 @@ export type Viewer = AuthPrincipal & { sessionId?: string; grantId?: string; exp
 export interface Context {
   sql: Sql;
   connectionUrl: string;
+  readonly dataDir?: string;
   workspace?: string;
   supervisor: Pick<import("../../supervisor").KernelSupervisor,"dispatch">;
   owner?: { dataDir:string; daemon: import("rp-harness").RphDaemonHandle; kernel: import("../../supervisor").KernelSupervisor;

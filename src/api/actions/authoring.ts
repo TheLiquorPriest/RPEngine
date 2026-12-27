@@ -7,7 +7,7 @@ import { safePath } from "../../guidance/artifacts";
 import { readScopedFile, readScopedLayers } from "../system/files";
 import { ApiFault, branch, conflict, denied, id, invalid, label, missing, page, ref, revision, shortId,
   type Context, type Route } from "../server/wire";
-import { change, checked, fields, inverse, protectEffort, schemaFor, usingRoute, type Write } from "./actions";
+import { change, checked, effortDocument, EffortLocked, fields, inverse, protectEffort, schemaFor, usingRoute, type Write } from "./actions";
 
 export const artifacts = "/guidance/artifacts";
 export const content = artifacts + "/content";
@@ -35,14 +35,14 @@ export async function readGuidance(c:Context,{layer,includeLayers,...q}:Static<t
 
 export function guidanceWrites(routes: Route[]): Write[] {
   return [{
-    name:"guidance.delete_override", description:"Remove a Markdown override and inherit the remaining guidance.",
+    name:"guidance.delete_override", description:"Remove an override and inherit guidance without changing effort.",
     schema:obj({path:label,layer:opt(guidanceLayer),expectedRevision:opt(id)}),
     async prepare(c,args) {
       protectEffort(args);
       const path=String(args.path);
-      if (!safePath(path) || !path.endsWith(".md")) invalid("Choose a Markdown guidance file.");
+      if (!safePath(path) || !effortDocument(path) && !path.endsWith(".md")) invalid("Choose a guidance override.");
       const target={...guidanceScope(c),layer:layerFor(args.layer) as ReturnType<typeof layerFor>,path};
-      const prior=await readScopedFile(c,{...target,full:true},true);
+      const prior=await readScopedFile(c,{...target,full:true},"delete");
       if (args.expectedRevision && prior.revision!==args.expectedRevision) conflict();
       return change("Remove the override for "+path+".",path,prior,"Inherited guidance",
         checked(routes,c,content,{...target,expectedRevision:prior.revision},"DELETE"));
@@ -72,6 +72,7 @@ export function guidanceWrites(routes: Route[]): Write[] {
         where artifact_id=${String(artifactId)} and (layer,world_id,branch_id) in
           (('global','',''),('world',${c.w},''),('branch',${c.w},${c.b})) and not deleted limit 1 for update`;
       if (!row) missing();
+      if (effortDocument(row.rel_path)) throw new EffortLocked();
       protectEffort([row.rel_path,row.content]);
       if (!row.off_flag || row.quarantine_reason!=="legacy_v3_tool_override" || !safePath(row.rel_path) || !row.rel_path.endsWith(".md")) denied();
       const after = {mode:input.mode,content:row.content};

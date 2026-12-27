@@ -2,7 +2,7 @@
 // sparse overrides, a frozen shipped preimage and a line-based three-way merge.
 import { realpath } from "node:fs/promises";
 import { arr, bool, compile, int, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
-import { createPostgresPool, parseFrontmatter } from "rp-harness";
+import { createPostgresPool, mapping, parseFrontmatter, parseYaml } from "rp-harness";
 import type { Sql, TransactionSql } from "postgres";
 import { BoundedLru, defineAsyncOp } from "../../supervisor";
 import { branch, lineage, readCut } from "../../kernel/cow/read";
@@ -17,6 +17,7 @@ import { ApiFault, head, write as request, shortId } from "../server/wire";
 import { advance, lockBranch, mutate } from "../../kernel/cow/write";
 import { branch as branchPath, branchKey, conflict, empty, id, invalid, missing, one, page, route, slice, wire, world as worldPath, type Context, type Route } from "../server/wire";
 import { opsRoute } from "./schema";
+import { effortDocument, EffortLocked } from "../actions/actions";
 import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 
 export { layers };
@@ -181,6 +182,54 @@ async function getFile(tx:TransactionSql,q:FileAsk,current:string|null,context?:
     nextOffset:full || offset+end===row.bytes ? null : offset+end};
 }
 type Action = "write"|"delete"|"merge"|"copy"|"notes";
+// CORE §11.1, API §§13–14. Compare paths as well as values: moving an
+// unchanged level between two profiles is still a change for both seats.
+function effortFields(text:string) {
+  function collect(root:unknown) {
+    if (!mapping(root)) throw new EffortLocked();
+    const fields=new Map<string,unknown>();
+    function visit(value:unknown,path:(number|string)[]) {
+      if (Array.isArray(value)) value.forEach((child,i)=>visit(child,[...path,i]));
+      else if (mapping(value)) for (const [key,child] of Object.entries(value)) {
+        const next=[...path,key];
+        if (/^(thinking[_ -]?level|(?:reasoning[_ -]?)?effort)$/i.test(key)) fields.set(JSON.stringify(next),child);
+        else visit(child,next);
+      }
+    }
+    visit(root,[]);
+    return fields;
+  }
+  // Standing seats read Bun YAML. The guidance overlay composes with the
+  // harness parser. Reject ambiguous documents as well as malformed ones.
+  const fields=collect(parseYaml(text));
+  if (!Bun.deepEquals(fields,collect(Bun.YAML.parse(text)))) throw new EffortLocked();
+  return fields;
+}
+
+async function assertEffortUntouched(tx:TransactionSql,q:FileAsk,current:string|null,change?:Part|"suppress") {
+  if (!effortDocument(q.path)) return;
+  const {world,branch,layer}=location(q),cut=await artifactCut(tx,world,branch);
+  const parts=await tx<Part[]>`select layer,content,mode,off from (${overrides(tx,world,cut,q.path)}) f limit 3`;
+  const inherited=parts.filter(p=>p.layer!==layer);
+  const prior=parts.find(p=>p.layer===layer);
+  try {
+    const before=resolveParts(q.path,parts,current);
+    const next=change==="suppress" ? undefined : change;
+    const after=change==="suppress" ? undefined : resolveParts(q.path,next ? [...inherited,next] : inherited,current);
+    const active=(p?:Part)=>p && !p.off ? effortFields(p.content) : new Map();
+    if (!Bun.deepEquals(active(before),active(after))) throw new EffortLocked();
+    // Nulls in a supplement delete inherited keys. Parse the proposed
+    // document itself too, including when a toggle suppresses its content.
+    const proposed=next && effortFields(next.content);
+    if (prior?.off || next?.off) {
+      const saved=prior ? effortFields(prior.content) : new Map();
+      if (!Bun.deepEquals(saved,proposed ?? new Map())) throw new EffortLocked();
+    }
+  } catch {
+    throw new EffortLocked();
+  }
+}
+
 // CORE §§15.1, 15.6.5. Both the returned PUT and the stored receipt undo the
 // restore on its original row. A normal file write would replace the UUID or
 // hide the archive under a new branch revision. Never accept archive metadata
@@ -203,6 +252,7 @@ async function reQuarantine(tx:TransactionSql,q:Static<typeof write>) {
   return {artifactId:rows[0].artifact_id,path:q.path,layer,mode:q.mode,off:true,guidanceRevision:await guidanceRevision(tx)};
 }
 async function update(tx:TransactionSql,q:Static<typeof write>|Static<typeof merge>|Static<ReturnType<typeof deleteAsk>>,current:string|null,action:Action,stateSeq?:number) {
+  const protectedYaml=effortDocument(q.path);
   const {layer,world,branch} = location(q);
   if (layer==="shipped") invalid("Choose an override layer.");
   if (branch) await lockBranch(tx,{worldId:world,branchId:branch});
@@ -227,6 +277,8 @@ async function update(tx:TransactionSql,q:Static<typeof write>|Static<typeof mer
   if (reset && !old) missing();
   let content = "content" in q ? q.content : undefined;
   if (action==="write" && content===undefined && ("mode" in q || "off" in q)) {
+    if (!old && protectedYaml && "off" in q && q.off)
+      await assertEffortUntouched(tx,q,current,"suppress");
     if (!old) missing();
     content=old.content;
   }
@@ -256,9 +308,11 @@ async function update(tx:TransactionSql,q:Static<typeof write>|Static<typeof mer
   if (workflowPath(q.path) && !reset && !off && (mode==="replace" || content.startsWith("---")))
     parseWorkflow(content,q.path.slice(10,-3));
   if (action==="copy" && mode==="append" && old) {
-    content=appendContent(q.path,old.content,content);
+    try { content=appendContent(q.path,old.content,content); }
+    catch (e) { if (protectedYaml) throw new EffortLocked(); throw e; }
     mode=old.mode;
   }
+  if (protectedYaml) await assertEffortUntouched(tx,q,current,reset ? undefined : {layer,mode,off,content});
   if (!reset && q.path===studioPath) {
     if (mode==="append") invalid("Save a complete prompt configuration.");
     try { normalizeSlots(parseStudio(content)); }
@@ -361,13 +415,14 @@ export async function readScopedLayers(c:Context,q:FileAsk) {
     return {...file,layers};
   });
 }
-export async function readScopedFile(c:Context,q:FileAsk,editor=false) {
+export async function readScopedFile(c:Context,q:FileAsk,editor:boolean|"delete"=false) {
   if (!safePath(q.path)) invalid();
   const current=await shipped(await realpath(c.owner?.providers.workspace ?? c.workspace ?? missing()),q.path);
   return c.sql.begin(async tx=>{
     c.signal.throwIfAborted();
     await tx`select pg_advisory_xact_lock_shared(7245013)`;
     await tx`select pg_advisory_xact_lock(11,hashtext(${logicalPath(q.path)}))`;
+    if (editor==="delete") await assertEffortUntouched(tx,q,current);
     const file=await getFile(tx,q,current,c);
     if (editor || file.off || !q.full || q.layer) return file;
     const role=/^\.agents\/([^/]+)\/system-prompt\.md$/.exec(q.path)?.[1];
@@ -489,8 +544,8 @@ async function storyFile(c:Context,path:string) {
 const references=worldPath+"/imported-references",archive=branchPath+"/imported-reference";
 const notes=branchPath+"/showrunner-notes";
 async function deleteOverride(c:Context,q:Static<ReturnType<typeof deleteAsk>>) {
-  if (!safePath(q.path) || !q.path.endsWith(".md") || q.layer==="shipped") invalid();
-  const prior=await readScopedFile(c,{...q,full:true},true);
+  if (!safePath(q.path) || !effortDocument(q.path) && !q.path.endsWith(".md") || q.layer==="shipped") invalid();
+  const prior=await readScopedFile(c,{...q,full:true},"delete");
   if (q.expectedRevision && q.expectedRevision!==prior.revision) conflict();
   const target={...q,expectedRevision:prior.revision},path="/guidance/artifacts/content";
   const body={worldId:q.worldId,branchId:q.branchId,path:q.path,layer:q.layer,mode:prior.mode,
@@ -620,6 +675,7 @@ export const fileRoutes:Route[] = [
     return {path:q.path,roles:assignments.get(logicalPath(q.path)) ?? []};
   }),
   opsRoute("PUT","/files/pins",obj({...pins,roles:arr(id)}),async (c,q)=>{
+    if (effortDocument(q.path)) throw new EffortLocked();
     const {w,b} = location(q),roles = [...new Set(q.roles)];
     if (!safePath(q.path) || roles.some(role=>!pinRoles.includes(role))) invalid("Choose an installed seat role.");
     const revision=await c.sql.begin(async tx=>{

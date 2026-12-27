@@ -126,8 +126,8 @@ export function assertSeatRoomAllowed(role: Role, room: Room, scope: SeatScope =
   if (canonical(role) === "Narrator" && !scope.briefed) forbidden();
 }
 
-export function canDelegatePov(role?:SeatRole) {
-  return !role || ["GM","Co-GM","Clerk","Stage Director","Workshop Architect","Assistant"].includes(role);
+export function canDelegatePov(role?:SeatRole,preview=false) {
+  return !role || role==="Author" && preview || ["GM","Co-GM","Clerk","Stage Director","Workshop Architect","Assistant"].includes(role);
 }
 export function assertSeatToolAllowed(role: Role, toolName: string, scope: SeatScope = {}) {
   const name = canonical(role);
@@ -136,12 +136,13 @@ export function assertSeatToolAllowed(role: Role, toolName: string, scope: SeatS
   if (name === "Co-GM" && !scope.assigned) forbidden();
   if (name === "Editor" && (scope.acp || scope.released) && toolName === "reply_edit") forbidden();
   if (toolName === "bp_invoke") {
-    const required = name === "Author" ? "author_horizon" : name === "Workshop Architect" ? "workshop_architect" :
+    const trial=scope.dryRun===true || scope.inspection===true;
+    if (name==="Author" && !trial) forbidden();
+    const required = name === "Author" ? undefined : name === "Workshop Architect" ? "workshop_architect" :
       p.knots === "own" ? "pov_actor" : name === "Assistant" ? undefined : "gm_steward";
-    const delegated=scope.audience==="pov_actor" && !!scope.asActorId && canDelegatePov(name);
+    const delegated=scope.audience==="pov_actor" && !!scope.asActorId && canDelegatePov(name,trial);
     if (scope.asActorId && !delegated) forbidden();
-    const trial=name==="Author" && (scope.dryRun || scope.inspection);
-    if (required && scope.audience !== required && !delegated && !trial) forbidden();
+    if (required && scope.audience !== required && !delegated) forbidden();
   }
   if (name === "Assistant" && scope.writing && !scope.ownerApproved) forbidden();
   if (p.knots === "own") {

@@ -1,6 +1,6 @@
 // CORE §§9, 12, 15.4 and API §§7, 13.2. The fixed invocation and the
 // mounted action share one audience, one dry run and one approval identity.
-import { arr, bool, int, map, num, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
+import { arr, bool, int, lit, map, num, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 import { ALL_FIRST_PARTY_BLUEPRINTS, FIRST_PARTY_BLUEPRINT_MAP, firstPartyUpgradeAvailable, firstPartyOrder, upgradeFirstParty, executeBlueprintGuestOp, pinnedScope, queryBlueprintRecords, readBlueprintMounts, type BlueprintMount, type ViewerMembrane } from "../../blueprints";
 import { canDelegatePov } from "../../pipeline/seats";
 import { poseSchema } from "../../kernel/types";
@@ -35,7 +35,8 @@ export async function describePack(c:Context,q:Static<typeof describeAsk>) {
       readOnly:isInspection({name,...other}),paused:m.pausedVerbs.includes(name)})),
     verbAuthority:Object.fromEntries(verbs.map(v=>[v.name,{authorityGrant:v.authorityGrant,authorityTargets:v.authorityTargets ?? []}]))};
 }
-export const invokeAsk = obj({...revision,asActorId:opt(id),actingAsOfficeId:opt(id),dryRun:opt(bool()),blueprintId:id,verb:id,args:map(unknown())});
+export const invocationFields={...revision,asActorId:opt(id),actingAsOfficeId:opt(id),blueprintId:id,verb:id,args:map(unknown())};
+export const invokeAsk=(role:Scope["role"])=>obj({...invocationFields,dryRun:opt(role==="Author" ? lit(true) : bool())});
 export const queryAsk = obj({blueprintId:id,tableId:id,lens:opt(oneOf(["$povEntityId","gm_steward"])),
   filters:opt(map(union([str(),num(),arr(str())]))),sortBy:opt(oneOf(["recordId","sortText","sortNum"])),
   direction:opt(oneOf(["asc","desc"])),q:opt(str()),limit:opt(int({minimum:1,maximum:50})),
@@ -111,12 +112,13 @@ export async function invokeVerb(s: Scope, tool: ReturnType<typeof verbs>[number
   cut: {expectedHeadSeq?:number;realityId?:string;asActorId?:string;actingAsOfficeId?:string;dryRun?:boolean} = {}, approved = false) {
   const {context:c,principal,role,writePolicy} = s, {m,v,name} = tool;
   const approvalPolicy = m.verbApprovalPolicies[v.name] ?? v.approvalPolicy;
-  if (cut.asActorId && !canDelegatePov(role)) denied();
+  const previewOnly=isInspection(v) || cut.dryRun===true;
+  if (cut.asActorId && (v.audience!=="pov_actor" || !canDelegatePov(role,previewOnly))) denied();
   if (v.audience==="pov_actor" && role && roles[role]!=="pov_actor" && !cut.asActorId && !["Author","Assistant"].includes(role)) denied();
-  if (role==="Author" && !isInspection(v) && !cut.dryRun && v.audience!=="author_horizon") denied();
+  if (role==="Author" && !previewOnly) denied();
   const access = {seat:principal,role,audience:v.audience,expectedPolicy:approvalPolicy,ownerConfirmed:s.internal && s.approved && role==="Assistant"};
   const ask = {blueprintId:m.blueprintId,verb:v.name,args,...cut};
-  if (isInspection(v) || cut.dryRun) return invoke(c,{...ask,dryRun:true},access);
+  if (previewOnly) return invoke(c,{...ask,dryRun:true},access);
   checkPolicy(s,args);
   const direct=writePolicy==="allow_writes" && approvalPolicy!=="owner_confirm";
   if (approved || direct || s.internal || !writePolicy && approvalPolicy==="auto") {

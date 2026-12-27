@@ -3,7 +3,7 @@
 import { arr, bool, compile, int, obj, oneOf, opt, str, union, type Schema } from "@earendil-works/pi-schema";
 import { lockBranch } from "../../kernel/cow/write";
 import { worldWrites } from "./writes";
-import { characterView, characterWords, asCharacter, castSchema, checkCharacterInput, isCast, verbSchema } from "./projection";
+import { characterView, characterWords, asCharacter, castInline, castSchema, checkCharacterInput, isCast, verbSchema } from "./projection";
 import { checkProtectedUnknowns, queryRelations } from "../../kernel/entities";
 import { recallMemories, selfRow } from "../../minds/tiers";
 import { namesOf } from "../routes/world-cast-wiki";
@@ -27,7 +27,7 @@ import { atlasLayers, catalog, describeAsk, describePack, mountWrites, invokeAsk
 import { forensicAsk, forensics, liveAsk, liveTurn, turnWrites } from "./turns";
 import { collections, wikiWrites } from "./wiki";
 
-const recallSchema=obj({query:label,entityRefs:opt(arr(id)),limit:opt(int({minimum:1,maximum:8}))});
+export const graphQuery=obj({...page,rootEntityIds:opt(arr(id)),types:opt(arr(id)),hops:opt(int({minimum:1}))});
 export type Action={
   name:string;title:string;description:string;inputSchema:Schema;readOnly:boolean;deferred:boolean;
   metadata?:Args;
@@ -82,7 +82,7 @@ function tool<I>(name:string,inputSchema:Schema<I>,c:Context,run:(c:Context,inpu
     }};
 }
 function recallAction(c:Context,asOfStateSeq:number|undefined,role:NonNullable<Scope["role"]>) {
-  return tool("recall",recallSchema,c,async(ctx,args)=>{
+  return tool("recall",castInline.recall,c,async(ctx,args)=>{
     const actorId=ctx.viewer.seatId ?? denied();
     const self=await selfRow(ctx.sql,{...ref(ctx),actorId,asOfStateSeq});
     assertSeatToolAllowed(role,"recall",{actorId,who:actorId,member:self?.seatTier==="supporting" && !!self.ensembleGroupId,
@@ -96,7 +96,7 @@ function access({role}: Scope) {
   const seat=role && SEAT_EPISTEMIC_MATRIX[role];
   if (role && !seat) denied();
   const has=(name:string)=>!seat || seat.tools.includes(name);
-  const steward=!role || ["Author","GM","Co-GM","Clerk","Assistant","Keeper","Stage Director","Workshop Architect","Referee"].includes(role);
+  const steward=!role || ["Author","GM","Co-GM","Clerk","Assistant","Keeper","Stage Director","Workshop Architect"].includes(role);
   const company=!role || ["Author","GM","Co-Writer","Assistant","Keeper","Stage Director"].includes(role);
   const story=!role || ["Author","GM","Assistant"].includes(role);
   const guidance=!role || role==="Assistant" || role==="Workshop Architect";
@@ -106,17 +106,26 @@ function access({role}: Scope) {
 // Rebuild from the current grant at approval, including the same seat ceilings.
 export function writes(s:Scope,routes:Route[]):Write[] {
   const {has,seat,story,guidance}=access(s);
+  // In-turn promises belong to the active take via promise_file. An Author
+  // never edits the ledger or an editorial record through a domain action.
+  if (s.internal && s.role==="Author") return [];
+  const manage=s.role==="Workshop Architect" || s.role==="Assistant" ||
+    !s.internal && has("bp_invoke") && !isCast(s) && s.context.viewer.veilPolicy==="open";
   const desk=!seat || seat.desk==="all_rw" || (seat.desk==="veil_open" && s.context.viewer.veilPolicy==="open");
+  const editorial=story || manage ? stewardship(routes,desk).filter(({name})=>{
+    if (["cast_mind.merge_duplicate_actor","cast_mind.configure_seat","cast_mind.upsert_persona"].includes(name)) return manage;
+    return story;
+  }) : [];
   return [
     ...worldWrites(routes,k=>!s.role || s.role==="Assistant" || (k==="graph" ?
       ["GM","Co-GM","Clerk","Workshop Architect"].includes(s.role) : has(k))),
-    ...story ? stewardship(routes,desk) : [],
+    ...editorial,
     ...wikiWrites(routes,has("wiki_edit"),has("lore_propose") || s.role==="GM"),
     ...guidance ? guidanceWrites(routes) : [],
     ...castWrites(routes,story,desk),
-    ...has("bp_invoke") && s.role!=="Author" && s.context.viewer.veilPolicy==="open" ? mountWrites(routes) : [],
+    ...manage && has("bp_invoke") && s.role!=="Author" && s.context.viewer.veilPolicy==="open" ? mountWrites(routes) : [],
     ...story || has("pose_move") ? spatialWrites(routes,has("pose_move") || s.role==="Assistant") : [],
-    ...story ? turnWrites(routes) : [],
+    ...story && (!s.internal || s.role==="Assistant") ? turnWrites(routes) : [],
   ];
 }
 
@@ -200,7 +209,7 @@ export function projectActionsForSeat(s:Scope,routes:Route[],mounts:Awaited<Retu
       read("read_pov_quick_dock","/pov/quick-dock","GET",undefined,empty),
       tool("query_records",queryAsk,c,(ctx,q)=>records(s,ctx,q)),
       tool("list_atlas_layers",directory,c,async(_,q)=>atlasLayers(s,mounts,q)),
-      tool("invoke_verb",invokeAsk,c,(ctx,{blueprintId,verb,args,...cut})=>{
+      tool("invoke_verb",invokeAsk(role),c,(ctx,{blueprintId,verb,args,...cut})=>{
         const target=tools.find(t=>t.m.blueprintId===blueprintId && t.v.name===verb) ?? denied();
         return invokeVerb({...s,context:ctx},target,args,cut);
       },true),
@@ -286,8 +295,7 @@ export function projectActionsForSeat(s:Scope,routes:Route[],mounts:Awaited<Retu
   }));
   add("chronicle",concordance);
   const graph:Action[]=[];
-  if (has("world_graph_query")) graph.push(tool("world_graph_query",obj({...page,rootEntityIds:opt(arr(id)),
-    types:opt(arr(id)),hops:opt(int({minimum:1}))}),c,async(c,q)=>{
+  if (has("world_graph_query")) graph.push(tool("world_graph_query",graphQuery,c,async(c,q)=>{
     const h=await head(c,{asOfStateSeq});
     if (asOfStateSeq!==undefined && q.asOfTurnSeq!=null && q.asOfTurnSeq>h.cut.asOfTurnSeq) denied();
     if (!veiled) return queryRelations(c.sql,{...ref(c),...q});

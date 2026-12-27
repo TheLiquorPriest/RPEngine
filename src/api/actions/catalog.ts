@@ -17,12 +17,12 @@ const categories=[
   {id:"chronicle",label:"Story & Chronicle",summary:"Review the story and direct play.",domains:["chronicle","turns"]},
 ];
 export async function buildActionCatalog(c:Context,routes:Route[],scoped:boolean) {
-  const cast=c.viewer.principalKind==="seat_player" || !!c.viewer.seatId;
+  const cast=c.viewer.principalKind==="seat_player" || !!c.viewer.seatId || c.viewer.veilPolicy!=="open";
   const mounts=scoped ? await active(c) : [];
   const roles=cast ? ["Principal Character"] as const : Object.keys(SEAT_EPISTEMIC_MATRIX) as SeatRole[];
   const available=new Map<string,{action:Action;audiences:SeatRole[]}>();
   for (const role of roles) {
-    const actions=projectActionsForSeat({context:c,principal:"catalog",role},routes,[]);
+    const actions=projectActionsForSeat({context:c,principal:"catalog",role,internal:true},routes,[]);
     for (const [name,action] of actions) {
       const current=available.get(name);
       if (current) current.audiences.push(role);

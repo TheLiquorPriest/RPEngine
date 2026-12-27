@@ -37,6 +37,7 @@ export async function list(c: Context, q: Static<typeof ask>, cast = false) {
   const {sql}=c,h=await head(c,q),limit=q.limit ?? 50;
   c=await playContext(c,h);
   const seat=c.viewer.seatId ?? "",open=c.viewer.veilPolicy==="open";
+  if (!open && q.concealed!=null) denied();
   const live=!open && q.placeId ? await liveOccupancy(c,h,q.placeId) : undefined;
   const result = open && q.parentEntityId==null && q.concealed==null ? await listEntitiesHead(sql,{ ...ref(c),...q,asOfStateSeq:h.at,realityId:h.r }) :
     slice((await sql`select entity_id,kind,display_name as canonical_name,human_handle,standing,state_json->>'speakerColor' speaker_color,literary_turn_seq AS turn_seq,reality_id,

@@ -1,5 +1,5 @@
 // API §§4–5, 13. Physical graph, scene-first cast, memories and personal desks.
-import { mindWrites, selfFields } from "./mind";
+import { initialSeat, mindWrites, selfFields } from "./mind";
 import { graphWrites } from "./graph";
 import { briefSlots } from "../../blueprints/sdk/schema";
 import { declarationsAt } from "../../blueprints/sdk/store";
@@ -25,6 +25,7 @@ import { selfRow, listTier1Slots, upsertTier1Slot, upsertSeatConfig, getSeatConf
   listCastBeliefs, previewEpisodeStrike, strikeEpisode, strikeChoices, upsertCastBelief, claimModeSchema, recordTier2Memory, memories, memoryColumns, livedMemory } from "../../minds/tiers";
 import { lineage as seatLineage, recordChanges, seatRow, transition } from "../../minds/tiers/access";
 import { storedBeats } from "../../pipeline/phase-a/store";
+import { assertGrowthAuthority, roster } from "../../pipeline/company/workflows";
 import { sharedBeliefs } from "./shared-beliefs";
 import { contributions } from "./belongings";
 import { recordPicker, perceivedRecord } from "./records";
@@ -246,13 +247,6 @@ const settings=obj({ ...revision,...selfFields,speakerColorOklch:opt(label),play
   spiritHardHaltTriggers:opt(arr(oneOf(["irreversible_financial","violence","oath_or_contract","secret_disclosure","relational_rupture"]),{uniqueItems:true})),
   understudyMode:opt(understudyModeSchema),castLineTrusted:opt(bool()),ideal:opt(str()),voiceFingerprint:opt(str()),
   portraitMediaSha256:opt(str({ pattern:"^[a-f0-9]{64}$" })),expressionMedia:opt(map(str({ pattern:"^[a-f0-9]{64}$" }))) });
-// Starter-world people may predate their first seat configuration. Preserve the
-// same tier, skills and self that the entity creation path uses (API §5).
-function initialSeat(person:EntityState) {
-  return {seatTier:"extra" as const,competenceEnvelope:person.competence,speakerColorOklch:person.speakerColor,
-    geologicalSelf:{voiceFingerprint:"",ideal:undefined,coreConvictions:[],scarsAndTraumas:[],instinctiveReflexes:[],
-      originLensIds:[],standingGraph:{},...person.attributes?.tier3 as object}};
-}
 async function configure(c:Context,q:Static<typeof settings>) {
   if (q.speakerColor && q.speakerColorOklch && q.speakerColor !== q.speakerColorOklch) invalid();
   const speakerColor = q.speakerColorOklch ?? q.speakerColor;
@@ -262,6 +256,16 @@ async function configure(c:Context,q:Static<typeof settings>) {
   const media=Object.entries(q.expressionMedia ?? {}).map(([expressionTag,mediaSha256])=>({ expressionTag,mediaSha256 }));
   if (q.portraitMediaSha256) media.push({ expressionTag:"",mediaSha256:q.portraitMediaSha256 });
   return await c.sql.begin(async tx=>{
+    // A table player's competence belongs to that player, just like an
+    // accepted growth proposal. A direct settings edit also needs this check.
+    if (q.competenceEnvelope) {
+      const [grant]=await tx`select 1 from rpe_v5.rpe_seat_grant where world_id=${c.w}
+        and branch_id=any(${[c.b,shortId(c.b)]}::text[]) and revoked_at is null
+        and regexp_replace(seat_id,'^(character|ensemble|understudy|player):','')=${actorId}
+        and (expires_at is null or expires_at>${Date.now()}) limit 1 for share`;
+      if (grant) assertGrowthAuthority(one(await roster(tx,ref(c),[],[actorId],h.at)),
+        c.viewer.principalKind,c.viewer.seatId,true);
+    }
     let headSeq=request.expectedHeadSeq;
     if (speakerColor!=null)
       headSeq=(await upsertEntity(tx,{ ...request,entity:{ ...person,speakerColor } })).headSeq;

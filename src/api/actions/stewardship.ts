@@ -14,8 +14,8 @@ import { ApiFault, branch, denied, id, invalid, label, missing, ref, revision, t
 import { change, checked, fields, protectEffort, schemaFor, type Args, type Write } from "./actions";
 
 const actor=branch+"/cast/:actorId",entity=branch+"/entities/:entityId";
-function agency():never {
-  throw new ApiFault("player_agency_violation","A player must approve changes to their character’s agency or growth.");
+export function agency():never {
+  throw Object.assign(new ApiFault("player_agency_violation","A player must approve changes to their character’s agency or growth."),{status:403});
 }
 async function person(c:Context,h:Head,actorId:string) {
   const who=await readState(c.sql,h.cut,actorId);
@@ -158,7 +158,7 @@ export function stewardship(routes:Route[],desk:boolean):Write[] {
     async prepare(c,{entityId,attributes,...input},h) {
       const id=String(entityId),old=await readState(c.sql,h.cut,id) ?? missing();
       if (old.standing==="retired") missing();
-      if (old.kind==="person" && Object.keys(attributes ?? {}).some(k=>["playing","pov","tier3","privateBackstory","playerPersona"].includes(k))) agency();
+      if (old.kind==="person" && Object.keys(attributes ?? {}).some(k=>["playing","pov","tier3","privateBackstory","playerPersona","competenceEnvelope"].includes(k))) agency();
       if (input.standing==="retired" || attributes==null && !input.canonicalName && !input.aliases && !input.standing) invalid();
       const before={canonicalName:old.canonicalName,aliases:old.aliases,attributes:old.attributes,standing:old.standing};
       return change("Update "+old.canonicalName+".","World record",before,{...input,attributes},

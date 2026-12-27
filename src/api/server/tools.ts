@@ -2,7 +2,7 @@
 // Reuse route schemas for shared operations. Private calls use the mind's own caller checks.
 import { BACKGROUND_CONTEXT,withAbortSignal } from "@earendil-works/chord/context";
 import { join } from "node:path";
-import { arr, bool, compile, int, map, num, oneOf, unknown, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
+import { arr, bool, compile, lit, map, num, oneOf, unknown, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import { createSession } from "@earendil-works/pi-durable";
 import { MuxArtifactDocFamily, MuxArtifactPartDocFamily } from "pi-multiplex";
 import { openPostgresStorage, openSessionClient, seatId, type RphDaemonHandle, type RphDaemonOptions } from "rp-harness";
@@ -12,6 +12,9 @@ import { deskOwner, readPrivateDeskDoc, writePrivateDeskDoc } from "../../minds/
 import { growthField, proposeTier3Growth, raiseCastObjection } from "../../minds/growth";
 import { selfRow } from "../../minds/tiers";
 import { assertSeatToolAllowed, SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
+import { roles } from "../../pipeline/phase-a/standing";
+import { storedBeats } from "../../pipeline/phase-a/store";
+import { visibleTurn } from "../../kernel/cow/read";
 import { promisePole, validatePromiseHorizon } from "../../kernel/promises";
 import { movementFields } from "../../pipeline/company/workflows";
 import { proposePromise } from "../../pipeline/company/filings";
@@ -24,7 +27,9 @@ import { turnsFor } from "./active-turns";
 import { claimKeys } from "../../pipeline/claims";
 import { ApiFault } from "./wire";
 import { active as activeBlueprints, projectActionsForSeat, protectEffort, type Action, type Scope } from "../actions";
-import { sessionSchema } from "../actions/projection";
+import { graphQuery } from "../actions/registry";
+import { invocationFields } from "../actions/blueprints";
+import { castInline, characterWords, sessionSchema } from "../actions/projection";
 import { pov } from "./blueprint";
 import { scope } from "./template";
 import { authorizeRequest } from "../auth";
@@ -33,22 +38,30 @@ import { apiActor, apiTerminal, execute, routes } from "./operations";
 import { branch, change, checkId, denied, head, id, invalid, label, missing, ref, seq, shortId, world, type Context } from "./wire";
 import type { Providers } from "./providers";
 
+type RoleProjection = { readonly description?: string; readonly inputSchema: Record<string, unknown> };
+type ProjectedHostToolSpec = HostToolSpec & { readonly roleProjections?: Readonly<Record<string, RoleProjection>> };
+
+function projectedSpec(spec:Omit<HostToolSpec,"inputSchema">,roleProjections:Record<string,RoleProjection>):ProjectedHostToolSpec {
+  const inputSchema=sessionSchema(Object.values(roleProjections).map(p=>p.inputSchema));
+  return {...spec,inputSchema:JSON.parse(JSON.stringify(inputSchema)),roleProjections};
+}
+
 const paths:Record<string,[string,string,string?]>={
   chronicle_search:["POST","/search"],macro_eval:["POST",world+"/macros/evaluate"],
   wiki_edit:["POST","/wiki/articles"],mind_consolidate:["POST","/cast/:actorId/encode-now","actorId"],
   pose_move:["PUT","/entities/:entityId/pose","entityId"],item_transfer:["POST","/entities/:entityId/transfer","entityId"],
   portal_set:["POST","/portals"],reality_link:["POST","/realities"],reality_shift:["PATCH","/realities/:realityId","realityId"],
-  picture_draw:["POST","/pictures"],trial_roll:["POST","/gm/trial"],clock_advance:["POST","/gm/advance-clock"],
+  picture_draw:["POST","/pictures"],trial_roll:["POST","/gm/trial"],clock_advance:["POST","/realities/:realityId/advance-clock","realityId"],
 };
 const custom={
-  bp_invoke:obj({blueprintId:id,asActorId:opt(id),actingAsOfficeId:opt(id),realityId:opt(id),verb:id,args:map(unknown()),dryRun:opt(bool()),audience:opt(BlueprintAudienceSchema),expectedHeadSeq:opt(seq)}),
+  bp_invoke:obj({...invocationFields,dryRun:opt(bool()),audience:opt(BlueprintAudienceSchema)}),
   canon_read:obj({slug:id,asOfStateSeq:opt(seq)}),
   canon_check:obj({ proposedName:opt(label),claimSummary:label,scopeTags:opt(arr(id)),kind:opt(id),placeId:opt(id),realityId:opt(id) }),
   chronicle_span:obj({ fromTurnSeq:seq,toTurnSeq:seq,includeReceipts:opt(bool()),includeDiffs:opt(bool()) }),
   epistemic_query:obj({factOrReceiptId:id,mode:opt(oneOf(["who_knows","earshot_of","witness_divergence","rumor_path"]))}),
   curate_activated_canon:obj({action:oneOf(["keep","drop_to_ref","bring_back"]),slugs:arr(label,{minItems:1,uniqueItems:true}),reason:opt(label)}),
-  world_graph_query:obj({ rootEntityIds:arr(id),types:opt(arr(id)),hops:opt(int({minimum:1})),asOfTurnSeq:opt(seq),realityId:opt(id),limit:opt(seq) }),
-  recall:obj({ query:label,entityRefs:opt(arr(id)),limit:opt(int({minimum:1,maximum:8})) }),
+  world_graph_query:graphQuery,
+  recall:castInline.recall,
   desk_read:obj({ actorId:id,docPath:label }),
   desk_write:obj({ actorId:id,docPath:label,contentMd:str() }),
   friction:obj({ surface:label,needed:label,instead:label,blueprintId:opt(id) }),
@@ -167,7 +180,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     return routes.find(r=>r.path===(suffix.startsWith(world) ? suffix : branch+suffix) && r.method===method) ?? missing();
   }
   const briefs=new WeakMap<object,Map<string,{revision:number;beats:string[];brief:unknown;attach:unknown}>>();
-  const definitions:HostToolSpec[]=[];
+  const definitions:ProjectedHostToolSpec[]=[];
   for (const name of [...Object.keys(paths),...Object.keys(custom)]) {
     const text=await Bun.file(join(providers.workspace,".tools",name+".md")).text();
     const doc=Bun.YAML.parse(text.split("---")[1]) as { description:string;arguments?:Record<string,string> };
@@ -183,7 +196,25 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     for (const [field,description] of Object.entries(doc.arguments ?? {})) {
       if (inputSchema.properties?.[field]) inputSchema.properties[field].description=description;
     }
-    definitions.push({ name,description:doc.description,inputSchema,replay:"unsafe" });
+    const spec:HostToolSpec={name,description:doc.description,inputSchema,replay:"unsafe"};
+    if (!Object.hasOwn(castInline,name) && name!=="bp_invoke") {
+      definitions.push(spec);
+      continue;
+    }
+    const projections:Record<string,RoleProjection>={};
+    for (const [slug,role] of Object.entries(roles)) {
+      const seat=SEAT_EPISTEMIC_MATRIX[role];
+      if (!seat.tools.includes(name)) continue;
+      if (seat.knots==="own") {
+        if (name==="bp_invoke") continue; // Cast receive only the named, deferred verbs.
+        projections[slug]={description:characterWords(doc.description,name),inputSchema:castInline[name as keyof typeof castInline]};
+      } else {
+        const schema=role==="Author" && name==="bp_invoke" ?
+          {...inputSchema,properties:{...inputSchema.properties,dryRun:lit(true)}} : inputSchema;
+        projections[slug]={description:doc.description,inputSchema:schema};
+      }
+    }
+    definitions.push(projectedSpec(spec,projections));
   }
   const pending=new WeakMap<object,Map<string,ReturnType<typeof activeBlueprints>>>();
   function catalog(worldId:string,branchId:string,loadMounts=true) {
@@ -219,16 +250,31 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     const specs=[...definitions];
     if (worldId && branchId && branchId.startsWith(worldId+":") && (!system || session.scope.spoilerScope!=="down")) {
       const project=await catalog(worldId,branchId,!only || only.startsWith("bp."));
-      const combined=project(system ? "Assistant" : undefined);
-      // The pinned host catalog is session-wide. Share only the Cast spelling
-      // of a common action. The standing allowlist and the invocation validator
-      // both use the narrower, closed schema of the actual caller.
-      if (!system) for (const [name,a] of project("Ensemble")) {
-        combined.set(name,{...a,inputSchema:sessionSchema(a.inputSchema)});
+      const combined=new Map<string,{spec:Omit<HostToolSpec,"inputSchema">;projections:Record<string,RoleProjection>}>();
+      for (const [slug,role] of Object.entries(roles)) {
+        if (system && role!=="Assistant") continue;
+        for (const [name,a] of project(role)) {
+          if (only && name!==only) continue;
+          let entry=combined.get(name);
+          if (!entry) {
+            entry={spec:{name,description:a.description,
+              deferred:a.deferred,replay:a.readOnly ? "safe" : "unsafe",requiresApproval:system && !a.readOnly},projections:{}};
+            combined.set(name,entry);
+          }
+          entry.projections[slug]={description:a.description,inputSchema:a.inputSchema};
+        }
       }
-      for (const a of combined.values()) if (!only || a.name===only) specs.push({name:a.name,description:a.description,
-        inputSchema:JSON.parse(JSON.stringify(a.inputSchema)),deferred:a.deferred,
-        replay:a.readOnly ? "safe" : "unsafe",requiresApproval:system && !a.readOnly});
+      for (const {spec,projections} of combined.values()) specs.push(projectedSpec(spec,projections));
+      if (!only) {
+        const assistant=combined.get("wiki.upsert_article")?.projections.assistant ?? denied();
+        const index=specs.findIndex(s=>s.name==="wiki_edit");
+        const wiki=specs[index],projections:Record<string,RoleProjection>={assistant};
+        if (!system) for (const [slug,role] of Object.entries(roles)) {
+          if (role!=="Assistant" && SEAT_EPISTEMIC_MATRIX[role].tools.includes(wiki.name))
+            projections[slug]={description:wiki.description,inputSchema:wiki.inputSchema};
+        }
+        specs[index]=projectedSpec(wiki,projections);
+      }
     }
     return systemToolDefinitions(d.catalog,sessionId,specs);
   }
@@ -253,7 +299,8 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     const standing=call.actorId.startsWith("character:") ?
       (await d.readPlane.readActors(call.sessionId)).find(a=>a.id===call.actorId) : undefined;
     const name=call.tool,sessionRole=systemAccess ? "Assistant" : standing?.role==="understudy" ? "Understudy" :
-      standing?.role==="ensemble" ? "Ensemble" : helper?.role ?? roleFor(call.actorId),args=call.args;
+      standing?.role==="ensemble" ? "Ensemble" : helper?.role ?? roleFor(call.actorId);
+    let args=call.args;
     const actorId=call.actorId.replace(/^(character|ensemble|understudy):/,"");
     const actor=sessionRole==="Principal Character" || sessionRole==="Ensemble" || sessionRole==="Understudy";
     const params={ worldId:w,branchId:shortId(b) };
@@ -279,13 +326,36 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     // carries it through the same trusted viewer into template.scope.
     const toolViewer={...c.viewer,seatRole:role};
     c.viewer=toolViewer;
+    // Validate the actor's actual inline schema first. Do not accept even
+    // matching client-supplied identity, clock or revision fields from Cast.
+    if (actor && Object.hasOwn(castInline,name)) {
+      read<unknown>(castInline[name as keyof typeof castInline],args);
+      if (name==="desk_read" || name==="desk_write") args={...args,actorId};
+      if (name==="write_reply" && live?.writing==="0")
+        args={...args,part:live.writing,beats:[...live.movements.get(live.writing)?.feedsFromSectionIds ?? []]};
+      if (name==="cast_objection") {
+        if (live && (live.closed || !active || active.committed)) denied();
+        const turnSeq=live ? active!.turnSeq : h.cut.asOfTurnSeq;
+        let beatIndex=live?.currentDraftingBeatIndex;
+        if (beatIndex==null) {
+          const {sql}=c;
+          const [beat]=await sql`select b.beat_index from (${visibleTurn(sql,h.cut,turnSeq)}) t
+            cross join lateral (${storedBeats(sql,{worldId:w,branchId:sql`t.branch_id`},turnSeq,sql`t.active_take_id`)}) b
+            order by b.beat_index desc limit 1`;
+          beatIndex=Number(beat?.beat_index ?? 0);
+        }
+        args={...args,turnSeq,beatIndex};
+      }
+    }
     const bp=name==="bp_invoke" ? read(custom.bp_invoke,args) : undefined;
     const mounted=name.startsWith("bp.") || name==="blueprints.invoke_verb" || name==="blueprints.list_atlas_layers" || bp ? await activeBlueprints(c,asOfStateSeq) : [];
     const spec=bp && mounted.find(m=>m.blueprintId===bp.blueprintId)?.bundle?.verbs.find(v=>v.name===bp.verb);
     const actionScope:Scope={context:c,internal:true,role,parents:helper?.parents,principal:call.actorId,approved:call.approved,asOfStateSeq};
-    const actionName=bp ? "blueprints.invoke_verb" : name;
+    const actionName=bp ? "blueprints.invoke_verb" : name==="clock_advance" ? "realities.advance_clock" :
+      role==="Assistant" && name==="wiki_edit" ? "wiki.upsert_article" :
+      role==="Assistant" && name==="lore_propose" ? "wiki.propose_canon" : name;
     const projected=(s:Scope):Action=>projectActionsForSeat(s,routes,mounted).get(actionName) ?? denied();
-    const action=name.includes(".") || bp ? projected(actionScope) : undefined;
+    const action=actionName.includes(".") ? projected(actionScope) : undefined;
     const inspecting=!!spec && isInspection(spec) || !!action?.readOnly;
     if (live && !systemAccess && !inspecting) {
       const keys=(...fields:string[])=>fields.flatMap(k=>typeof args[k]==="string"?[args[k]]:[]);

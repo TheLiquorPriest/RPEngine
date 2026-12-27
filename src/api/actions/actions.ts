@@ -4,7 +4,7 @@ import { compile, obj, type Schema } from "@earendil-works/pi-schema";
 import type { BlueprintAudience } from "../../blueprints";
 import { seatRoleSchema, type SeatRole } from "../../kernel/types";
 import { authorizeRequest } from "../auth";
-import { branch, denied, invalid, missing, shortId, type Context, type Head, type Params,
+import { ApiFault, branch, denied, invalid, missing, shortId, type Context, type Head, type Params,
   type Route, type Viewer } from "../server/wire";
 
 export type Args = Record<string, unknown>;
@@ -40,10 +40,16 @@ export function grantViewer(grant: { world_id:string; branch_id:string; seat_rol
     veilPolicy:player ? "down" : "open", allowedPostures:["play"] };
 }
 
-export class EffortLocked extends Error {
-  readonly code = "effort_locked";
+export class EffortLocked extends ApiFault {
   readonly status = 403;
-  constructor() { super("Agent effort and configuration cannot be changed through MCP."); }
+  constructor() { super("effort_locked","This change would modify protected effort settings."); }
+}
+
+// Config is never an editable target. Seat and profile YAML instead require
+// a comparison against the inherited document under the writer's path lock.
+export function effortDocument(path:string) {
+  if (/(^|\/)\.agents\/[^/]+\/config\.ya?ml$/i.test(path)) throw new EffortLocked();
+  return /(^|\/)(?:\.agents\/[^/]+\/agent|RPE-global)\.ya?ml$/i.test(path);
 }
 
 // Run before RPH validates the tool schema (also for rph_call), and again
