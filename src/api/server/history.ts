@@ -201,7 +201,7 @@ async function checkSettlementAdvance(tx:TransactionSql,{worldId,branchId}:Branc
   if (expected===headSeq) return;
   if (expected>headSeq || !lastTurnActiveTake || lastCommittedStateSeq>expected) conflict();
   const [evidence]=await tx`WITH delta AS (
-    SELECT state_seq,actor_seat,op_kind,take_id,
+    SELECT state_seq,actor_seat,op_kind,take_id,receipt_id,after_slice,superseded_by_receipt_id,
       CASE WHEN actor_seat='lead' THEN op_kind='settlement.author_notebook' AND take_id IS NOT NULL
         WHEN actor_seat IN ('Clerk','Keeper','Stage Director','Castlife') THEN
           op_kind LIKE 'settlement.%' OR (take_id IS NOT NULL AND
@@ -216,6 +216,12 @@ async function checkSettlementAdvance(tx:TransactionSql,{worldId,branchId}:Branc
     HAVING bool_and(settlement) OR (
       bool_or(op_kind='promise_delivery') AND min(take_id)=max(take_id)
       AND bool_and(actor_seat='Clerk' AND take_id IS NOT NULL AND op_kind IN ('promise_delivery','blueprint.verb')))
+    -- Off-screen POV postings have their own revision. Only the same
+    -- take's unsuperseded Stage Director receipt can vouch for each one.
+    OR bool_and(take_id IS NOT NULL AND actor_seat LIKE 'character:%' AND op_kind='blueprint.verb'
+      AND EXISTS (SELECT 1 FROM delta o WHERE o.actor_seat='Stage Director' AND o.op_kind='settlement.offscreen'
+        AND o.take_id=delta.take_id AND o.superseded_by_receipt_id IS NULL
+        AND o.after_slice->>'postingReceiptId'=delta.receipt_id::text))
   )
   SELECT NOT EXISTS (SELECT FROM rpe_v5.rpe_chronicle_turn t JOIN rpe_v5.rpe_chronicle_take k
       USING(world_id,branch_id,turn_seq) WHERE t.world_id=${worldId} AND t.branch_id=${branchId}

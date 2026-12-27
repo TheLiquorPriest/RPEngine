@@ -19,9 +19,9 @@ import { roster,type Participant } from "../company/workflows";
 import { materialize,type SeatRun } from "../phase-a/material";
 import { flightEvents } from "../phase-a/progress";
 import { resolveSeat } from "../phase-a/standing";
-import { json,localizeTurn,lockBranch,problem,receipt,takeAt,turnAt,witness,type TakeState } from "../phase-a/store";
+import { json,localizeTurn,lockBranch,problem,receipt,takeAt,turnAt,witness,type EntryPoints,type TakeState } from "../phase-a/store";
 import { extractAndStripThoughtSpans,projectProse } from "../prose";
-import { settlingState,type Simulation,type Target } from "./settling-registry";
+import { finishSimulations,settlingState,stoppedSimulation,type Simulation,type Target } from "./settling-registry";
 import type { PromiseFiling } from "./clerk";
 
 const mode="post_release_agent";
@@ -95,10 +95,14 @@ async function perform(sql:Sql,options:CastOptions,client:SessionClient,session:
     return {seat,actor,person,tools,conversationId};
   }));
   const id="offscreen/"+ref.takeId+"/"+p.promiseId,director="stage-director";
+  signal.throwIfAborted();
   // The RPH owner endpoint observes private channels as lead. Only cast
   // participants receive speech, each by explicit direct delivery.
-  if (!(await client.listRoomsForActor({actorId:"lead"})).some(r=>r.id===id))
+  if (!(await client.listRoomsForActor({actorId:"lead"})).some(r=>r.id===id)) {
+    signal.throwIfAborted();
     await client.createChannel({id,archetype:"private",members:["lead",director]});
+  }
+  signal.throwIfAborted();
   const room=await client.openRoom(id),lines:Line[]=[];
   const joined:string[]=[];
   try {
@@ -106,6 +110,7 @@ async function perform(sql:Sql,options:CastOptions,client:SessionClient,session:
     if (channel.archetype!=="private" || channel.members.some(member=>member!=="lead" && member!==director &&
       !seats.some(s=>s.actor===member || seatId(s.actor)===member))) throw problem("membrane_forbidden",403);
     for (const {actor} of seats) {
+      signal.throwIfAborted();
       if (!room.getSnapshot().room.members.some(id=>id===actor || id===seatId(actor)) && !await room.addMember({actorId:actor}))
         throw problem("seat_forbidden",403);
       joined.push(actor);
@@ -191,8 +196,43 @@ function editorial(p:PromiseRecord) {
   return p.turnSeq===0 && p.takeId==="editorial" && p.pathEpoch===1;
 }
 
+type Span=NonNullable<EntryPoints[string]["offscreen"]>[number] & {actorId:string};
+async function transcriptSpans(sql:Sql,session:string,pins:Map<string,Pin>):Promise<Span[]> {
+  // Pin.actorId is already the standing character:<id> key.
+  const spans=await Promise.all([...pins.values()].map(async ({actorId,conversationId,before})=>({
+    actorId,conversationId,first:before+1,last:await entryHead(sql,session,conversationId)
+  })));
+  return spans.filter(span=>span.last>=span.first);
+}
+
+async function appendSpans(tx:TransactionSql,ref:Target,p:PromiseRecord,spans:Span[]) {
+  const take=tx`world_id=${ref.worldId} AND branch_id=${ref.branchId} AND turn_seq=${ref.turnSeq} AND take_id=${ref.takeId}`;
+  const find=async (index?:number)=>{
+    const [beat]=await tx<{beat_index:number;points:EntryPoints}[]>`SELECT beat_index,
+        coalesce(t.beat_actor_entry_points->(b.beat_index::text),'{}'::jsonb) || b.beat_actor_entry_points AS points
+      FROM rpe_v5.rpe_chronicle_beat b JOIN rpe_v5.rpe_chronicle_take t USING(world_id,branch_id,turn_seq,take_id)
+      WHERE ${take} ${index===undefined ? tx`` : tx`AND beat_index=${index}`}
+      ORDER BY beat_index LIMIT 1 FOR UPDATE OF b`;
+    return beat;
+  };
+  // Deferred and editorial promises belong to the take that ran the room.
+  const origin=p.turnSeq===ref.turnSeq && p.takeId===ref.takeId ? await find(p.beatIndex) : undefined;
+  const beat=origin ?? await find();
+  if (!beat) return;
+  for (const {actorId,...span} of spans) {
+    const point=beat.points[actorId] ??= {entryId:"0",activeCanonRevs:{}};
+    (point.offscreen ??= []).push(span);
+  }
+  const saved=await tx`WITH updated AS (
+      UPDATE rpe_v5.rpe_chronicle_beat SET beat_actor_entry_points=${json(tx,beat.points)}
+      WHERE ${take} AND beat_index=${beat.beat_index} RETURNING beat_actor_entry_points
+    ) UPDATE rpe_v5.rpe_chronicle_take t SET beat_actor_entry_points=jsonb_set(t.beat_actor_entry_points,
+      ARRAY[${String(beat.beat_index)}]::text[],updated.beat_actor_entry_points) FROM updated WHERE ${take}`;
+  if (!saved.count) throw problem("target_changed",409);
+}
+
 async function commit(sql:Sql,ref:Target,state:TakeState,p:PromiseRecord,live:Simulation,lines:Line[],
-  gate:ClaimGate,signal:AbortSignal,executor?:BlueprintExecutor) {
+  spans:Span[],gate:ClaimGate,signal:AbortSignal,executor?:BlueprintExecutor) {
   const {realityId,endClock}=state,status=lines.length ? "settled":"landed_otherwise";
   await sql.begin(async tx=>{
     signal.throwIfAborted();
@@ -215,6 +255,7 @@ async function commit(sql:Sql,ref:Target,state:TakeState,p:PromiseRecord,live:Si
     const id=await receipt(tx,ref,{actor:"Stage Director",kind:"settlement.offscreen",summary:p.publicTitle,
       clock:endClock,realityId,index:p.beatIndex,placeId:live.placeId,entityIds:[...live.actorIds],
       after:{promiseId:p.promiseId,postingReceiptId,status,portrayalMode:mode}});
+    if (lines.length && spans.length) await appendSpans(tx,ref,p,spans);
     for (const actorId of lines.length ? live.actorIds : []) {
       const perceivedText=lines.map(line=>line.name+" — "+line.text).join("\n");
       const sensoryId=await witness(tx,ref,realityId,p.beatIndex,id,{actorId,perceivedText,clarity:"clear"});
@@ -253,6 +294,7 @@ async function commit(sql:Sql,ref:Target,state:TakeState,p:PromiseRecord,live:Si
 }
 
 async function simulate(sql:Sql,ref:Target,state:TakeState,p:PromiseRecord,options:CastOptions,signal?:AbortSignal,executor?:BlueprintExecutor) {
+  if (stoppedSimulation(sql,ref,state.realityId,p.promiseId)) return;
   const spec=p.offscreenSpec ?? (()=>{throw problem("invalid_promise",409);})();
   const runId=runEpoch(ref,ref.pathEpoch)+":castlife:"+crypto.randomUUID(),stop=new AbortController();
   const lifecycle=signal ? AbortSignal.any([stop.signal,signal]) : stop.signal;
@@ -262,7 +304,8 @@ async function simulate(sql:Sql,ref:Target,state:TakeState,p:PromiseRecord,optio
   const placeId=spec.placeId ?? cast[0]?.placeId,keys=leasesFor(p,placeId);
   const list=settlingState(sql,ref).offscreenSimulations;
   const prior=list.find(s=>s.realityId===realityId && s.promiseId===p.promiseId);
-  if (prior?.stop) return;
+  // Stop can arrive while the cut and roster are being read.
+  if (prior?.stop || stoppedSimulation(sql,ref,realityId,p.promiseId)) return;
   const live:Simulation={target:ref,realityId,promiseId:p.promiseId,title:p.publicTitle,actorIds,placeId,
     updatedAtMs:Date.now(),status:"waiting_release",keys,stop:()=>stop.abort("stopped"),preempt:()=>stop.abort("preempted")};
   if (prior) list.splice(list.indexOf(prior),1,live);
@@ -273,8 +316,10 @@ async function simulate(sql:Sql,ref:Target,state:TakeState,p:PromiseRecord,optio
     if (gate.contention) stop.abort("preempted");
   });
   let client:SessionClient|undefined,committed=false;
+  const stopped=()=>stop.signal.reason==="stopped" || live.status==="stopped";
   try {
     await gate.acquire(keys);
+    lifecycle.throwIfAborted();
     flightLog.info({...ref,area:"turn",event:"claim.lease_acquired",message:"Off-screen claims acquired.",
       data:{runId,promiseId:p.promiseId,keys}});
     const current=await readPromise(sql,scope(ref,realityId),p.promiseId);
@@ -291,22 +336,25 @@ async function simulate(sql:Sql,ref:Target,state:TakeState,p:PromiseRecord,optio
     if (present) {
       const [place]=placeId ? await sql`SELECT canonical_name FROM (${effective(sql,cut,{kind:"place"})}) e
         WHERE NOT deleted AND entity_id=${placeId} LIMIT 1` : [];
+      lifecycle.throwIfAborted();
       client=await openManagedSessionClient(options.daemon,cut.rphSessionId,withAbortSignal(lifecycle,BACKGROUND_CONTEXT),
         ()=>({worldId:ref.worldId,branchId:ref.branchId}));
+      lifecycle.throwIfAborted();
       lines=await perform(sql,options,client,cut.rphSessionId,runId,ref,state,p,people,place?.canonical_name ?? "",live,pins,lifecycle);
     }
     lifecycle.throwIfAborted();
-    await commit(sql,ref,state,p,live,lines,gate,lifecycle,executor);
+    const spans=lines.length ? await transcriptSpans(sql,cut.rphSessionId,pins) : [];
+    await commit(sql,ref,state,p,live,lines,spans,gate,lifecycle,executor);
     committed=true;
     live.status="settled";
     return true;
   } catch (error) {
-    live.status="failed";
-    if (!committed && client) await retract(sql,client,cut.rphSessionId,runId,pins);
-    if (!lifecycle.aborted) throw error;
-    live.status=stop.signal.reason==="stopped" ? "stopped":"preempted";
+    live.status=stopped() ? "stopped" : lifecycle.aborted ? "preempted":"failed";
+    if (!committed && client && pins.size) await retract(sql,client,cut.rphSessionId,runId,pins);
+    if (!lifecycle.aborted && !stopped()) throw error;
     signal?.throwIfAborted();
   } finally {
+    if (stopped()) live.status="stopped";
     live.stop=live.preempt=live.keys=undefined;
     live.updatedAtMs=Date.now();
     options.changed?.();
@@ -316,11 +364,12 @@ async function simulate(sql:Sql,ref:Target,state:TakeState,p:PromiseRecord,optio
 
 export async function runOffscreenPromises(sql:Sql,ref:Target,state:TakeState,options:()=>Promise<CastOptions>,
   signal?:AbortSignal,executor?:BlueprintExecutor) {
-  const target=scope(ref,state.realityId),cut=await readCut(sql,target);
-  if (cut.activeRealityId!==cut.realityId) return;
+  const target=scope(ref,state.realityId);
   const attempted=new Set<string>();
   let host:CastOptions|undefined,progress:boolean;
   try {
+    const cut=await readCut(sql,target);
+    if (cut.activeRealityId!==cut.realityId) return;
     // A settled parent may expose a dependent before the current cursor.
     // A stopped or preempted run must not be retried in this same wave.
     do {
@@ -332,14 +381,13 @@ export async function runOffscreenPromises(sql:Sql,ref:Target,state:TakeState,op
         for (const p of page.items) {
           if (attempted.has(p.promiseId) || p.turnSeq>ref.turnSeq || p.dueClockMs!=null && p.dueClockMs>state.endClock) continue;
           attempted.add(p.promiseId);
+          if (stoppedSimulation(sql,ref,state.realityId,p.promiseId)) continue;
           if (await simulate(sql,ref,state,p,host??=await options(),signal,executor)) progress=true;
         }
         cursor=page.nextCursor ?? undefined;
       } while (cursor);
     } while (progress);
   } finally {
-    const live=settlingState(sql,ref);
-    live.offscreenSimulations=live.offscreenSimulations.filter(s=>s.stop || s.status!=="waiting_release" ||
-      s.target.takeId!==ref.takeId || s.target.pathEpoch!==ref.pathEpoch || s.target.turnSeq!==ref.turnSeq);
+    finishSimulations(sql,ref);
   }
 }

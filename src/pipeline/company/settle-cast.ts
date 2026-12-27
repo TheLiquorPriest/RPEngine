@@ -100,6 +100,23 @@ export async function settleBeatActors(sql:Sql,ref:Target,state:TakeState,option
   const client=await openManagedSessionClient(options.daemon,session,context,()=>({worldId,branchId}));
   const frames=new Map<string,string>();
   try {
+    // Player moves precede the wake, possibly by several pages. Phase A
+    // already delivered those moves to every dedicated seat that ran.
+    const dedicatedInTurn=new Set<string>();
+    let afterBeat=-1;
+    for (;;) {
+      signal?.throwIfAborted();
+      const page=await sql<{beat_index:number;keys:string[]}[]>`SELECT beat_index,
+        ARRAY(SELECT key FROM jsonb_each(beat_actor_entry_points) WHERE starts_with(key,'character:')
+          AND value->>'portrayalMode'='dedicated_agent' AND value->>'entryId'<>'0') AS keys
+        FROM rpe_v5.rpe_chronicle_beat
+        WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${ref.turnSeq}
+          AND take_id=${ref.takeId} AND reality_id=${realityId} AND beat_index>${afterBeat}
+        ORDER BY beat_index LIMIT 64`;
+      for (const row of page) for (const key of row.keys) dedicatedInTurn.add(key.slice(10));
+      if (page.length<64) break;
+      afterBeat=page.at(-1)!.beat_index;
+    }
     let cursor=-1,source:Promise<string>|undefined;
     for (;;) {
       const beats:StoredBeat[]=await sql`SELECT * FROM (${storedBeats(sql,ref,ref.turnSeq,ref.takeId)}) b
@@ -137,6 +154,7 @@ export async function settleBeatActors(sql:Sql,ref:Target,state:TakeState,option
         const results=await Promise.allSettled(people.map(async p=>{
           if (p.human && (p.mode==="off" || String(p.mode)==="human_only")) return;
           const actorId=p.entityId,key="character:"+actorId,w=witnesses.get(actorId);
+          if (b.part_name.startsWith("player-") && dedicatedInTurn.has(actorId)) return;
           const point:Point=b.beat_actor_entry_points[key] ?? {entryId:"0",activeCanonRevs:{}};
           if (point.portrayalMode==="dedicated_agent" && !point.needsSettlement && !point.delivery &&
             point.conversationId===client.getSnapshot().actors.find(a=>a.id===key)?.conversationId) return;

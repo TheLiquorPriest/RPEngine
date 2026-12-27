@@ -17,6 +17,7 @@ export interface CharacterSettling extends Progress {
 export interface Simulation extends Progress {
   promiseId:string;title:string;actorIds:readonly string[];placeId?:string;conversationId?:number;
   status:"waiting_release"|"running"|"settled"|"preempted"|"stopped"|"failed";
+  awaitingStage?:boolean;
   startedAtMs?:number;stop?:()=>void;preempt?:()=>void;keys?:string[];
 }
 interface BranchSettlingState {characterSettling:CharacterSettling[];offscreenSimulations:Simulation[]}
@@ -36,6 +37,18 @@ export function settlingState(pool:object,ref:BranchRef) {
   return state;
 }
 const same=(a:Target,b:Target)=>a.takeId===b.takeId && a.pathEpoch===b.pathEpoch && a.turnSeq===b.turnSeq;
+export function stoppedSimulation(pool:object,target:Target,realityId:string,promiseId:string) {
+  return settlingState(pool,target).offscreenSimulations.find(s=>s.status==="stopped" && s.realityId===realityId &&
+    s.promiseId===promiseId && same(s.target,target));
+}
+export function finishSimulations(pool:object,target:Target) {
+  const state=settlingState(pool,target);
+  state.offscreenSimulations=state.offscreenSimulations.filter(s=>{
+    if (!same(s.target,target)) return true;
+    s.awaitingStage=false;
+    return !!s.stop || s.status!=="waiting_release";
+  });
+}
 export function retireProgress(pool:object,ref:BranchRef,from:number,takeId?:string) {
   const state=settlingState(pool,ref);
   const keep=(s:Progress)=>s.target.turnSeq<from || takeId && (s.target.turnSeq!==from || s.target.takeId===takeId);
@@ -67,6 +80,7 @@ export function finishCharacters(pool:object,target:Target,error?:unknown) {
   const state=settlingState(pool,target);
   if (error) for (const s of state.offscreenSimulations) {
     if (!same(s.target,target) || s.status!=="waiting_release" || s.stop) continue;
+    s.awaitingStage=false;
     s.status="failed";
     s.updatedAtMs=Date.now();
   }
@@ -82,7 +96,9 @@ export function announceRelease(pool:object,plan:Deliberation,pathEpoch:number,b
   retireProgress(pool,target,turnSeq,takeId);
   const state=settlingState(pool,target);
   state.characterSettling=state.characterSettling.filter(s=>s.status!=="settled" || s.turnSeq>=turnSeq);
-  state.offscreenSimulations=state.offscreenSimulations.filter(s=>s.stop || s.target.turnSeq>=turnSeq);
+  // A disjoint turn can release while the prior Keeper is still working.
+  // Keep its waiting rows and Stop decisions until its Stage 3 pass.
+  state.offscreenSimulations=state.offscreenSimulations.filter(s=>s.stop || s.awaitingStage || s.target.turnSeq>=turnSeq);
   for (const [index,b] of beats.entries()) for (const [key,p] of Object.entries(b.entryPoints ?? {})) {
     if (!p.needsSettlement || !p.portrayalMode || !key.startsWith("character:")) continue;
     const actorId=key.slice(10),person=plan.cast.find(a=>a.entityId===actorId);
@@ -91,9 +107,14 @@ export function announceRelease(pool:object,plan:Deliberation,pathEpoch:number,b
   }
   for (const f of filings) if (f.offscreenSpec && (!f.realityId || f.realityId===realityId) &&
       (f.dueClockMs==null || f.dueClockMs<=plan.endClock)) {
+    const stopped=stoppedSimulation(pool,target,realityId,f.promiseId);
+    if (stopped) {
+      stopped.awaitingStage=true;
+      continue;
+    }
     const {actorIds,placeId}=f.offscreenSpec;
     state.offscreenSimulations.push({target,realityId,promiseId:f.promiseId,title:f.publicTitle,
-      actorIds,placeId,status:"waiting_release",updatedAtMs:Date.now()});
+      actorIds,placeId,status:"waiting_release",awaitingStage:true,updatedAtMs:Date.now()});
   }
 }
 

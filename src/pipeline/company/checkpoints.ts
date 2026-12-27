@@ -281,6 +281,7 @@ export async function replaceActorSpans(sql:Sql,client:SessionClient,
       if (p.firstEntryId && points[+idx-1]?.[actor]?.entryId!==p.entryId)
         list.push({first:+p.firstEntryId,last:+p.entryId,conversationId:p.conversationId});
       if (p.delivery?.entryId) list.push({first:p.delivery.entryId,last:p.delivery.entryId,conversationId:p.delivery.conversationId});
+      list.push(...(p.offscreen ?? []));
       if (list.length) ranges.set(actor,list);
     }
   }

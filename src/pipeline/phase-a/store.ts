@@ -64,6 +64,7 @@ export async function lockBranch(tx: TransactionSql, ref: BranchRef, expectedHea
 
 export type EntryPoints = Record<string,{entryId:string;activeCanonRevs:Record<string,string>;firstEntryId?:string;previousEntryId?:string;conversationId?:number;
   portrayalMode?:PortrayalMode;enactedBySelf?:boolean;needsSettlement?:boolean;
+  offscreen?:{first:number;last:number;conversationId:number}[];
   delivery?:{conversationId:number;before:number;entryId?:number;roomId:string}}>;
 export type BeatMembraneAcl = { visibility:"public"|"restricted"|"secret"; knownSeatIds:string[] };
 export function beatAudience(beat:Beat):BeatMembraneAcl {
@@ -303,6 +304,27 @@ export async function persistMovement(tx:TransactionSql,ref:TakeRef,beat:Beat,in
   if (!saved.count) throw problem("head_seq_conflict",409);
 }
 
+// CORE §16.5. Dialogue tags may split a bid. Mechanical receipts describe
+// actions in the engine's words and are never evidence of a dialogue edit.
+function dialogueEdited(spans:readonly string[],bid?:string) {
+  if (!spans.length) return false;
+  const normalize=(text:string)=>text.normalize("NFC").toLowerCase();
+  const clean=(text:string)=>text.replace(/[^\p{L}\p{N}]/gu,"");
+  const original=normalize(bid ?? ""),compact=clean(original);
+  if (!compact) return true;
+  if (spans.every(span=>compact.includes(clean(normalize(span))))) return false;
+  const spoken=normalize(spans.join("\n"));
+  let words=/[\p{L}\p{N}]{3,}/gu;
+  let tokens=spoken.match(words) ?? [];
+  if (tokens.length<2) {
+    words=/[\p{L}\p{N}]+/gu;
+    tokens=spoken.match(words) ?? [];
+  }
+  const offered=new Set(original.match(words) ?? []);
+  const recall=tokens.filter(token=>offered.has(token)).length/tokens.length;
+  return recall<0.45;
+}
+
 export async function storeBeat(tx: TransactionSql, ref: TakeRef, beat: Beat, index: number, clock: number,
   realityId: string, spans: readonly SpeakerSpan[], kind = "beat", before?: Data) {
   const membraneAcl=beatAudience(beat);
@@ -312,15 +334,18 @@ export async function storeBeat(tx: TransactionSql, ref: TakeRef, beat: Beat, in
   for (const key of Object.keys(entries)) if (key.startsWith("character:") &&
     !beat.portrayals?.some(p=>p.portrayalMode==="dedicated_agent" && key==="character:"+p.actorId)) delete entries[key];
   const enacted:Record<string,PortrayalMode>=Object.create(null);
-  const own=new Map<string,string[]>();
-  const add=(actor:string,text:string)=>{
-    const acts=own.get(actor) ?? [];
+  const own=new Map<string,string[]>(),spoken=new Map<string,string[]>();
+  const add=(target:Map<string,string[]>,actor:string,text:string)=>{
+    const acts=target.get(actor) ?? [];
     acts.push(text);
-    own.set(actor,acts);
+    target.set(actor,acts);
   };
-  for (const span of spans) add(span.speakerEntityId,beat.prose.slice(span.start,span.end));
-  for (const act of beat.mutations ?? []) add(act.actorId,act.action);
-  const clean=(text:string)=>text.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]/gu,"");
+  for (const span of spans) {
+    const text=beat.prose.slice(span.start,span.end);
+    add(spoken,span.speakerEntityId,text);
+    add(own,span.speakerEntityId,text);
+  }
+  for (const act of beat.mutations ?? []) add(own,act.actorId,act.action);
   const cast=new Map(beat.portrayals?.map(p=>[p.actorId,p]));
   for (const actorId of own.keys()) if (!cast.has(actorId) && actorId!==beat.playerSeatId)
     cast.set(actorId,{actorId,portrayalMode:"direct_authorial"});
@@ -329,8 +354,7 @@ export async function storeBeat(tx: TransactionSql, ref: TakeRef, beat: Beat, in
     const key="character:"+actorId,dedicated=portrayalMode==="dedicated_agent";
     const point=dedicated ? entries[key] : undefined;
     const actions=own.get(actorId) ?? [];
-    const normalized=clean(bid ?? "");
-    const edited=!!normalized && actions.some(text=>clean(text) && !normalized.includes(clean(text)));
+    const edited=dedicated && dialogueEdited(spoken.get(actorId) ?? [],bid);
     const enactedBySelf=!!actions.length || !dedicated || beat.authorSeatId===key || !!bid?.trim();
     if (enactedBySelf) enacted[actorId]=portrayalMode;
     entries[key]={...point ?? {entryId:"0",activeCanonRevs:{}},portrayalMode,enactedBySelf,
