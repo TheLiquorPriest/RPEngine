@@ -9,11 +9,12 @@ import type { EntityState } from "../../kernel/cow/read";
 import { extractAndStripThoughtSpans } from "../prose";
 import { lineage } from "../../minds/tiers/access";
 export { runPhaseB2Consolidation, consolidate, clearBeatIndex, type ConsolidationHooks, type Intersection } from "./keeper";
-import { includeAccountOwners,localCalendars,readBlueprintMounts,readBlueprintComponents,readBlueprintTick,type BlueprintEvent,type BlueprintExecutor } from "../../blueprints";
+import { includeAccountOwners,readBlueprintMounts,readBlueprintComponents,readBlueprintTick,type BlueprintEvent,type BlueprintExecutor } from "../../blueprints";
 import { blueprintRows, captureBlueprintDeltas } from "../../kernel/cow/projections";
 import { effective, readCut } from "../../kernel/cow/read";
 import { mutate } from "../../kernel/cow/write";
-import { cascade, scheduledEvents, schedulesFor } from "../blueprints";
+import { cascade } from "../blueprints";
+import { settleTimeSkip } from "./skip";
 
 // A declarative schedule can carry its own posting instead of naming an installed hook.
 // Admit the posting and its period key as one reversible cut, including inherited preimages.
@@ -35,51 +36,40 @@ async function post(tx:TransactionSql,ref:TakeRef,realityId:string,clock:number,
   return 1;
 }
 
-export async function settleHooks(tx:TransactionSql,ref:TakeRef,state:TakeState,executor?:BlueprintExecutor) {
+export async function settleHooks(tx:TransactionSql,ref:TakeRef & {pathEpoch?:number},state:TakeState,executor?:BlueprintExecutor) {
   const {realityId,endClock,startClock,schedules=[]}=state;
   const scope={...ref,realityId,literaryTurnSeq:ref.turnSeq};
-  const trial=endClock>startClock ? await storyTimeCut(tx,await readCut(tx,scope),startClock,endClock) : undefined;
+  const cut=await readCut(tx,scope);
+  const trial=endClock>startClock ? await storyTimeCut(tx,cut,startClock,endClock) : undefined;
   const mounts=await readBlueprintMounts(tx,scope);
   const active=mounts.filter(m=>m.enabled && m.bundle && m.granularity!=="off");
   const events:BlueprintEvent[]=[];
-  const ids=new Set([...state.changedEntities ?? [],...schedules.map(s=>s.entityId)]);
+  const ids=new Set(state.changedEntities ?? []);
   let ticks=0;
+  if (endClock>startClock) {
+    const settled=await settleTimeSkip(tx,cut,startClock,endClock,{
+      executor,mounts:active,takeId:ref.takeId,literaryTurnSeq:ref.turnSeq,pathEpoch:ref.pathEpoch,fixedSpan:!state.outcomes?.skipTrial,
+    });
+    ticks+=settled.ticks;
+    for (const id of settled.changedEntityIds) ids.add(id);
+  }
   for (const job of schedules) {
     const m=mounts.find(m=>m.blueprintId===job.blueprintId);
-    if (m && schedulesFor(m,true).some(s=>s.scheduleId===job.scheduleId)) continue;
-    if (!m) ticks+=await post(tx,ref,realityId,endClock,job);
+    // Declared periods have already fired at their actual instants. A
+    // supplied turn-end event must not double-post or bypass their window.
+    if (m && (packV54(m.bundle).periodSchedules?.some(s=>s.scheduleId===job.scheduleId) ||
+      packV54(m.bundle).clockBoundaryDriver?.scheduleId===job.scheduleId)) continue;
+    const due=job.changes.dueClockMs ?? job.changes.toClockMs;
+    if (typeof due==="number" && (due<=startClock || due>endClock)) continue;
+    ids.add(job.entityId);
+    if (!m) ticks+=await post(tx,ref,realityId,typeof due==="number" ? due : endClock,job);
     else if (active.includes(m) && m.bundle?.hooks.some(h=>h.scheduleId===job.scheduleId)) {
       events.push({blueprintId:job.blueprintId,type:"onClockTick",scheduleId:job.scheduleId,entityId:job.entityId,periodKey:job.periodKey,data:job.changes});
     }
   }
-  const cut=await readCut(tx,scope);
-  // Calendar guests own the projection and pay cycle. Select observers and payees
-  // in the same cut so their derived events can post in this one savepoint.
-  const drivers=active.flatMap(m=>packV54(m.bundle).clockBoundaryDriver ?? []);
-  if (endClock>startClock && drivers.length) {
-    const days=await localCalendars(tx,cut,startClock,endClock,201,
-      events.filter(e=>drivers.some(d=>d.scheduleId===e.scheduleId)).map(e=>e.entityId!),active);
-    if (days.length>200) throw new RangeError("Too many local calendars for one settlement");
-    for (const {entityId,config,day,driver} of days) {
-      ids.add(entityId);
-      for (const field of driver.participantListFields) for (const id of config[field] ?? []) ids.add(id);
-      if (!events.some(e=>e.blueprintId===driver.blueprintId && e.entityId===entityId && e.scheduleId===driver.scheduleId))
-        events.push({blueprintId:driver.blueprintId,type:"onClockTick",scheduleId:driver.scheduleId,entityId,periodKey:"day-"+day,
-          data:{fromClockMs:startClock,toClockMs:endClock}});
-    }
-  }
-  const places=await scheduledEvents(tx,cut,active,events,ids,startClock,endClock,ref.turnSeq,false);
-  if (events.some(e=>e.scheduleId)) await includeAccountOwners(tx,cut,ids,active);
+  if (events.length) await includeAccountOwners(tx,await readCut(tx,scope),ids,active);
   if (active.some(m=>m.bundle!.hooks.some(h=>h.event==="onTurnClose"))) events.push({type:"onTurnClose"});
   if (events.length) {
-    for (const m of active) for (const s of schedulesFor(m,false)) if (s.entitySelector==="place")
-      for (const e of events) if (e.blueprintId===m.blueprintId && e.scheduleId===s.scheduleId && e.entityId) places.add(e.entityId);
-    if (places.size) {
-      const occupants=await tx`select entity_id from (${effective(tx,cut)}) e where not deleted and kind='person'
-        and place_id=any(${[...places]}::text[]) order by entity_id limit 201`;
-      if (occupants.length>200) throw new RangeError("Too many place occupants for one settlement");
-      for (const row of occupants) ids.add(row.entity_id);
-    }
     const result=await cascade(tx,{...scope,actorSeat:"Clerk",clockMs:endClock,events,entityIds:[...ids]},executor,active);
     ticks+=result.ticks;
     for (const id of result.changed) ids.add(id);

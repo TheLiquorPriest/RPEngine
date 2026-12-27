@@ -7,7 +7,7 @@ import { beliefEpistemicModeSchema, kernelValidators, type CastBeliefRevision, t
 import { authorizeProjection, canInspect, historical, isShowrunner, lineage, MembraneForbiddenError, onBranch, pageSize, recordChanges,
   requireWriter, type MindKey, type MindSql, type MindWrite, type SeatCaller, type Viewer } from "./access";
 import { disclosure, dispositionTemplate, type Disposition } from "./disposition";
-import { episodes } from "./episodes";
+import { episodes, visitedReality } from "./episodes";
 
 export const claimModeSchema = union([beliefEpistemicModeSchema,oneOf(["direct_witness","read_document","rumor"])]);
 type ClaimMode = Static<typeof claimModeSchema>;
@@ -27,12 +27,14 @@ export function requireEditor(key: SeatCaller & Partial<Viewer>) {
     key.callerRole !== "Author" || !key.explicitShowrunnerEdit)) throw new MembraneForbiddenError();
 }
 
-export function beliefRows(sql: MindSql, actor: Fragment, filter: Fragment = sql`true`) {
+export function beliefRows(sql: MindSql, actor: Fragment, filter: Fragment = sql`true`,
+  { allVisitedRealities = false }: { allVisitedRealities?: boolean } = {}) {
   return sql`SELECT * FROM (
-    SELECT DISTINCT ON (b.subject_kind,b.subject_id,b.claim_facet) b.*
+    SELECT DISTINCT ON (b.reality_id,b.subject_kind,b.subject_id,b.claim_facet) b.*
     FROM lineage l JOIN rpe_v5.rpe_cast_belief b ON b.world_id=l.wid AND b.branch_id=l.bid AND b.state_seq<=l.cap
-    WHERE b.reality_id=(SELECT rid FROM cut) AND b.actor_id=${actor} AND (${filter})
-    ORDER BY b.subject_kind,b.subject_id,b.claim_facet,l.hop DESC,b.state_seq DESC,b.belief_rev_id DESC
+    WHERE ${allVisitedRealities ? visitedReality(sql,actor,sql`b.reality_id`) : sql`b.reality_id=(SELECT rid FROM cut)`}
+      AND b.actor_id=${actor} AND (${filter})
+    ORDER BY b.reality_id,b.subject_kind,b.subject_id,b.claim_facet,l.hop DESC,b.state_seq DESC,b.belief_rev_id DESC
   ) current_beliefs WHERE NOT deleted AND retcon_disposition IS DISTINCT FROM 'excised'
     AND (retcon_fence_id IS NULL OR retcon_disposition='permitted_character_error')`;
 }

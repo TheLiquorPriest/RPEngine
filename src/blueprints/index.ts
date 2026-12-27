@@ -1,7 +1,7 @@
 // CORE §§1.3, 9.1, API ch. 7. Dispatchable server-owned exports. The
 // control plane keeps its pooled reader. Guests only run on a worker arena.
 import { arr, bigint, bool, int, map, num, obj, oneOf, opt, str, union, unknown, type Schema } from "@earendil-works/pi-schema";
-import { AsyncDisposableHandle, defineAsyncOp, defineSyncOp } from "../supervisor";
+import { AsyncDisposableHandle, defineAsyncOp, defineSyncOp, type KernelSupervisor } from "../supervisor";
 import { blueprintRows } from "../kernel/cow/projections";
 import { hasVehicleEvolution,evolveVehicles } from "./evolve/first-party";
 import { packV54 } from "./sdk/declarations";
@@ -48,12 +48,16 @@ export * from "./forge";
 // Phase B1 and Epoch Forge take the same snapshot of local calendars and
 // payment endpoints. Observer copies are projections, never additional ticks.
 export async function localCalendars(sql:Database,c:Cut,start:number,end:number,limit:number,scheduled:string[]=[],
-  mounts?:BlueprintMount[]) {
+  mounts?:BlueprintMount[],includeUncrossed=false) {
   const drivers=(mounts ?? await mountsAt(sql,c)).flatMap(m=>{
     const driver=packV54(m.bundle).clockBoundaryDriver;
     return driver && m.enabled && m.granularity!=="off" ? [{...driver,blueprintId:m.blueprintId}] : [];
   });
   if (!drivers.length) return [];
+  const localDay=(at:number)=>sql`floor((${at}::numeric+shift+60000*coalesce((
+    select (s->>'offsetMinutes')::numeric from jsonb_array_elements(config->'daylightSaving') s
+    where (s->>'fromClockMs')::numeric<=${at} and (s->>'toClockMs')::numeric>${at} limit 1
+  ),0))/86400000)::float8`;
   return sql`with local_dates as (
     select p.place_id,d.driver,coalesce(p.data_jsonb->(d.driver->>'configField'),'{}'::jsonb) as config
     from jsonb_array_elements(${json(sql,drivers)}) d(driver)
@@ -63,9 +67,10 @@ export async function localCalendars(sql:Database,c:Cut,start:number,end:number,
     select place_id,driver,config,((coalesce((config->>'offsetMinutes')::numeric,0)
       -coalesce((config->>'dayStartMinutes')::numeric,0))*60000
       -coalesce((config->>'epochClockMs')::numeric,0)) as shift from local_dates
-  ) select place_id as "entityId",driver,config,floor((${end}+shift)/86400000)::text as day from calendars
-    where floor((${start}+shift)/86400000)<floor((${end}+shift)/86400000)
-      or place_id=any(${scheduled}::text[])
+  ), bounds as (
+    select *,${localDay(start)} as "fromDay",${localDay(end)} as "toDay" from calendars
+  ) select place_id as "entityId",driver,config,shift::float8 as shift,"fromDay","toDay","toDay"::text as day from bounds
+    where ${includeUncrossed} or "fromDay"<"toDay" or place_id=any(${scheduled}::text[])
     order by place_id,driver->>'blueprintId' limit ${limit}`;
 }
 
@@ -286,3 +291,9 @@ export const executeBlueprintGuestOp = defineAsyncOp({
   inputSchema:obj({blueprintId:text,hookOrVerb:text,source:text,seed:bigint(),worldClockMs:num(),metered:opt(bool()),fuel:opt(num()),timeoutMs:opt(num())}),
   fn:(ctx,q)=>ctx.guard(q),
 });
+
+// CORE §16.7. A preview keeps its savepoint on the branch connection.
+// Dispatch each guest with the same cursor RPC and cancellation as a verb.
+export function blueprintGuestExecutor(supervisor:Pick<KernelSupervisor,"dispatch">,signal:AbortSignal):BlueprintExecutor {
+  return {execute:(call,options)=>supervisor.dispatch(executeBlueprintGuestOp,call,{...options,signal})};
+}

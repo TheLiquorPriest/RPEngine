@@ -180,14 +180,16 @@ export async function recallMemories(sql: MindSql, key: MindKey & SeatCaller & {
   const refs = key.entityRefs ?? [];
   const cut=await historical(sql,key),limit=pageSize(Math.min(8,key.limit ?? 8));
   const rows = await sql`WITH ${memories(sql,cut,key.actorId)} SELECT ${memoryColumns(sql)}
+      ,(SELECT at_seq FROM cut) recall_seq,(SELECT rid FROM cut) recall_reality
     FROM memories, websearch_to_tsquery('english', ${key.query}) cue
     WHERE world_id = ${key.worldId} AND branch_id = ${key.branchId} AND actor_id = ${key.actorId}
       AND ((edited_text IS NULL AND tsv_en @@ cue) OR to_tsvector('english',edited_text) @@ cue ${refs.length ? sql`OR entity_refs && ${refs}::text[]` : sql``})
     ORDER BY (entity_refs && ${refs}::text[]) DESC, ts_rank_cd(coalesce(to_tsvector('english',edited_text),tsv_en), cue) DESC,
       emotional_charge DESC, turn_seq DESC, memory_id DESC LIMIT ${limit}`;
   const ids=rows.map(r=>r.episode_id);
-  const linked=ids.length && limit>1 ? await sql`WITH ${lineage(sql,cut)}
-    SELECT b.* FROM (${beliefRows(sql,sql`${key.actorId}`)}) b
+  const linked=ids.length && limit>1 ? await sql`WITH ${lineage(sql,{...cut,
+    asOfStateSeq:Number(rows[0].recall_seq),realityId:rows[0].recall_reality})}
+    SELECT b.* FROM (${beliefRows(sql,sql`${key.actorId}`,undefined,{allVisitedRealities:true})}) b
     WHERE b.supporting_episode_ids && ${ids}::uuid[] AND ${actorBeliefFilter(sql)}
     ORDER BY b.state_seq DESC,b.belief_rev_id DESC LIMIT ${limit-1}` : [];
   const seen=new Set<string>();
@@ -247,14 +249,15 @@ export async function memoryTimeline(sql: MindSql, key: MindKey & MemoryPage) {
 export type GeologicalCore = Omit<Tier3GeologicalSelf, "actorId" | "pendingGrowthProposals"> & { ideal?: string };
 export type Tier3State = Omit<Tier3GeologicalSelf, "pendingGrowthProposals"> & {
   ideal?: string; seatTier: SeatTier; ensembleGroupId: string | null; understudyMode: UnderstudyMode;
-  castLineTrusted: boolean; updatedAtTurnSeq: number;
+  castLineTrusted: boolean; updatedAtTurnSeq: number; livedElapsedMs: number;
   pendingGrowthProposals: Awaited<ReturnType<typeof listPendingGrowthProposals>>;
 };
 export type SelfInput = MindWrite & {
   self: GeologicalCore; turnSeq: number; speakerColor?: string; competenceEnvelope?: CompetenceEnvelope; seatTier?: SeatTier; ensembleGroupId?: string | null;
   understudyMode?: UnderstudyMode; castLineTrusted?: boolean;
 };
-interface SelfRow {
+export interface SelfRow {
+  livedElapsedMs: number;
   seatTier: SeatTier;
   ensembleGroupId: string | null;
   understudyMode: UnderstudyMode;
@@ -272,7 +275,7 @@ export async function selfRow(sql: MindSql, key: ActorKey): Promise<SelfRow | un
     return [id, { ...standing, targetEntityId: id, updatedAtTurnSeq: updatedAtStateSeq }];
   }));
   return { ...{ seatTier: row.seatTier, understudyMode: row.understudyMode, castLineTrusted: row.castLineTrusted },
-    ensembleGroupId: row.ensembleGroupId ?? null, updatedAtTurnSeq: row.stateSeq,
+    ensembleGroupId: row.ensembleGroupId ?? null, updatedAtTurnSeq: row.stateSeq, livedElapsedMs: row.livedElapsedMs,
     payloadJsonb: { voiceFingerprint, coreConvictions, scarsAndTraumas, instinctiveReflexes, originLensIds,
       standingGraph, ...(ideal != null && { ideal }) } };
 }
@@ -320,7 +323,7 @@ export async function upsertTier3Self(sql: MindSql, input: SelfInput) {
     await writeSelf(tx, input, turnSeq, old, {
       seatTier: seatTier ?? old?.seatTier ?? "principal", ensembleGroupId: ensembleGroupId === undefined ? old?.ensembleGroupId ?? null : ensembleGroupId,
       understudyMode: understudyMode ?? old?.understudyMode ?? "off", castLineTrusted: castLineTrusted ?? old?.castLineTrusted ?? false,
-      updatedAtTurnSeq: turnSeq, payloadJsonb: { ...payload, ...(ideal !== undefined && { ideal }) },
+      livedElapsedMs: old?.livedElapsedMs ?? 0, updatedAtTurnSeq: turnSeq, payloadJsonb: { ...payload, ...(ideal !== undefined && { ideal }) },
     }, input);
     return await getTier3Self(tx, input);
   });

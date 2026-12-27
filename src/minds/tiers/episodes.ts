@@ -1,6 +1,6 @@
 // CORE §§5.1, 7.2. Source events are immutable. Branch-local receipts carry
 // deliberate revisions. No effective Cast query can see a withdrawn source.
-import type { Row, TransactionSql } from "postgres";
+import type { Fragment, Row, TransactionSql } from "postgres";
 import { readCut, realityAt } from "../../kernel/cow/read";
 import { kernelValidators, type CastEpisode, type CognitiveProvenance } from "../../kernel/types";
 import { authorizeProjection, canInspect, historical, lineage, MembraneForbiddenError, onBranch, pageSize, recordChanges, requireWriter, transition,
@@ -43,6 +43,23 @@ export function episode(row: Row): CastEpisode {
     ...(row.place_id && { placeId: row.place_id }), ...(row.struck_at_state_seq != null && { struckAtStateSeq: Number(row.struck_at_state_seq) }) };
 }
 
+// CORE §16.7. A fork can inherit every visited reality without having a
+// local header. Resolve the winning person at the same cut as the memory.
+export function visitedReality(sql: MindSql, actor: Fragment, reality: Fragment) {
+  return sql`(${reality}=(SELECT rid FROM cut) OR EXISTS (
+    SELECT 1 FROM lineage x JOIN rpe_v5.rpe_reality r ON r.world_id=x.wid AND r.branch_id=x.bid
+    CROSS JOIN LATERAL (
+      SELECT p.deleted,p.state_json,p.physical_parent FROM lineage x CROSS JOIN LATERAL (
+        SELECT deleted,state_json,physical_parent FROM rpe_v5.rpe_entity_rev
+        WHERE world_id=x.wid AND branch_id=x.bid AND reality_id=r.reality_id
+          AND entity_id=${actor} AND kind='person' AND state_seq<=x.cap
+        ORDER BY state_seq DESC LIMIT 1
+      ) p ORDER BY x.hop DESC LIMIT 1
+    ) person WHERE r.reality_id=${reality} AND NOT person.deleted AND
+      (person.state_json->>'presence' IN ('present','away') OR person.physical_parent IS NOT NULL)
+    LIMIT 1))`;
+}
+
 // Requires the shared lineage CTE. Apply the immutable row cut and winning
 // receipt together so inherited strikes survive both forks and rewind. A
 // same-actor shadow masks its source unless the Showrunner explicitly kept it.
@@ -66,20 +83,7 @@ export function episodes(sql: MindSql, key: BranchCut, actor?: string, audit = f
         THEN revision.state#>>'{provenance,fidelityState}' ELSE e.sensory_fidelity END AS sensory_fidelity,
       revision.state->'provenance' AS original_provenance,e.tsv_en,revision.state->>'subjectiveText' AS edited_text
     FROM lineage l JOIN rpe_v5.rpe_cast_episode e ON e.world_id=l.wid AND e.branch_id=l.bid AND e.state_seq<=l.cap
-      AND (e.reality_id=(SELECT rid FROM cut) ${actor == null ? sql`` : sql`OR e.reality_id IN (
-        -- A returning traveler keeps a person marked away in each visited
-        -- reality. Resolve the winning revision before checking its pose.
-        SELECT r.reality_id FROM cut JOIN rpe_v5.rpe_reality r USING(world_id,branch_id)
-        CROSS JOIN LATERAL (
-          SELECT p.deleted,p.state_json,p.physical_parent FROM lineage x CROSS JOIN LATERAL (
-            SELECT deleted,state_json,physical_parent FROM rpe_v5.rpe_entity_rev
-            WHERE world_id=x.wid AND branch_id=x.bid AND reality_id=r.reality_id
-              AND entity_id=${actor} AND kind='person' AND state_seq<=x.cap
-            ORDER BY state_seq DESC LIMIT 1
-          ) p ORDER BY x.hop DESC LIMIT 1
-        ) person WHERE NOT deleted AND
-          (state_json->>'presence' IN ('present','away') OR physical_parent IS NOT NULL)
-      )`})
+      AND ${actor == null ? sql`e.reality_id=(SELECT rid FROM cut)` : visitedReality(sql,sql`${actor}`,sql`e.reality_id`)}
     ${transition(sql, "memory", sql`e.episode_id`, sql`e.actor_id`)}
     ${audit ? sql`` : sql`LEFT JOIN LATERAL (
       SELECT h.retcon_fence_id,h.retcon_disposition,h.struck_at_state_seq<=x.cap as struck

@@ -1,6 +1,9 @@
 // CORE §§2.1, 5.2, 6.1–2 and API ch. 3. Short SQL barriers around the durable room's deliberation.
 import type { Sql, TransactionSql } from "postgres";
 import { crystallizeActorsForScene } from "../../kernel/migrate/crystallize";
+import { accrueLivedTime } from "../../kernel/realities";
+import { readCut } from "../../kernel/cow/read";
+import { previewTimeSkip } from "../promises/skip";
 import { deriveDeterministicSeed, Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
 import { kernelValidators, type FiveChannelInput, type NewestInputMode, type PacingPolicy,
   type TurnSituation } from "../../kernel/types";
@@ -313,6 +316,8 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   const { turnSeq, takeId } = ref;
   const seed = recovery ? BigInt(recovery.seed) : deriveDeterministicSeed(branchId, turnSeq, realityId);
   const calls: Data[] = recovery?.checkpoint?.calls ?? [];
+  const lived=new Map<string,number>();
+  let skipPreviewSeq:number|undefined;
   let priorEntries:EntryPoints={};
   const previous = new Map<string, readonly PromptZoneBreakdown[]>();
   if (barrier.head.lastTurnActiveTake) {
@@ -338,7 +343,12 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
     outcomes: recovery?.outcomes ?? {},turnFaults,guidanceFor:resources.fragments,competenceFor:resources.competence,
     recordExternal(call) { calls.push(call); },
     preparePrompt(seatId, input, options) {
-      const prompt = compileSeatPrompt({...input,guidanceFragments:[...input.guidanceFragments,...resources.fragments.zoned(seatId)],
+      // Only the bound character receives that person's subjective clock.
+      // Keep the changing value out of the session-stable voice and lore.
+      const elapsed=input.seatId && "tier3Self" in input.identity ? lived.get(input.seatId) : undefined;
+      const tier1Slots=elapsed===undefined ? input.tier1Slots :
+        [...input.tier1Slots,JSON.stringify({livedElapsedMs:elapsed})];
+      const prompt = compileSeatPrompt({...input,tier1Slots,guidanceFragments:[...input.guidanceFragments,...resources.fragments.zoned(seatId)],
         competence:resources.competence(seatId) ?? input.competence},options,previous.get(seatId));
       return { prompt, async recordUsage(usage) {
         const snapshot = await recordSeatPrompt(host.context.telemetry,sessionId,seatId,prompt,usage.cacheHitRatio);
@@ -371,6 +381,13 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
       plan.cast=await roster(sql,ref,plan.places,[...actorIds,...plan.parts.flatMap(b=>b.witnesses?.map(w=>w.actorId) ?? []),
         ...input.cast?.map(c=>c.entityId) ?? [],
         ...plan.focalizer ? [plan.focalizer] : []]);
+      const castIds=plan.cast.map(p=>p.entityId);
+      if (castIds.length) {
+        const seats=await sql`WITH ${lineage(sql,{...ref,asOfStateSeq:plan.stateSeq})}
+          SELECT actor,coalesce(s.lived_elapsed_ms,0) elapsed FROM unnest(${castIds}::text[]) actor
+          LEFT JOIN LATERAL (${seatRow(sql,sql`actor`)}) s ON true LIMIT ${castIds.length}`;
+        for (const row of seats) lived.set(row.actor,Number(row.elapsed));
+      }
       for (const seat of plan.cast) if (players.some(p=>p.seatId===seat.entityId)) {
         seat.human=true;
         seat.role="understudy";
@@ -432,11 +449,23 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
 
     if (workflow==="skip") {
       const saved=plan.outcomes.skipTrial as {throughClockMs:number}|undefined;
-      if (saved) plan.endClock=saved.throughClockMs;
-      else {
+      const target=Math.min(clock+delta,plan.endClock);
+      const preview=await sql.begin(async tx=>{
+        const now=await lockBranch(tx,ref);
+        checkPredecessor(now,barrier.head);
+        const cut=await readCut(tx,{...ref,realityId});
+        return previewTimeSkip(tx,cut,clock,target,{executor:host.blueprintExecutor,signal:host.context.abortSignal});
+      }).catch(interrupt);
+      skipPreviewSeq=preview.asOfStateSeq;
+      if (saved && saved.throughClockMs>preview.throughClockMs) throw problem("head_seq_conflict",409);
+      plan.endClock=saved?.throughClockMs ?? preview.throughClockMs;
+      if (!saved) {
         if (!host.skip) throw problem("missing_skip_pass");
         Object.assign(plan.outcomes,await host.skip(plan).catch(interrupt));
       }
+      const trial=plan.outcomes.skipTrial as {throughClockMs:number;remainingMs:number}|undefined;
+      plan.endClock=Math.min(plan.endClock,trial?.throughClockMs ?? target,preview.throughClockMs);
+      if (trial) plan.outcomes.skipTrial={...trial,throughClockMs:plan.endClock,remainingMs:target-plan.endClock};
     }
     if (!recovery && host.resolve) Object.assign(plan.outcomes, await host.resolve(new Xoshiro128StarStar(seed), plan));
     const lockedRevision = recovery?.checkpoint?.lockedRevision;
@@ -517,6 +546,16 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
     const now = await lockBranch(tx, ref);
     await run?.claims?.assertOwned(tx);
     checkPredecessor(now,barrier.head);
+    if (now.rate!==rate) throw problem("head_seq_conflict",409);
+    if (skipPreviewSeq!==undefined && skipPreviewSeq!==now.headSeq && plan.endClock>clock) {
+      // A concurrent, disjoint release is legal unless it introduced an
+      // earlier stop. Never publish a locked draft across a new hinge.
+      const cut=await readCut(tx,{...ref,realityId});
+      const preview=await previewTimeSkip(tx,cut,clock,plan.endClock,{
+        executor:host.blueprintExecutor,signal:host.context.abortSignal,
+      });
+      if (preview.throughClockMs<plan.endClock) throw problem("head_seq_conflict",409);
+    }
     if (input.tableRound) await advanceRound(tx,ref,input.tableRound);
     const updated = await tx`UPDATE rpe_v5.rpe_branch SET head_seq=head_seq+1,head_turn_seq=head_turn_seq+1,updated_at=${Date.now()}
       WHERE world_id=${worldId} AND branch_id=${branchId} AND head_seq=${now.headSeq}
@@ -587,6 +626,10 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
             ${json(tx,{windowName:"author-notebook",partName:path,turnSeq,takeId})},${Date.now()})`;
       }
       await setClock(tx, ref, realityId, plan.endClock);
+      if (plan.endClock>clock) {
+        const cut=await readCut(tx,{...ref,realityId});
+        await accrueLivedTime(tx,cut,Math.round(plan.endClock-clock));
+      }
     }
     await recordSideEffects(tx, input, ref, stateSeq);
     host.context.abortSignal?.throwIfAborted();

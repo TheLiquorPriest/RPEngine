@@ -3,12 +3,15 @@ import { arr, bool, int, map, num, obj, oneOf, opt, str, union, unknown, type St
 import { postureModeSchema, sovereigntyProfileSchema, storySourceModeSchema, worldSurfaceVoiceSchema } from "../../kernel/types";
 import { clearBranch, branch as readBranch, commitKernelMutation, createWorld, createOpening, createBranch, createRehearsalFork, compareBranches,
   promoteRehearsalToCanon, discardRehearsal, keepDiscoveriesAndDiscardTake, type BranchHeader } from "../../kernel/cow";
-import { branchHeader, effective, headers, json } from "../../kernel/cow/read";
+import { atomic, branchHeader, effective, headers, json, readCut } from "../../kernel/cow/read";
 import { knownPortals, playContext } from "./perception";
-import { nextHinge } from "./promises";
+import { realityViewer, skipTarget, visiblePreview } from "./skip-preview";
+import { previewTimeSkip, settleTimeSkip } from "../../pipeline/promises/skip";
+import { lockedCut } from "../../blueprints/sdk/store";
+import { flightLog } from "../../kernel/log";
 import { portalAt } from "../../kernel/spatial";
 import { createReality, updateReality, advanceRealityClock, transitCrossReality } from "../../kernel/realities";
-import { instantiateStarterWorld, STARTER_WORLD_MANIFESTS, ALL_FIRST_PARTY_BLUEPRINTS } from "../../blueprints";
+import { blueprintGuestExecutor, instantiateStarterWorld, STARTER_WORLD_MANIFESTS, ALL_FIRST_PARTY_BLUEPRINTS } from "../../blueprints";
 import { writeArticle } from "../../wiki/compiler/articles";
 import { directory, directoryPage, position } from "./collections";
 import { scope } from "../server/template";
@@ -89,12 +92,6 @@ async function settle(c: Context, mode: string, q: Partial<Static<typeof discove
   return { ...result,branchId:shortId(child.branchId),parentBranchId:shortId(c.b),archiveSessions:[child.rphSessionId] };
 }
 
-// A veiled owner without a seat header still has a branch POV. Resolve it
-// before head() checks visits, including when the requested reality is away.
-async function realityViewer(c:Context,asOfStateSeq?:number) {
-  if (c.viewer.veilPolicy==="open" || c.viewer.seatId) return c;
-  return playContext(c,await head(c,{asOfStateSeq}));
-}
 export const worlds: Route[] = [
   route("GET", "/worlds", "owner", directory, async ({ sql }, q) => {
     const rows = await sql`select w.*,counted.*, (select count(*)::int from rpe_v5.rpe_branch b where b.world_id=w.world_id
@@ -234,19 +231,26 @@ export const worlds: Route[] = [
       nextCursor:rows[limit]?rows[limit-1].portal_id:null};
   }),
   route("POST",branch+"/realities/:realityId/advance-clock","owner_any_veil",obj({expectedHeadSeq:opt(seq),
-    deltaMs:opt(num({minimum:0})),targetClockMs:opt(num()),dryRun:opt(bool())}),async(c,q)=>{
+    deltaMs:opt(num({minimum:0})),targetClockMs:opt(num()),dryRun:opt(bool())}),async(caller,q)=>{
+    const c=await realityViewer(caller);
     const h=await head(c,{realityId:c.params.realityId});
-    if ((q.deltaMs==null)===(q.targetClockMs==null) || q.targetClockMs!=null && q.targetClockMs<h.clock) invalid();
+    const target=skipTarget(h.clock,q,true);
     const wr=await write(c,{realityId:h.r,expectedHeadSeq:q.expectedHeadSeq ?? h.n});
-    const elapsedMs=q.deltaMs ?? (q.targetClockMs!-h.clock);
-    const requestedTargetClockMs=h.clock+elapsedMs;
-    if (!Number.isFinite(requestedTargetClockMs)) invalid();
-    if (q.dryRun) {
-      const hinge=c.viewer.veilPolicy==="open" ? await nextHinge(c.sql,h.cut,h.clock,requestedTargetClockMs) : undefined;
-      return {dryRun:true,headSeq:h.n,realityId:h.r,startClockMs:h.clock,requestedTargetClockMs,paused:h.rate===0,
-        throughClockMs:hinge?.atClockMs ?? requestedTargetClockMs,stoppedEarly:!!hinge && hinge.atClockMs<requestedTargetClockMs,stoppingHinge:hinge};
-    }
-    return {...await advanceRealityClock(c.sql,{...wr,elapsedMs,direct:true}),clockMs:requestedTargetClockMs,paused:h.rate===0};
+    const options={signal:c.signal,executor:blueprintGuestExecutor(c.supervisor,c.signal),conservationGroupId:crypto.randomUUID()};
+    const result=await atomic(c.sql,async tx=>{
+      const cut=await lockedCut(tx,wr);
+      const preview=await previewTimeSkip(tx,cut,h.clock,target,options);
+      if (q.dryRun) return {...visiblePreview(c,preview,true),dryRun:true,headSeq:h.n,paused:h.rate===0};
+      const clockMs=preview.throughClockMs;
+      if (clockMs>h.clock) await settleTimeSkip(tx,cut,h.clock,clockMs,options);
+      const expectedHeadSeq=(await readCut(tx,wr)).seq;
+      const receipt=await advanceRealityClock(tx,{...wr,expectedHeadSeq,elapsedMs:clockMs-h.clock,direct:true,
+        conservationGroupId:options.conservationGroupId});
+      return {...receipt,clockMs,paused:h.rate===0,throughClockMs:clockMs,stoppedEarly:preview.stoppedEarly};
+    });
+    if (!q.dryRun) flightLog.info({...ref(c),area:"turn",event:"reality.clock_advanced",message:"Advanced reality clock",
+      data:{realityId:h.r,clockMs:result.throughClockMs,livedDeltaMs:Math.round(result.throughClockMs-h.clock)}});
+    return result;
   },"actor"),
   route("POST",branch+"/realities/:realityId/transit","owner_any_veil",obj({expectedHeadSeq:opt(seq),portalId:id,
     actorIds:opt(arr(id,{minItems:1,uniqueItems:true})),entityId:opt(id)}),async(c,q)=>{

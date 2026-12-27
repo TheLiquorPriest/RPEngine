@@ -61,6 +61,13 @@ export function updateReality(sql: Database, q: WriteRequest & { changes: Patch 
 
 // Seat identity follows a person across realities. Only this reality's
 // presence contributes time. Undo copies just this operation's local rows.
+export async function accrueLivedTime(sql:Database,c:Cut,delta:number) {
+  if (!Number.isSafeInteger(delta) || delta<0) throw new RangeError("Invalid lived time");
+  if (!delta) return;
+  const reality=await realityAt(sql,c);
+  if (!reality) throw new Error("Missing reality");
+  if (reality.clockRateRatio!==0) await accrue(sql,c,delta);
+}
 async function accrue(sql:Database,c:Cut,delta:number) {
   // Seed unconfigured people from the same entity fields as their first
   // Cast settings edit. Let the table supply initial slots and halt triggers.
@@ -83,7 +90,8 @@ async function accrue(sql:Database,c:Cut,delta:number) {
       player_persona,geological_self,working_slots,crystallized_at_state_seq,speaker_color_oklch,lived_elapsed_ms,spirit_hard_halt_triggers)
     select world_id,${c.branchId},actor_id,${c.seq},seat_tier,ensemble_group_id,understudy_mode,cast_line_trusted,competence_envelope,
       player_persona,geological_self,working_slots,crystallized_at_state_seq,speaker_color_oklch,lived_elapsed_ms+${delta}::bigint,spirit_hard_halt_triggers
-    from present where actor_id is not null`;
+    from present where actor_id is not null
+    on conflict (world_id,branch_id,actor_id,state_seq) do update set lived_elapsed_ms=excluded.lived_elapsed_ms`;
 }
 export async function undoLivedTime(sql:Database,c:Cut,stateSeq:number,group?:string) {
   const [changed]=await sql`select from rpe_v5.rpe_cast_seat_config a join rpe_v5.rpe_cast_seat_config b
@@ -108,7 +116,7 @@ export async function undoLivedTime(sql:Database,c:Cut,stateSeq:number,group?:st
 export function advanceRealityClock(sql: Database, q: WriteRequest & { elapsedMs: number; direct?: boolean }) {
   return mutate(sql, q, "reality.clock", async (tx, c) => {
     const old = (await realityAt(tx, c))!;
-    const elapsed=q.direct ? q.elapsedMs : q.elapsedMs*old.clockRateRatio;
+    const elapsed=old.clockRateRatio===0 ? 0 : q.direct ? q.elapsedMs : q.elapsedMs*old.clockRateRatio;
     const clockEpochMs = old.clockEpochMs + elapsed;
     if (!(q.elapsedMs >= 0) || !Number.isFinite(clockEpochMs)) throw new RangeError("Invalid elapsed time");
     const livedDeltaMs=Math.round(elapsed);
