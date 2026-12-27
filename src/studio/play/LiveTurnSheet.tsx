@@ -1,8 +1,9 @@
 // UX §13.5, API §§12.1, 13.1 and CONTRACT §10.4. The owner opens one
 // temporary view. Transport, catch-up and command identities stay in the store.
 import type { ComponentChildren } from "preact";
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { LiveSeat, ObservableLiveTurnStore, ShowrunnerLiveBoardView } from "../live-store";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import type { LiveSeat, ObservableLiveTurnStore, SettlingView, ShowrunnerLiveBoardView } from "../live-store";
+import { createHttpPlayClient } from "./client";
 import type { ActorRow } from "../live-store/watermark";
 import { Dialog } from "../components";
 import { changed, problem, prose, retain, recall, seatName, useCommand } from "../stage/live/board";
@@ -27,6 +28,40 @@ export function LiveTurnSheet(props:Props) {
         !fault && <p role="status">Connecting to the live turn…</p>}
     </div>
   </Dialog>;
+}
+// A Peek leases the seat feed, but its header always reads the down projection.
+// Use the shared live transition to wake the check, even after release.
+function WorldUpdating({store}:{store:ObservableLiveTurnStore}) {
+  const updating=store.snapshot?.veil==="down" && store.snapshot.settlementStatus==="updating";
+  const [settling,set]=useState(updating);
+  const [failed,fail]=useState(false);
+  const [attempt,retry]=useState(0);
+  useEffect(()=>{
+    const client=createHttpPlayClient({...store.scope,principalKind:"owner",veilOpen:false});
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    let controller:AbortController|undefined;
+    async function read() {
+      clearTimeout(timer);
+      controller?.abort();
+      if (document.hidden) return;
+      controller=new AbortController();
+      const {signal}=controller;
+      try {
+        const state=await client.get<Pick<SettlingView,"settling">>("/live/settling",signal);
+        if (signal.aborted) return;
+        fail(false);
+        set(state.settling);
+        if (state.settling) timer=setTimeout(read,1500);
+      } catch {
+        if (!signal.aborted) {set(updating);fail(true);}
+      }
+    }
+    document.addEventListener("visibilitychange",read);
+    void read();
+    return ()=>{document.removeEventListener("visibilitychange",read);clearTimeout(timer);controller?.abort();};
+  },[store,store.headTurnSeq,updating,attempt]);
+  return <>{settling && <span role="status"> · World updating…</span>}
+    {failed && <button onClick={()=>retry(n=>n+1)}>Retry world status</button>}</>;
 }
 function seconds(ms:number) {
   return (ms/1000).toLocaleString(undefined,{maximumFractionDigits:1})+" s";
@@ -68,7 +103,9 @@ function Feed(props:Props & {board:ShowrunnerLiveBoardView}) {
   const positions=useRef(new Map<string,Scroll>()).current;
   const read=useRef(new Map<string,number>()).current;
   const [,update]=useState(0);
-  const seats=board.seats.filter(s=>isAuthor(s) || s.status!=="idle" || actors.rows(s).length || order.has(s.seatId));
+  const seats=board.seats.filter(s=>s.portrayalMode!=="post_release_agent" &&
+    (isAuthor(s) || s.status!=="idle" || s.portrayalMode==="ensemble_group" || s.portrayalMode==="direct_authorial" ||
+      actors.rows(s).length || order.has(s.seatId)));
   for (const s of seats) if (!order.has(s.seatId)) order.set(s.seatId,order.size);
   seats.sort((a,b)=>Number(isAuthor(b))-Number(isAuthor(a)) || order.get(a.seatId)!-order.get(b.seatId)!);
   const seat=seats.find(s=>s.seatId===selected) ?? seats[0];
@@ -139,15 +176,18 @@ function Feed(props:Props & {board:ShowrunnerLiveBoardView}) {
     const name=seatName(s);
     const unread=Math.max(0,actors.count(s)-(positions.get(s.seatId)?.seen ?? read.get(s.seatId) ?? 0));
     const actor=/^(?:character|ensemble|understudy):(.+)$/.exec(s.seatId)?.[1];
+    const mode=s.portrayalMode==="ensemble_group" ? "Ensemble" : s.portrayalMode==="direct_authorial" ? "Direct" : undefined;
     return <div key={s.seatId} data-author={isAuthor(s)}>
       <button aria-pressed={s===seat} onClick={()=>choose(s.seatId)}>
-        <span aria-label={s.status}>{glyphs[s.status]}</span> <span class="turn-name">{name}</span>{unread>0 && <b> {unread}</b>}</button>
+        <span aria-label={s.status}>{glyphs[s.status]}</span> <span class="turn-name">{name}</span>
+        {mode && <span class="pill" title="Settling to this character's own session and mind after release.">{mode}</span>}
+        {unread>0 && <b> {unread}</b>}</button>
       {actor && <button title="Open Mind" aria-label={"Open Mind · "+name} onClick={()=>props.mind(actor)}>◎</button>}
     </div>;
   }
   return <>
     <div class="turn-meta">
-      {down && <small>Peeking live turn · Play stays Veil DOWN</small>}
+      {down && <small>Peeking live turn · Play stays Veil DOWN<WorldUpdating store={store}/></small>}
       <button aria-pressed={hidden} onClick={()=>hide(!hidden)}>{hidden ? "Show Reasoning" : "Hide Reasoning"}</button>
     </div>
     <nav class="turn-seats" aria-label="Active agents">

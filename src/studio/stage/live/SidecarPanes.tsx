@@ -8,6 +8,9 @@ import { human, title, useList, useStage, useStageRead } from "../state";
 import { FloorPlanMapEditor } from "../FloorPlanMapEditor";
 import { ForensicReport } from "../ForensicsAndActors";
 import { Campfire } from "./Campfire";
+import { OffscreenSettlingPane } from "./OffscreenSettlingPane";
+import { Horizon } from "../PromiseLedger";
+import type { HorizonTier } from "../../../kernel/types";
 import { Outline, type OutlineEditor } from "./Outline";
 import { ContextWindows, displaySlice, PagedText, useRevisionChoice, type Slice } from "./WindowReader";
 import { laneHeld, nameOf, prose, retain, seatName, useRetained, type Desk, type Focus } from "./board";
@@ -143,7 +146,8 @@ function Inspector({desk,focus,select,open}:PanelProps) {
   </div>;
 }
 
-type PromiseRow={promiseId:string;turnSeq:number;beatIndex:number;wave:number;status:string;publicTitle:string;
+type PromiseRow={promiseId:string;realityId:string;turnSeq:number;beatIndex:number;wave:number;status:string;publicTitle:string;
+  horizonTier:HorizonTier;dueClockMs?:number;
   dependsOnIds:string[];landedOtherwise?:{source:string;receiptId?:string;witnesses?:string[]}};
 function Promises({desk}:{desk:Desk}) {
   const {go}=useStage();
@@ -153,10 +157,13 @@ function Promises({desk}:{desk:Desk}) {
   const statusLabel=(s:string)=>s==="promised" ? "Pending" : title(s);
   return <div class="stack">
     <h3>Pending world details ({pendingWorldDetailsCount})</h3>
-    <p>{stage==="idle" ? "No updates running." : title(stage)+" · Turn #"+settlingTurnSeq}</p>
+    {stage!=="idle" && <p>{title(stage)} · Turn #{settlingTurnSeq}</p>}
+    <button onClick={()=>go("gm","promises")}>Promise Ledger ↗</button>
+    <OffscreenSettlingPane desk={desk}/>
+    <h4>Promise history</h4>
     <div class="row">
       <select aria-label="Pending world details status" value={status} onChange={e=>{set(e.currentTarget.value);list.reset();}}>
-        <option value="">All pending details</option>
+        <option value="">All statuses</option>
         {["promised","claimed","settled","landed_otherwise","superseded","dropped"].map(s=><option value={s}>{statusLabel(s)}</option>)}
       </select>
       <input aria-label="Turn number" type="number" min={1} value={filter} placeholder="Turn" onInput={e=>{
@@ -167,7 +174,8 @@ function Promises({desk}:{desk:Desk}) {
       {!list.data.items.length && <p>No pending world details match this view.</p>}
       {list.data.items.map(p=><article class="st-panel stack" key={p.promiseId}>
         <small>Turn #{p.turnSeq} · Beat {p.beatIndex+1} · Wave {p.wave}</small>
-        <strong>{human(p.publicTitle,"World update")} · {statusLabel(p.status)}</strong>
+        <button onClick={()=>go("gm","promise/"+p.promiseId+"/"+p.realityId)}>{human(p.publicTitle,"World update")} ↗</button>
+        <div class="row"><Horizon entry={p}/>{statusLabel(p.status)}</div>
         {p.dependsOnIds.map(id=>{
           const prior=list.data!.items.find(other=>other.promiseId===id);
           return <p>↳ Depends on {prior ? human(prior.publicTitle,"another update")+" · "+statusLabel(prior.status) : "an update outside this page"}</p>;
@@ -176,7 +184,7 @@ function Promises({desk}:{desk:Desk}) {
           <p>{human(p.landedOtherwise?.source,"The final result differs from the planned update.")}</p>
           <button onClick={()=>go("gm")}>Review in GM Desk & Triage</button>
         </>}
-        <button onClick={()=>go("turns",String(p.turnSeq))}>Inspect turn</button>
+        {p.turnSeq>0 && <button onClick={()=>go("turns",String(p.turnSeq))}>Inspect turn</button>}
       </article>)}
       {list.pagination}
     </>}

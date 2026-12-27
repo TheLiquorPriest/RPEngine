@@ -17,11 +17,16 @@ type Item=Check & {entityId:string;canonicalName:string;physicalParent?:Physical
 type Column={key:string;label:string;field?:string};
 type ExtensionData=NonNullable<WorkspacePage["extensions"]>[string] & {subTabs?:Record<string,WorkspacePage>};
 type OwnedVehicle={entityId:string;displayName:string};
+type SlotRecord={blueprintId:string;recordTableId:string;id:string;title?:string;selection?:string};
+type SlotAction={blueprintId:string;recordTableId?:string;label:string;verb:string;argKey?:string;
+  audience:"gm_steward"|"pov_actor";slotKind?:string};
 type Belongings=Page<Item> & Omit<Item,"joinedColumns"> & Pick<WorkspacePage,"extensionFaults"> & {
   extensions?:Record<string,ExtensionData>;
   viewerActorId?:string; joinedColumns?:Column[];
   ownedVehicles?:OwnedVehicle[] | {items:OwnedVehicle[];nextCursor?:string|null};
-  outfits?:Page<{id:string;title:string;selection:string}>;
+  vehicleInspectorTarget?:{blueprintId:string;workspaceAppId:string;targetSpecId:string;label?:string};
+  slotActions?:SlotAction[];
+  outfits?:Page<SlotRecord>;
   breadcrumb: Hop[]; rollups: (Load & { entityId: string; capacity?: Partial<Load> })[];
   legalRelations: (KernelRelation & {displayName?:string})[]; physicalParent?: PhysicalParentEdge; asOfTurnSeq?: number;
 };
@@ -131,7 +136,12 @@ export function ConservationExplorer() {
     go(stage.subRoute==="conservation" ? "conservation" : "belongings",id);
   };
   const name=(id:string)=>human(id===data?.entityId ? data.canonicalName : data?.breadcrumb?.find(b=>b.entityId===id)?.name,"Selected item");
-  const link=(id:string)=>"#/w/"+enc(worldId)+"/b/"+enc(branchId)+"/world/systems/vehicles/fleet/"+enc(id);
+  const inspector=data?.vehicleInspectorTarget;
+  const link=(id:string)=>inspector?.workspaceAppId && inspector.blueprintId && inspector.targetSpecId ?
+    query("#/w/"+enc(worldId)+"/b/"+enc(branchId)+"/world/systems/"+
+      [inspector.blueprintId,inspector.targetSpecId,id].map(enc).join("/"),{realityId:data?.realityId,asOfTurnSeq:stage.asOfTurnSeq}) : undefined;
+  const actions=data?.slotActions?.filter(action=>!stage.readOnly && !faults.has(action.blueprintId) &&
+    (veilOpen===true && action.audience==="gm_steward" || veilOpen===false && action.audience==="pov_actor")) ?? [];
   return <section class="stack">
     <h2>Belongings</h2>
     <div class="row">
@@ -183,16 +193,24 @@ export function ConservationExplorer() {
           })}
           {veilOpen && !stage.readOnly && <Transfer key={data.entityId} entityId={data.entityId} head={data.asOfStateSeq} realityId={data.realityId}/>}
         </>}
-        {(!!data.outfits?.items.length || outfits.previous && data.outfits) && <><h3>Swap Outfit</h3>
-          {data.outfits?.items.map(o=><button disabled={busy} onClick={()=>void save("blueprints/outfits-edc/verbs/switchActiveLoadout/invoke",
-            {args:{loadoutId:o.id},expectedHeadSeq:data.asOfStateSeq,realityId:data.realityId,dryRun:false},"Outfit changed")}>
-            {o.title} · {human(o.selection)}</button>)}
+        {(!!data.outfits?.items.length || outfits.previous && data.outfits) && <><h3>Loadouts &amp; presets</h3>
+          {data.outfits?.items.map(record=><article class="st-panel stack" key={JSON.stringify([record.blueprintId,record.recordTableId,record.id])}>
+            <strong>{human(record.title,"Untitled preset")}</strong>
+            {record.selection && <small>{human(record.selection)}</small>}
+            {actions.filter(a=>a.blueprintId===record.blueprintId && (!a.recordTableId || a.recordTableId===record.recordTableId))
+              .map(action=><button key={action.verb} disabled={busy || read.pending}
+                onClick={()=>void save("blueprints/"+enc(action.blueprintId)+"/verbs/"+enc(action.verb)+"/invoke",
+                  {args:{[action.argKey ?? "recordId"]:record.id},expectedHeadSeq:data.asOfStateSeq,realityId:data.realityId,
+                    audience:action.audience,dryRun:false},
+                  human(action.label)+" ✓")}>{human(action.label)}</button>)}
+          </article>)}
           <PageButtons {...outfits} next={data.outfits?.nextCursor ?? null}/>
         </>}
         <h3>Owned Vehicles</h3>
         {!vehicles.length && <small>No vehicles listed here.</small>}
-        {vehicles.map(v=><article class="st-panel stack"><strong>{v.displayName}</strong>
-          <a href={link(v.entityId)}>Open in Fleet &amp; Travel ↗</a></article>)}
+        {vehicles.map(v=><article key={v.entityId} class="st-panel stack"><strong>{v.displayName}</strong>
+          {link(v.entityId) ? <a href={link(v.entityId)}>{human(inspector?.label,"Open in Fleet & Travel")} ↗</a> :
+            <button onClick={()=>select(v.entityId)}>Inspect belongings</button>}</article>)}
         {!Array.isArray(data.ownedVehicles) && <PageButtons {...vehiclePages} next={data.ownedVehicles?.nextCursor ?? null}/>}
       </aside>
     </div>}

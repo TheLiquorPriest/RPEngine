@@ -1,8 +1,9 @@
-// UX §§6.4–6.5, API §§4–5, CORE §5. The lens changes, the member entity
+// UX §§6.4–6.5, 14.2, API §§4–5, CORE §5. The lens changes, the member entity
 // does not. Promotion leaves every tier and private document with its author.
-import { CastMindDossier } from "./CastMindDossier";
+import { CastMindDossier, LivedTime } from "./CastMindDossier";
+import { Capabilities, MindEditors } from "./MindEditors";
 import { useState } from "preact/hooks";
-import type { CompetenceEnvelope, Tier1WorkingSlot, Tier3GeologicalSelf, Tier3GrowthProposal, SeatTier, UnderstudyMode } from "../../kernel/types";
+import type { CastSeatConfig, CompetenceEnvelope, Tier1WorkingSlot, Tier3GrowthProposal, SeatTier, UnderstudyMode } from "../../kernel/types";
 import { enc, query, type Person, type Page } from "./client";
 import { actorName, Confirm, Empty, human, Segments, Status, title, useStage, useStageRead, useList } from "./state";
 import { Unavailable } from "../shell/lens";
@@ -16,16 +17,27 @@ import { StagePanels } from "./StagePanels";
 
 type Mind = {
   asOfStateSeq?: number;
-  rightNow: { tier3: Tier3GeologicalSelf & { ideal?: string }; slots: Tier1WorkingSlot[];
+  rightNow: { tier3: CastSeatConfig["geologicalSelf"]; slots: Tier1WorkingSlot[];
     competence: CompetenceEnvelope; growth: Tier3GrowthProposal[] };
   whatTheyKnow: { grounded: Memory[]; believesWronglyWarped: Memory[]; rumor: Memory[]; blindTo: string[] };
   whatTheyRemember: Page<Memory> & { pendingCount: number };
   inTheWorld: { placeId?:string; location?: {breadcrumb:{entityId:string;name:string}[]};locationBreadcrumb:{entityId:string;name:string}[]; inventory: { entityId: string; name: string }[];
-    seatTier: SeatTier; understudyMode: UnderstudyMode; ensembleGroupId?: string; realityId: string };
+    seatTier: SeatTier; understudyMode: UnderstudyMode; ensembleGroupId?: string; realityId: string;
+    castLineTrusted:boolean;livedElapsedMs:number };
 };
 type Subject = { actorId: string; root: string; head: number };
 const tierNames = { principal: "Principal", supporting: "Supporting", extra: "Extra", parked: "Parked" };
 const lenses = ["Right Now", "What They Know", "What They Remember", "In the World","My Persona"] as const;
+function CastingTier({value,change}:{value?:SeatTier;change(tier:SeatTier):void}) {
+  const {busy}=useStage();
+  return <label>Casting Tier<select disabled={busy} value={value ?? ""}
+    onChange={e=>change(e.currentTarget.value as SeatTier)}>
+    {!value && <option value="" disabled>Choose a tier</option>}
+    {Object.entries(tierNames).map(([k,v])=><option value={k}>{v}</option>)}
+  </select>
+    <small>Principal and Supporting characters each run on their own persistent mind and session by default.</small>
+  </label>;
+}
 function Identity({ subject, person, world, people }: { people:readonly Person[]; subject: Subject; person?: Person; world: Mind["inTheWorld"] }) {
   const { save, busy, onStepIntoSeat, media, veilOpen, crystallize, client, path, epoch, surfaceVoice } = useStage();
   const { root, actorId, head } = subject;
@@ -33,12 +45,19 @@ function Identity({ subject, person, world, people }: { people:readonly Person[]
     query("media", { targetId: actorId }) : undefined);
   const portrait = person?.portraitMediaSha256 ?? photos.data?.items.find(p => p.targetKind === "entity_portrait")?.mediaSha256;
   const name = actorName(person);
-  const ensemble = world.seatTier === "supporting" && !!world.ensembleGroupId;
-  const configure = (data: object) => save(root + "/settings", { ...data, expectedHeadSeq: head }, "Character updated", "PATCH");
-  function promote() {
-    if (world.ensembleGroupId) void save("cast/ensembles/" + enc(world.ensembleGroupId) + "/members/" + enc(actorId) + "/promote",
-      { expectedHeadSeq: head }, name + " promoted to Principal");
+  const [group,editGroup]=useState<{value:string;head:number}>();
+  const configure = (data: object, expectedHeadSeq=head) => save(root + "/settings", { ...data, expectedHeadSeq }, "Character updated ✓", "PATCH");
+  const groups=new Map<string,string>();
+  for (const peer of people) {
+    const id=peer.ensembleGroupId;
+    if (id && !groups.has(id)) groups.set(id,human(id,"Group with "+actorName(peer)));
   }
+  const assigned=world.ensembleGroupId;
+  if (assigned && !groups.has(assigned)) groups.set(assigned,human(assigned,"Current group"));
+  const label=group?.value.trim();
+  const tag=!label || label.toLowerCase()==="none" ? "" :
+    Array.from(groups).find(([,name])=>name===label)?.[0] ?? label.replace(/\s+/g,"-");
+  const invalidTag=!!tag && !/^[a-zA-Z0-9_@.:-]{1,128}$/.test(tag);
   return <div class="st-identity stack">
     <div class="row">
       {portrait ? <img class="st-portrait" src={media(portrait)} alt={name} /> : <span class="st-portrait">{name[0]}</span>}
@@ -48,14 +67,31 @@ function Identity({ subject, person, world, people }: { people:readonly Person[]
       {crystallize && crystallize.completed<crystallize.total && <small class="pill" role="status">
         Distilling Character Perspectives · {crystallize.activeSceneReady && "Active Scene Ready · "}{crystallize.completed}/{crystallize.total} Complete</small>}
     </div>
-    {veilOpen && <><div class="row">
-      <label>Casting Tier<select disabled={busy} value={world.seatTier} onChange={e => {
-        if (ensemble && e.currentTarget.value === "principal") promote();
-        else void configure({ seatTier: e.currentTarget.value });
-      }}>
-        {Object.entries(tierNames).map(([k,v]) => <option value={k}>{v}</option>)}
-      </select></label>
-      {world.seatTier!=="principal" && <button disabled={busy} onClick={()=>ensemble ? promote() : void configure({seatTier:"principal"})}>Promote → Principal</button>}
+    {veilOpen && <>
+      <CastingTier value={world.seatTier} change={seatTier=>void configure({seatTier})}/>
+      <div class="row">
+        <label>Ensemble Group<input list="cast-groups" disabled={busy} placeholder="None" maxLength={128}
+          value={group?.value ?? (assigned && groups.get(assigned)) ?? ""}
+          onInput={e=>editGroup({value:e.currentTarget.value,head:group?.head ?? head})}/></label>
+        <datalist id="cast-groups"><option value="None"/>{Array.from(groups.values()).map(value=><option value={value}/>)}</datalist>
+        {world.ensembleGroupId && <button disabled={busy} onClick={()=>editGroup({value:"",head:group?.head ?? head})}>None</button>}
+        {group && <>
+          {invalidTag ? <small role="alert">Use letters, numbers, spaces, periods, underscores or hyphens.</small> :
+            <small>Group · {tag ? groups.get(tag) ?? human(tag,"New group") : "None"}</small>}
+          {head!==group.head && <small role="alert">The cast changed. Cancel to review the current group.</small>}
+          <button disabled={busy || invalidTag || head!==group.head} onClick={async()=>{
+            if (await configure({ensembleGroupId:tag || null},group.head)) editGroup(undefined);
+          }}>Save</button>
+          <button disabled={busy} onClick={()=>editGroup(undefined)}>Cancel</button>
+        </>}
+      </div>
+      {(world.seatTier==="principal" || world.seatTier==="supporting") && <div>
+        <label class="row st-auto-mend"><input type="checkbox" checked={world.castLineTrusted ?? false} disabled={busy}
+          onChange={e=>void configure({castLineTrusted:e.currentTarget.checked})}/>Allow fast direct replies (Line)</label>
+        <small>Lets this character reply directly in a single-line turn when chosen by Author.</small>
+      </div>}
+    <div class="row">
+      {world.seatTier!=="principal" && <button disabled={busy} onClick={()=>void configure({seatTier:"principal"})}>Promote → Principal</button>}
       {world.understudyMode != null && <label>Understudy Mode<select disabled={busy} value={world.understudyMode}
         onChange={e => void configure({ understudyMode: e.currentTarget.value })}>
         <option value="off">Off</option>
@@ -69,19 +105,6 @@ function Identity({ subject, person, world, people }: { people:readonly Person[]
     </div>
     <Swatch {...{actorId,busy,client,epoch,surfaceVoice}} speakerColor={person?.speakerColor}
       checkPath={path("cast/color-check")} save={speakerColorOklch=>void configure({speakerColorOklch})}/></>}
-  </div>;
-}
-function Slot({ slot, subject }: { slot: Tier1WorkingSlot; subject: Subject }) {
-  const { busy, save } = useStage();
-  const [draft, edit] = useState<{ text: string; head: number }>();
-  return <div class="stack">
-    <label>{title(slot.kind)}<textarea rows={2} maxLength={512} disabled={busy} value={draft?.text ?? slot.text}
-      onInput={e => edit({ text: e.currentTarget.value, head: draft?.head ?? subject.head })} /></label>
-    {draft && <div class="row">
-      <button disabled={!draft.text.trim() || busy} onClick={async () => {
-        if (await save(subject.root + "/tier1/" + enc(slot.slotId), { text: draft.text, expectedHeadSeq: draft.head },
-          "Active mind updated", "PATCH")) edit(undefined);
-      }}>Save</button><button onClick={() => edit(undefined)}>Cancel</button></div>}
   </div>;
 }
 function Growth({ proposal, subject }: { proposal: Tier3GrowthProposal; subject: Subject }) {
@@ -106,33 +129,24 @@ function money(amount:number,currency?:string) {
   }
   return [(amount/100).toFixed(2),currency].filter(Boolean).join(" ");
 }
-function Now({ now, subject }: { now: Mind["rightNow"]; subject: Subject }) {
+function Now({ now, subject,people }: { now: Mind["rightNow"]; subject: Subject;people:readonly Person[] }) {
   const { tier3, competence } = now;
   const {veilOpen}=useStage();
   const roles=useStageRead<{roles:{officeTitle?:string;displayName:string;type:string}[]}>("entities/"+enc(subject.actorId)+"/quick-inspector");
   return <div class="st-split">
     <section class="stack">
-      <h3>Core Convictions &amp; Self</h3>
-      {[tier3?.ideal,tier3?.voiceFingerprint,...tier3?.coreConvictions ?? [],
-        ...tier3?.scarsAndTraumas ?? [],...tier3?.instinctiveReflexes ?? []].filter(Boolean)
-        .map(text=><p class="st-prose">{human(text)}</p>)}
-      <h3>Active mind</h3>
-      {now.slots.slice(0,12).map(slot => !veilOpen ? <p>{slot.text}</p> : <Slot key={slot.slotId} slot={slot} subject={subject} />)}
-      {!now.slots.length && <p>No active stakes are recorded for this scene.</p>}
+      {veilOpen && <MindEditors subject={subject} self={tier3} people={people} slots={now.slots}/>}
     </section>
     <aside class="stack">
       <h3>Capabilities &amp; Limits</h3>
       {roles.error && <Status read={roles} label="Offices"/>}
-      {roles.data?.roles?.filter(r=>r.type==="holds_office_in").map(r=><span class="pill">{r.officeTitle ?? "Holds office"} · {r.displayName}</span>)}
-      {competence && <div class="row">{Object.entries(competence.domains).map(([key, domain]) =>
-        <span class="pill" title={human(domain.basis)}>{title(key)} · {title(domain.tier)}</span>)}
-        {competence.hardLimitations.map(limit => <span class="pill" data-tone="warn">{human(limit)}</span>)}
+      {roles.data?.roles?.filter(r=>r.type==="holds_office_in").map(r=><span class="pill">From Office · {[r.officeTitle,r.displayName].filter(Boolean).join(" · ")}</span>)}
+      {veilOpen && <Capabilities subject={subject} envelope={competence}/>}
+      {competence && <div class="row">
         {competence.authorityGrants.map(grant => <span class="pill">{typeof grant === "string" ? human(grant) :
           [grant.kind === "disburse_up_to" && grant.capMinorUnits == null ? "Disburse funds" : title(grant.kind),
             grant.capMinorUnits == null ? "" : money(grant.capMinorUnits, grant.currency),
             grant.scopeEntityIds ? "Limited scope" : "", grant.note && human(grant.note)].filter(Boolean).join(" · ")}</span>)}
-        {!Object.keys(competence.domains).length && !competence.hardLimitations.length && !competence.authorityGrants.length &&
-          <p>No special skills or limits recorded.</p>}
       </div>}
       {veilOpen && now.growth && <><h3>Growth Proposals</h3>
       {now.growth.map(p => <Growth key={p.proposalId} proposal={p} subject={subject} />)}
@@ -266,7 +280,7 @@ function PublicProfile({actorId}:{actorId:string}) {
     <StagePanels slot="cast.dossier.tab" entityId={actorId}/></article>;
 }
 function Sheet({ actorId, person,people,head }: { actorId: string; person?: Person; people:readonly Person[];head:number }) {
-  const { go,veilOpen,busy,save,seatId } = useStage();
+  const { go,veilOpen,save,seatId } = useStage();
   const ownSeat = !!seatId && (actorId===seatId || person?.seatId===seatId);
   const publicOnly = !veilOpen && !ownSeat;
   const [selectedLens, show] = useState<typeof lenses[number]>(lenses[0]);
@@ -276,8 +290,8 @@ function Sheet({ actorId, person,people,head }: { actorId: string; person?: Pers
   const read = useStageRead<Mind>(query(root + "/mind", {blindScope: publicOnly ? undefined : blind === "In This Scene" ? "in_scene" : "all_tracked"}));
   if (person && (read.error instanceof Unavailable || read.error instanceof StudioError && read.error.error.code==="not_found")) return <section class="stack">
     <h2>{actorName(person)}</h2><p>This character has no recorded mind yet.</p>
-    {veilOpen && <button disabled={busy} onClick={()=>void save(root+"/settings",{expectedHeadSeq:head,seatTier:"principal"},
-      "Promoted to Principal","PATCH")}>Promote → Principal</button>}
+    {veilOpen && <CastingTier change={seatTier=>void save(root+"/settings",{expectedHeadSeq:head,seatTier},
+      "Character added to the cast ✓","PATCH")}/>}
     <PublicProfile actorId={actorId}/>
     {ownSeat && <SeatPersona actorId={actorId} head={head}/>}
   </section>;
@@ -287,10 +301,11 @@ function Sheet({ actorId, person,people,head }: { actorId: string; person?: Pers
   return <>
     <Identity subject={subject} person={person} people={people} world={inTheWorld} />
     {publicOnly ? <h3>In the World</h3> : <Segments<typeof lenses[number]> items={ownSeat ? lenses : lenses.slice(0,4)} current={lens} change={show} />}
-    {lens==="My Persona" ? <SeatPersona actorId={actorId} head={subject.head}/> : lens === "Right Now" ? <Now subject={subject} now={rightNow} /> :
+    {lens==="My Persona" ? <SeatPersona actorId={actorId} head={subject.head}/> : lens === "Right Now" ? <Now subject={subject} now={rightNow} people={people}/> :
       lens === "What They Know" ? <Knowledge subject={subject} knowledge={whatTheyKnow} scope={blind} choose={scope} /> :
       lens === "What They Remember" ? <Memories timeline={whatTheyRemember} subject={subject} /> :
         <section class="stack">
+          {veilOpen && <LivedTime elapsed={inTheWorld.livedElapsedMs} root={root} head={subject.head}/>}
           <h3>Physical location</h3>
           <Breadcrumb hops={(inTheWorld.location?.breadcrumb ?? inTheWorld.locationBreadcrumb ?? []).map(h => ({ ...h, name: h.entityId === actorId ? actorName(person) : h.name }))}
             select={id => go(id===inTheWorld.placeId ? "map" : "belongings",id)} />
@@ -325,7 +340,7 @@ export function LivingMindSheet() {
         <SeatPersona key={id} actorId={id} head={head}/> :
       <CastMindDossier key={id} actorId={id} people={people}/>}
   </section>;
-  const groups=["In Current Scene","Principals","Supporting"];
+  const groups:[string,SeatTier?][]=[["In Current Scene"],["Principals","principal"],["Supporting","supporting"],["Extras","extra"],["Parked","parked"]];
   const seen=new Set<string>();
   return <section class="cast-roster stack">
     <h2>Cast Roster</h2>
@@ -333,9 +348,9 @@ export function LivingMindSheet() {
       onInput={e=>{find(e.currentTarget.value);cast.reset();}}/>
     {!cast.data ? <Status read={cast} label="Cast"/> : !people.length ?
       <Empty action={veilOpen && !readOnly && <button onClick={()=>go("desk")}>Create Person or Item</button>}>No matching characters.</Empty> :
-      groups.map((name,index)=>{
+      groups.map(([name,tier])=>{
         const matches=people.filter(p=>{
-          if (seen.has(p.entityId) || (index===0 ? !p.inCurrentScene : index===1 && p.seatTier!=="principal")) return false;
+          if (seen.has(p.entityId) || (tier ? p.seatTier!==tier : !p.inCurrentScene)) return false;
           seen.add(p.entityId);
           return true;
         });

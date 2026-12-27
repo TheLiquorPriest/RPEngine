@@ -3,7 +3,7 @@
 import { useState } from "preact/hooks";
 import type { CastBeliefRevision as Belief, CastSeatConfig, Tier1WorkingSlot, Tier3GrowthProposal } from "../../kernel/types";
 import { usePages, PageButtons } from "../workshop/state";
-import { enc, query, type Person } from "./client";
+import { enc, query, type Person, type Page } from "./client";
 import { human, title, Status, useStage, useStageRead } from "./state";
 import { WhoKnows, type Evidence, type Memory } from "./EpistemicInspector";
 
@@ -13,7 +13,7 @@ type PublicMind={
   subjectiveRelationships:Relationship[];sharedMemories:{memoryId:string;subjectiveText:string}[];nextCursor:string|null;
 };
 type FullMind={
-  actorId:string;asOfStateSeq:number;
+  actorId:string;asOfStateSeq:number;livedElapsedMs:number;
   identity:{displayName:string;voiceFingerprint:string;persona?:CastSeatConfig["playerPersona"];
     presence:{locationBreadcrumb:{name:string}[];seatTier:string;carriedItems:{name:string}[]}};
   activeMind:{tier1Slots:Tier1WorkingSlot[];pendingGrowthProposals:Tier3GrowthProposal[];tier3Summary:string};
@@ -22,6 +22,39 @@ type FullMind={
   livedMemories:{items:Memory[];nextCursor:string|null;pendingSensoryCount:number;privateDesk:{docPath:string;bytes:number}[]};
 };
 type Dossier=PublicMind|FullMind;
+// UX §14.2. This is accumulated duration across realities, independent of
+// any calendar. Preserve sub-hour time when recalibrating whole units.
+const hour=3_600_000,day=24*hour,year=365*day;
+export function LivedTime({elapsed,root,head}:{elapsed:number;root?:string;head?:number}) {
+  const {veilOpen,readOnly,save,busy}=useStage();
+  const realities=useStageRead<Page<unknown>>(elapsed===0 ? "realities?limit=2" : undefined);
+  const [draft,edit]=useState<{years:string;days:string;hours:string;rest:number;head:number}>();
+  if (!elapsed && !draft && (realities.data?.items.length ?? 0)<2)
+    return realities.error ? <Status read={realities} label="Lived Time"/> : null;
+  const units={years:Math.floor(elapsed/year),days:Math.floor(elapsed%year/day),hours:Math.floor(elapsed%day/hour)};
+  const total=draft && (+draft.years*year + +draft.days*day + +draft.hours*hour + draft.rest);
+  return <section class="stack">
+    <h4>Lived Time</h4>
+    <span>{Object.entries(units).map(([unit,n])=>n+" "+(n===1 ? unit.slice(0,-1) : unit)).join(" · ")}
+      {elapsed>0 && elapsed<hour && " (under an hour)"}</span>
+    {root && head!=null && veilOpen && !readOnly && (draft ?
+      <form class="stack" onSubmit={async e=>{
+        e.preventDefault();
+        if (head===draft.head && Number.isSafeInteger(total) && await save(root+"/settings",{livedElapsedMs:total,expectedHeadSeq:draft.head},
+          "Lived time updated ✓","PATCH")) edit(undefined);
+      }}>
+        <div class="row">{(["years","days","hours"] as const).map(unit=>
+          <label key={unit}>{title(unit)}<input type="number" min="0" step="1" required disabled={busy}
+            value={draft[unit]} onInput={e=>edit({...draft,[unit]:e.currentTarget.value})}/></label>)}</div>
+        <small>One year is 365 days. Minutes and seconds stay unchanged.</small>
+        {head!==draft.head && <small role="alert">Lived time may have changed. Cancel to review the latest baseline.</small>}
+        <div class="row"><button class="primary" disabled={busy || head!==draft.head || !Number.isSafeInteger(total)}>Save</button>
+          <button type="button" disabled={busy} onClick={()=>edit(undefined)}>Cancel</button></div>
+      </form> :
+      <button disabled={busy} onClick={()=>edit({years:String(units.years),days:String(units.days),
+        hours:String(units.hours),rest:elapsed%hour,head})}>Edit lived time</button>)}
+  </section>;
+}
 type Self=Pick<CastSeatConfig["geologicalSelf"],"ideal"|"coreConvictions"|"scarsAndTraumas"|"instinctiveReflexes">;
 const disposition=["Firsthand Witnessed","Told","Suspects","Believes False Version","Unaware"];
 function bucket(claim:Belief) {
@@ -128,6 +161,7 @@ function Contents({actorId,complete,people}:{actorId:string;complete:boolean;peo
         <h4>Voice</h4><Lines text={identity.voiceFingerprint || "No voice recorded."}/>
         <h4>Presence</h4>
         <p>{identity.presence.locationBreadcrumb.map(h=>human(h.name)).join(" → ") || "Location unknown"}</p>
+        {full && <LivedTime elapsed={full.livedElapsedMs} root={root} head={full.asOfStateSeq}/>}
         {identity.presence.carriedItems.map(i=><p>{human(i.name)}</p>)}
         {identity.persona?.privateBackstory && <details><summary>Private background</summary>
           <Lines text={identity.persona.privateBackstory}/></details>}

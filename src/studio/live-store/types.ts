@@ -1,4 +1,6 @@
 // API §§3.5, 12.1 and UX §§3.6, 6.7. The same branch view feeds every Studio surface.
+import type { PortrayalMode } from "../../kernel/types";
+export type { PortrayalMode };
 export type LiveScope = LiveTurnStore["scope"];
 export type TransportState = LiveTurnStore["transportState"];
 export interface WaitingDecisionItem {
@@ -51,22 +53,40 @@ export interface OutlineHoldReply {armed?:boolean;alreadyLocked?:boolean;lockedR
 export interface OutlineAmendRequest {
   action:"begin"|"save_relock"|"cancel";expectedRevision:number;outlineDraft?:Readonly<Record<string,unknown>>;
 }
+export interface BeatPortrayal {
+  actorId:string; portrayalMode:PortrayalMode; ensembleGroupId?:string;
+}
 export interface OutlineAmendReply {
   lockState:"drafting"|"locked"|"amending";lockedRevision:number;draftRevision?:number;releaseHold?:boolean;
-  movements:readonly {partId:string;readiness:"drafting"|"anchored"|"superseded"|"released"}[];
+  movements:readonly {partId:string;readiness:"drafting"|"anchored"|"superseded"|"released";
+    feedsFromSectionIds?:readonly string[];activeCastIds?:readonly string[];portrayals?:readonly BeatPortrayal[]}[];
+}
+export interface CharacterSettling {
+  actorId:string;displayName:string;turnSeq:number;beatIndex:number;portrayalMode:PortrayalMode;
+  status:"pending"|"settled"|"failed";error?:string;retryCount:number;updatedAtMs:number;
+}
+export interface OffscreenSimulation {
+  promiseId:string;title:string;actorIds:readonly string[];placeId?:string;conversationId?:string;
+  status:"waiting_release"|"running"|"settled"|"preempted"|"stopped"|"failed";startedAtMs?:number;updatedAtMs:number;
+}
+export interface SettlingView {
+  settling:boolean;asOfStateSeq:number;asOfTurnSeq:number;realityId:string;
+  characterSettling?:readonly CharacterSettling[];offscreenSimulations?:readonly OffscreenSimulation[];
 }
 export interface SettlementSummary {
   settlingTurnSeq?:number|null; pendingWorldDetailsCount:number; stage:"idle"|"clerk"|"keeper"|"castlife";
   affectedWorkspaceIds:readonly string[];
 }
 export interface LiveSeat {
-  conversationId?:string; role?:string;
+  conversationId?:string; role?:string; portrayalMode?:PortrayalMode;
   seatId:string; executionRev:string; seatDisplayName:string; laneId:string;
   status:"thinking"|"writing"|"tool"|"listening"|"waiting"|"asking"|"paused"|"idle"|"failed"|"stopped"|"done";
   connectionName?:string; modelId?:string; effort?:string; zoneTokens?:readonly number[];
   cacheHitRatio?:number; currentToolLabel?:string;
 }
 export interface ShowrunnerLiveBoardView {
+  characterSettling?:readonly CharacterSettling[];
+  offscreenSimulations?:readonly OffscreenSimulation[];
   veil:"showrunner"; runEnvelope:{turnSeq:number;takeId:string;beatIndex:number;pathEpoch:number;stateSeq:number;workflowId:string;startedAtMs?:number;executionRev?:string}|null;
   lanes:readonly {laneId:string;label:string;seatIds:readonly string[];executionRev?:string}[]; seats:readonly LiveSeat[];
   knots:readonly {beatIndex:number;acousticZoneId:string;joinedAtSeq:number;partedAtSeq?:number}[];
@@ -138,9 +158,17 @@ export interface LiveTurnStore {
   clearAuthScopedState(): void; // Invoked immediately on sign-out / 401 / grant revocation (S-CDO-4)
 }
 
+// A post-release conversation can outlive its visible seat. The feed
+// resolves the conversation first and uses only the seat key as a fallback.
+export interface ActorFeed {
+  readonly gap:boolean;
+  rows(source:Pick<LiveSeat,"seatId"|"conversationId">):readonly import("./watermark").ActorRow[];
+  count(seat:LiveSeat):number;
+}
+
 export interface ObservableLiveTurnStore extends LiveTurnStore {
   readonly sheetBoard:ShowrunnerLiveBoardView|null;
-  readonly actorEvents:import("./watermark").ActorEvents;
+  readonly actorEvents:ActorFeed;
   readonly sheetError:unknown;
   openLiveSheet():()=>void;
   readonly handBackPending:boolean;

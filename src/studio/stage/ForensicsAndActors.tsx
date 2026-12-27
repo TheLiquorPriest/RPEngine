@@ -71,9 +71,9 @@ function Recovery({ root, fault }: { root: string; fault: Interruption }) {
   const connections = useStageRead<Connection[]>("/connections");
   const pages = usePages();
   const connection = connections.data?.find(c => c.id === replacement);
-  const canBrowse = connection && connection.kind !== "antigravity_acp";
-  const models = useStageRead<ModelList>(canBrowse ? query("/connections/" + enc(replacement) + "/models", { cursor: pages.cursor }) : undefined);
+  const models = useStageRead<ModelList>(connection ? query("/connections/" + enc(replacement) + "/models", { cursor: pages.cursor }) : undefined);
   const savedModel = connection?.modelId;
+  const efforts = models.data?.models.find(model => model.modelId === modelId)?.efforts;
   const request = useStageRead<{ text?: string; messages?: { role: string; content: string }[] }>(
     inspect && preservedRequestId ? "requests/" + enc(preservedRequestId) : undefined);
   const recover = (action: string, args: object = {}) =>
@@ -116,8 +116,8 @@ function Recovery({ root, fault }: { root: string; fault: Interruption }) {
         {savedModel && <option value={savedModel}>{savedModel} · Saved</option>}
         {models.data?.models.filter(m => m.modelId !== savedModel).map(m => <option value={m.modelId}>{m.name || m.modelId}</option>)}
       </select></label>
-      {connection && !canBrowse && !savedModel && <p>Choose the active model in System → Connections first.</p>}
-      {canBrowse && !models.data && <Status read={models} label="Available models" />}
+      {connection && !models.data && <Status read={models} label="Available models" />}
+      {!!efforts?.length && <small>Supported effort levels · {efforts.map(title).join(", ")}</small>}
       <PageButtons {...pages} move={cursor => { set(""); pages.move(cursor); }} next={models.data?.nextCursor ?? null} />
       <button disabled={busy || !modelId.trim()} onClick={() => void recover("switch_model_retry", { modelId, replacementConnectionId: replacement })}>Switch Model &amp; Retry</button>
     </div>

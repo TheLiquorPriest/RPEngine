@@ -9,6 +9,7 @@ import { enc, query, type Chronicle, type Mutation } from "./client";
 import { actorName, Confirm, Empty, human, Segments, Selection, Status, title, useList, useStage, useStageRead } from "./state";
 import { StoryBranches } from "./StoryBranches";
 import { StagePanels } from "./StagePanels";
+import { PromiseLedger } from "./PromiseLedger";
 
 const categories={"chronicle-spine":["Volume","Arc","Chapter","Scene","Beat","Digest"],
   tracks:["Thread","Arc","Quest","Mystery","Horizon","Motif","Seed"],agenda:["Time due","Standing run","Promise","Progress clock","Cycle dial"]};
@@ -273,18 +274,31 @@ function RealitySwitcher({items,active,select}:{items:RealityHeader[];active?:st
   </div>;
 }
 export function GmDesk() {
+  const {focusId,go,veilOpen,asOfStateSeq}=useStage();
+  const [promiseId,linkedReality]=focusId?.startsWith("promise/") ? focusId.slice("promise/".length).split("/") : [];
+  const ledger=veilOpen && (focusId==="promises" || !!promiseId);
   const pages=usePages();
   const realities = useStageRead<CollectionPage<RealityHeader>>(query("realities",{limit:25,cursor:pages.cursor}));
   const [id, select] = useState<string>();
-  if (!realities.data) return <Status read={realities} label="Realities" />;
-  const {items,nextCursor}=collectionPage(realities.data);
-  const active = items.find(r=>r.realityId===id)?.realityId ?? items.find(r => r.activeScene)?.realityId ?? items[0]?.realityId;
+  const page=realities.data && collectionPage(realities.data);
+  const outsidePage=ledger && linkedReality && page && !page.items.some(r=>r.realityId===linkedReality);
+  const linked=useStageRead<RealityHeader>(outsidePage ? query("realities/"+enc(linkedReality),{limit:1,asOfStateSeq}) : undefined);
+  if (!page) return <Status read={realities} label="Realities" />;
+  const {nextCursor}=page;
+  const items=linked.data ? [linked.data,...page.items] : page.items;
+  const active = linkedReality ?? items.find(r=>r.realityId===id)?.realityId ?? items.find(r => r.activeScene)?.realityId ?? items[0]?.realityId;
   return <section class="stack">
     <div class="row st-heading"><h2>GM Desk &amp; Triage</h2>
-      <RealitySwitcher {...{items,active,select}}/>
+      {outsidePage && !linked.data ? <Status read={linked} label="Linked reality"/> :
+        <RealitySwitcher {...{items,active}} select={next=>{select(next);if (promiseId) go("gm","promises");}}/>}
       <PageButtons {...pages} next={nextCursor}/>
     </div>
-    {active ? <div class="st-split" key={active}>
+    {veilOpen && <nav class="row st-segments" aria-label="GM Desk sections">
+      <button aria-pressed={!ledger} onClick={()=>go("gm")}>Desk &amp; Triage</button>
+      <button aria-pressed={ledger} onClick={()=>go("gm","promises")}>Promise Ledger</button>
+    </nav>}
+    {active && ledger ? <PromiseLedger key={active} realityId={active} head={asOfStateSeq} promiseId={promiseId}/> :
+      active ? <div class="st-split" key={active}>
       <div class="stack"><Decisions realityId={active}/><Operations realityId={active} /></div>
       <aside class="stack"><StagePanels slot="gm.desk.panel" realityId={active} /><History realityId={active} /></aside>
     </div> : <Empty>No reality is available for this branch.</Empty>}

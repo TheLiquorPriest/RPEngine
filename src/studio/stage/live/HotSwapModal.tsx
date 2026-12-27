@@ -22,7 +22,7 @@ export function HotSwapModal(props:PinnedDialog) {
   const connections=useStageRead<Connection[]>("/connections",undefined,0,true);
   const connection=connections.data?.find(c=>c.id===connectionId);
   const pages=usePages();
-  const models=useStageRead<ModelList>(connection && connection.kind!=="antigravity_acp" ?
+  const models=useStageRead<ModelList>(connection ?
     query("/connections/"+enc(connectionId)+"/models",{cursor:pages.cursor,limit:50}) : undefined,undefined,0,true);
   const choices=models.data?.models ?? [];
   const selected=choices.find(m=>m.modelId===modelId);
@@ -66,8 +66,7 @@ export function HotSwapModal(props:PinnedDialog) {
               <option value={connection.modelId}>{human(connection.modelId,"Current model")} · Saved</option>}
             {choices.map(m=><option value={m.modelId}>{human(m.name || m.modelId,"Available model")}</option>)}
           </select></label>
-          {!models.data && connection.kind!=="antigravity_acp" && <Status read={models} label="Model catalog"/>}
-          {connection.kind==="antigravity_acp" && !connection.modelId && <p>Choose a model in System → Connections first.</p>}
+          {!models.data && <Status read={models} label="Model catalog"/>}
           {models.data?.liveUnavailable && <p>Live catalog unavailable. Showing saved choices.</p>}
           <PageButtons {...pages} next={models.data?.nextCursor ?? null} move={cursor=>{choose("");pages.move(cursor);}}/>
           <label>Effort<select value={effort} onChange={e=>think(e.currentTarget.value)}>

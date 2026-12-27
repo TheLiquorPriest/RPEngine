@@ -373,6 +373,9 @@ function Canvas({desk,chronicle,ownerSession}:{desk:Desk;chronicle?:Chronicle;ow
   useLayoutEffect(()=>{operators(!phone);},[phone]);
   useLayoutEffect(()=>{if (!tablet && (sheet==="steer" || sheet==="side")) close();},[tablet]);
   useLayoutEffect(()=>{pause(false);saveRows(undefined);filter(false);},[columnKey]);
+  useLayoutEffect(()=>{
+    if (stage.focusId?.startsWith("offscreen/")) open("promises");
+  },[stage.focusId]);
 
   const pending=useRef(new Map<string,QueuedSteer>()).current;
   const steerProps={desk,focus,intent,invoke,multiple,pending};
@@ -401,11 +404,20 @@ function Canvas({desk,chronicle,ownerSession}:{desk:Desk;chronicle?:Chronicle;ow
     <button onClick={()=>select(undefined)} disabled={!focus}>Clear selection</button></>}
     {links.map(([route,name,id])=><button onClick={()=>stage.go(route,id)}>{name}</button>)}
   </div>;
+  const characters=view.characterSettling?.length ?? 0;
+  const simulations=view.offscreenSimulations?.length ?? 0;
+  const settling=settlement.stage!=="idle" || view.characterSettling?.some(c=>c.status==="pending") ||
+    view.offscreenSimulations?.some(s=>s.status==="waiting_release" || s.status==="running");
   const filters=<div class="row">
     {!phone && <><button aria-pressed={!onlyRun} onClick={()=>filter(false)}>All</button>
     <button aria-pressed={onlyRun} disabled={!run && settlement.stage==="idle"} onClick={()=>filter(true)}>Run</button>
     {!onlyRun && assistants.map(s=><span class="pill">Assistant · {human(s.title,"Session")}</span>)}</>}
-    {settlement.stage!=="idle" && <button onClick={()=>open("promises")}>{title(settlement.stage)} · {settlement.pendingWorldDetailsCount} pending</button>}
+    {(settling || characters>0 || simulations>0 || settlement.pendingWorldDetailsCount>0) &&
+      <button onClick={()=>open("promises")}>
+        {settlement.stage!=="idle" && title(settlement.stage)+" · "}Pending world details ({settlement.pendingWorldDetailsCount})
+        {characters>0 && " · Character Settling ("+characters+")"}
+        {simulations>0 && " · Off-Screen Simulations ("+simulations+")"}
+      </button>}
   </div>;
   const holdButton=<OutlineHold key={key} {...{desk,chronicle,editor}} open={()=>open("outline")}/>;
   const answer=<button class={queue.length ? "primary" : ""} onClick={keys.a}>
@@ -419,7 +431,7 @@ function Canvas({desk,chronicle,ownerSession}:{desk:Desk;chronicle?:Chronicle;ow
     {filters}{holdButton}{actionButtons}{navigation}
   </div>;
   const badge=paused ? "Updates paused" : store.error ? "Last known state" : connections[store.transportState];
-  const lifecycle=run ? "Running · Turn #"+run.turnSeq : settlement.stage==="idle" ? "Idle" :
+  const lifecycle=run ? "Running · Turn #"+run.turnSeq : !settling ? "Idle" :
     settlement.settlingTurnSeq!=null ? "Settling · Turn #"+settlement.settlingTurnSeq : "Settling";
   return <section class="live-board" ref={root} aria-label="Live turn">
     {phone ? <PhoneSheet store={store} sessionId={ownerSession} select={id=>choose({kind:"seat",id})}
