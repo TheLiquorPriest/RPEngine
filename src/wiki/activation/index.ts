@@ -79,6 +79,7 @@ type DropReason = "inline_budget"|"outlet_only"|"inclusion_group"|"cooldown"|"pr
 type Dropped = {slug:string;title:string;estimatedTokens:number;reason:DropReason};
 interface Candidate {
   id:string;
+  entityId?:string|null;
   slug:string;
   title:string;
   revision:string;
@@ -222,8 +223,8 @@ function priorityOrder(selected:Map<Candidate,Match>,kind:Map<Candidate,number>)
   return (a:Candidate,b:Candidate)=>{
     const x=selected.get(a)!,y=selected.get(b)!;
     return rank(x.trigger)-rank(y.trigger) || x.depth-y.depth ||
-      (b.native.salienceRank ?? b.legacy?.priority ?? 100)-(a.native.salienceRank ?? a.legacy?.priority ?? 100) ||
-      (x.depth===0 ? (kind.get(b) ?? 0)-(kind.get(a) ?? 0) : (a.legacy?.orderValue ?? 100)-(b.legacy?.orderValue ?? 100)) ||
+      (a.native.salienceRank ?? a.legacy?.priority ?? 100)-(b.native.salienceRank ?? b.legacy?.priority ?? 100) ||
+      (x.depth===0 ? (kind.get(a) ?? 4)-(kind.get(b) ?? 4) : (a.legacy?.orderValue ?? 100)-(b.legacy?.orderValue ?? 100)) ||
       (a.slug<b.slug ? -1 : a.slug>b.slug ? 1 : 0);
   };
 }
@@ -258,7 +259,7 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
       collections as (${shelf(sql,s,"collection",true)}),
       latest as (${revisions(sql,s,sql`a.slug>${cursor}`)}),
       catalog as (
-        select slug as id,${names(sql,v)},state_seq,native_activation as native,legacy_trigger_facet as legacy,
+        select slug as id,entity_id as "entityId",${names(sql,v)},state_seq,native_activation as native,legacy_trigger_facet as legacy,
           epistemic_tier as tier,tier2_subfacet as subfacet,tier3_scope as scope,needs_public_review,
           coalesce(collection_id,tier3_scope->>'axis') as category,${suppressedLegacy(sql,s)} as suppressed,
           retcon_fence is not null and not coalesce((retcon_fence->>'retracted')::boolean,false) as fenced,
@@ -362,14 +363,16 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
   // Charge the full rendered match before checking what this seat remembers.
   // All social attributions for one article are admitted together.
   const direct=standalone.filter(c=>selected.get(c)?.depth===0);
-  const bindings=[...new Set(direct.flatMap(c=>c.native.boundEntityIds))];
+  const entityIds=(c:Candidate)=>[c.entityId,...(c.native.boundEntityIds ?? [])].filter((id):id is string=>!!id);
+  const bindings=[...new Set(direct.flatMap(entityIds))];
+  const kindRank=new Map([["person",0],["collective",1],["item",2],["place",3]]);
   const kinds=new Map<string,number>();
   if (bindings.length) {
     const rows=await sql`select entity_id,kind from (${effective(sql,cut)}) e
       where not deleted and entity_id=any(${bindings}::text[]) limit ${bindings.length}`;
-    for (const row of rows) kinds.set(row.entity_id,row.kind==="person"?3:row.kind==="place"?2:row.kind==="collective"?1:0);
+    for (const row of rows) kinds.set(row.entity_id,kindRank.get(row.kind) ?? 4);
   }
-  const priority=new Map(direct.map(c=>[c,c.native.boundEntityIds.reduce((n,id)=>Math.max(n,kinds.get(id) ?? 0),0)]));
+  const priority=new Map(direct.map(c=>[c,entityIds(c).reduce((n,id)=>Math.min(n,kinds.get(id) ?? 4),4)]));
   standalone.sort(priorityOrder(selected,priority));
   const budgetKept:Candidate[]=[],budgetOverflow:{c:Candidate;estimatedTokens:number}[]=[];
   let usedTokens=0;

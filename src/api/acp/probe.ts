@@ -33,8 +33,9 @@ export async function testAcp(c:Context,p:Connection) {
 export async function probe(c:Context,ask:{modelId?:string;harnessVersion?:string}) {
   const p=await connection(c);
   if (p.kind!=="antigravity_acp") invalid();
-  if (!await hasConsent(c.owner!.dataDir,"acp-local-app",configFingerprint(acpConfig(p)))) consentRequired();
-  const build=await buildIdentity(p);
+  const {dataDir}=c.owner!;
+  if (!await hasConsent(dataDir,"acp-local-app",configFingerprint(acpConfig(p,dataDir)))) consentRequired();
+  const build=await buildIdentity(p,dataDir);
   const modelId=ask.modelId ?? p.modelId ?? invalid("Select the connected app’s active model.");
   const harnessVersion=ask.harnessVersion ?? p.harnessVersion ?? build;
   const identity={connectionId:p.id,harnessVersion,modelId};
@@ -78,7 +79,7 @@ export async function probe(c:Context,ask:{modelId?:string;harnessVersion?:strin
   const passed=passedCases.every(Boolean);
   const cases=passedCases.map((value,i)=>({id:i+1,label:labels[i],passed:value,...!value && {reason:reasons[i]}}));
   const report={...identity,passed,cases,checkedAt:Date.now(),...passed && {provenance:result.provenance}};
-  if (await buildIdentity(p)!==build) denied();
+  if (await buildIdentity(p,dataDir)!==build) denied();
   await c.sql.begin(async tx=>{
     const [current]=await tx`update rpe_v5.rpe_connection set profile=profile || ${tx.json({modelId,harnessVersion})}
       where id=${p.id} and revision=${revision} returning id`;

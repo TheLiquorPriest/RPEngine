@@ -1,7 +1,7 @@
 // CORE §§2.2, 6.6 and API §6.5. Resolve the newest version before status, paging or audience projection.
 import type { TransactionSql, Row } from "postgres";
 import type { Delta } from "../../kernel/cow/projections";
-import { mutate } from "../../kernel/cow/write";
+import { mutate, outsideUndoGroup } from "../../kernel/cow/write";
 import { horizonTierSchema, offscreenSpecSchema } from "../../kernel/types";
 import { promisePole, validatePromiseHorizon } from "../../kernel/promises";
 import { arr, int, lit, num, obj, oneOf, opt, str, union, type Static } from "@earendil-works/pi-schema";
@@ -17,7 +17,7 @@ const concealed=Object.freeze({veil:"down" as const,items:Object.freeze([] as ne
 const kind=oneOf(["inventory_currency","spatial_travel","entity_detail","clock_obligation","consequence_ruling","offscreen_character_beat"]);
 const schema=obj({kind:opt(kind),horizonTier:opt(horizonTierSchema),realityId:opt(id),asOfStateSeq:page.asOfStateSeq,limit:page.limit,cursor:page.cursor,turnSeq:opt(seq),workspaceId:opt(id),
   status:opt(oneOf(["promised","claimed","settled","landed_otherwise","superseded","dropped"]))});
-function current(sql:Database,cut:Cut) {
+function current(sql:Database,cut:Cut,undo?:{group?:string}) {
   return sql`with l as (${lineage(sql,cut)}), details as not materialized (
     select p.* from l join rpe_v5.rpe_promise_ledger p on p.world_id=${cut.worldId}
       and p.branch_id=l.branch_id and p.state_seq<=l.max_seq
@@ -25,8 +25,10 @@ function current(sql:Database,cut:Cut) {
       on t.world_id=p.world_id and t.branch_id=x.branch_id and t.turn_seq=p.literary_turn_seq
       and t.committed_state_seq<=x.max_seq order by x.ord desc limit 1) t
       on t.active_take_id=p.take_id and t.path_epoch=p.path_epoch
-    where (t.active_take_id is not null or p.literary_turn_seq=0 and p.take_id='editorial') and not p.deleted and not exists (select 1 from l n join rpe_v5.rpe_promise_ledger r
+    where (t.active_take_id is not null or p.literary_turn_seq=0 and p.take_id='editorial')
+      ${undo ? sql`` : sql`and not p.deleted`} and not exists (select 1 from l n join rpe_v5.rpe_promise_ledger r
       on r.world_id=p.world_id and r.branch_id=n.branch_id and r.state_seq<=n.max_seq
+      ${undo?.group ? sql`and (n.branch_id<>${cut.branchId} or ${outsideUndoGroup(sql,cut,sql`r.state_seq`,undo.group)})` : sql``}
       where r.promise_id=p.promise_id and (n.ord,r.state_seq)>(l.ord,p.state_seq))
   )`;
 }
@@ -50,9 +52,12 @@ async function append(tx:TransactionSql,cut:Cut,p:Row) {
   await tx`insert into rpe_v5.rpe_promise_ledger select (jsonb_populate_record(null::rpe_v5.rpe_promise_ledger,
     ${JSON.stringify(row)}::text::jsonb)).*`;
 }
-export async function undoPromise(tx:TransactionSql,cut:Cut,prior:Row,expected:number) {
-  const [p]=await tx`${current(tx,cut)} select state_seq from details where promise_id=${prior.promise_id} limit 1`;
-  if (!p || Number(p.state_seq)!==expected) conflict();
+export async function undoPromise(tx:TransactionSql,cut:Cut,prior:Row,expected:number,group?:string) {
+  // Undoing a creation leaves a tombstone which only its inverse can restore.
+  const [p]=await tx`${current(tx,cut,{group})} select state_seq from details
+    where promise_id=${prior.promise_id} and reality_id=${cut.realityId}
+      and branch_id=${cut.branchId} and state_seq=${expected} limit 1`;
+  if (!p) conflict();
   await append(tx,cut,prior);
 }
 export async function promiseAt(sql:Database,cut:Cut,promiseId:string) {

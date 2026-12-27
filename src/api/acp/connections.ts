@@ -1,6 +1,7 @@
 // API §§1,11.8, CORE §§1.2,7.3,12, CONTRACT §4. A connection has one public
 // profile, a separate credential and a revision that fences stale sign-ins and probes.
 import type { TransactionSql } from "postgres";
+import { join, resolve } from "node:path";
 import { bool, int, nullable, map, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 import { builtinProviders, configFingerprint, createAgyAcpConfig, OPENAI_COMPATIBLE_PROVIDER } from "rp-harness";
 import { conflict, id, invalid, key, label, missing, one, page, type Context } from "../server/wire";
@@ -9,7 +10,7 @@ import { approvals, updateSecrets } from "./store";
 const kind=oneOf(["api_key","oauth","openai_compatible","bedrock","antigravity_acp"]);
 const rate=opt(num({minimum:0}));
 export const pricing=obj({input:rate,output:rate,cacheRead:rate,cacheWrite:rate});
-const fields={maxConcurrentAcpPrompts:opt(int({minimum:1,maximum:16})),modelId:opt(label),baseUrl:opt(label),pricing:opt(pricing),prices:opt(map(pricing)),
+const fields={maxConcurrentAcpPrompts:opt(int({minimum:1})),modelId:opt(label),baseUrl:opt(label),pricing:opt(pricing),prices:opt(map(pricing)),
   api:opt(oneOf(["openai-completions","openai-responses","anthropic-messages"])),effort:opt(id),
   limits:opt(map(obj({contextWindow:rate,maxTokens:rate,supportsImages:opt(bool())}))),
   replyFormat:opt(oneOf(["streaming_tags","two_step"])),audioMode:opt(oneOf(["default","sent","off"])),
@@ -22,7 +23,25 @@ export const discover=obj({...catalogPage,connectionId:opt(id),kind:opt(kind),pr
   pricing:opt(pricing),prices:opt(map(pricing)),apiKey:credentials.apiKey,live:opt(bool())});
 export type Profile=Omit<Static<typeof create>,"apiKey"|"env"|"provider"> & {provider:string};
 export type Connection=Profile & {id:string;revision:string;fallbackConnectionId?:string};
-export const acpConfig=(p:Profile)=>createAgyAcpConfig({binaryPath:p.binaryPath});
+// CONTRACT §11.5. Listing a connection fingerprints the same isolated launch
+// as the probe and seat, without creating files on a passive read.
+export function acpProfileDirs(dataDir:string,connectionId:string) {
+  if (!dataDir || !/^[-a-zA-Z0-9._]+$/.test(connectionId) || connectionId==="." || connectionId==="..") invalid();
+  const root=resolve(dataDir,"acp"),base=join(root,connectionId);
+  return {root,base,app:join(base,"app-data"),gemini:join(base,"gemini")};
+}
+export function acpConfig(p:Profile & {id:string},dataDir:string) {
+  const {base,gemini}=acpProfileDirs(dataDir,p.id);
+  const env:Record<string,string>={HOME:base,AGY_CLI_FORCE_FILE_TOKEN_STORAGE:"true"};
+  for (const key of ["PATH","LANG","TMPDIR"]) {
+    const value=process.env[key];
+    if (value!==undefined) env[key]=value;
+  }
+  // The app-data flag names a directory relative to the Gemini directory.
+  const config=createAgyAcpConfig({binaryPath:p.binaryPath,extraArgs:["--app-data-dir","antigravity-cli",
+    "--gemini-dir",gemini,"--include-default-customizations=false","--disable-telemetry"]});
+  return {...config,env};
+}
 
 export function profile(q:Omit<Static<typeof create>,"apiKey"|"env">):Profile {
   const acp=q.kind==="antigravity_acp",compatible=q.kind==="openai_compatible";
@@ -57,7 +76,7 @@ export async function list(c:Context,name?:string) {
   return rows.map(row=>{
     const {revision,...publicRecord}=record(row);
     if (publicRecord.kind!=="antigravity_acp") return publicRecord;
-    const fingerprint=configFingerprint(acpConfig(row.profile));
+    const fingerprint=configFingerprint(acpConfig(publicRecord,c.owner!.dataDir));
     const approved=approvedApps?.has(fingerprint);
     return {...publicRecord,fingerprint,acpStatus:approved ? "approved" : "approval_required",acpProbe:row.probe};
   });

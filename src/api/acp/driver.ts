@@ -12,6 +12,7 @@ import { onSession, type DraftHost } from "../../pipeline/phase-a/draft";
 import { SEAT_EPISTEMIC_MATRIX, assertSeatToolAllowed, type SeatScope } from "../../pipeline/seats";
 import { ApiFault, denied, invalid, type Context } from "../server/wire";
 import { acpConfig, connection, type Connection } from "./connections";
+import { ensureAcpIsolatedDirs } from "./headless";
 import { consent } from "./store";
 
 const forbiddenKinds=new Set(["execute","edit","write","delete","patch","bash","terminal"]);
@@ -53,8 +54,8 @@ export function seatFault(f:AcpSeatFault) {
   return Object.assign(new ApiFault("seat_fault","The connected app stopped responding. Reconnect or swap this seat.",
     {seatId:f.seatId,code:f.code,message:f.message,retryable:true}),{seatFault:f,reported:true});
 }
-export async function buildIdentity(p:Connection) {
-  const binary=Bun.which(acpConfig(p).command);
+export async function buildIdentity(p:Connection,dataDir:string) {
+  const binary=Bun.which(acpConfig(p,dataDir).command);
   if (!binary) throw new ApiFault("seat_fault","Open the connected app on this machine and retry.");
   const file=await stat(binary);
   return configFingerprint({binary,dev:file.dev,ino:file.ino,size:file.size,mtime:file.mtimeMs});
@@ -70,7 +71,7 @@ export async function requireAcpRole(c:Context,p:Connection,role:SeatRole,optIn:
       and r.model_id=${p.modelId} limit 1`;
   const result=row?.result;
   if (!result?.passed || result.cases?.length!==3 || !result.cases.every((r:{passed:boolean})=>r.passed===true) ||
-    result.build!==await buildIdentity(p)) denied();
+    result.build!==await buildIdentity(p,c.owner!.dataDir)) denied();
 }
 
 // mkdtemp appends six bytes. RPH SeatMcp encodes ten random bytes as hex.
@@ -129,7 +130,7 @@ async function mount(c:Context,p:Connection,options:Seat|Check) {
     return {...spec,call:requestApproval};
   });
   const catalog=new SeatCatalog(actor ? "pov_actor":"seat",actions,who);
-  const config=acpConfig(p),owner=c.owner!;
+  const owner=c.owner!,config=acpConfig(p,owner.dataDir);
   const base=[resolve(tmpdir()),resolve(owner.dataDir)].find(dir=>
     Buffer.byteLength(join(dir,runPrefix+"XXXXXX",socketName))<=socketLimit);
   if (!base) invalid("Choose a shorter temporary folder for the connected app.");
@@ -161,6 +162,7 @@ async function mount(c:Context,p:Connection,options:Seat|Check) {
     else await onSession({...host,context:withoutAbortSignal(host.context)},tx=>reportSeatFault(tx,event));
   }
   try {
+    await ensureAcpIsolatedDirs(owner.dataDir,connectionId);
     runDir=await mkdtemp(join(base,runPrefix));
     await chmod(runDir,0o700);
     driver=await AcpSeatDriver.mountSeat({seatId,config,runDir,gate:approval.gate,signal:c.signal,

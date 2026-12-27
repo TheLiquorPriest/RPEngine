@@ -70,7 +70,7 @@ export function projectSystem(viewer:Viewer,path:string,data:unknown):unknown {
     return {...result,items:result.items.filter(row=>appSetting(row.key))};
   if (path.startsWith("/connections")) {
     const clean=(value:unknown):unknown=>Array.isArray(value)?value.map(clean):value && typeof value==="object"?
-      Object.fromEntries(Object.entries(value).filter(([key])=>!/(role|binding|seat|prompt|refusedRequest)/i.test(key))
+      Object.fromEntries(Object.entries(value).filter(([key])=>key==="maxConcurrentAcpPrompts" || !/(role|binding|seat|prompt|refusedRequest)/i.test(key))
         .map(([key,v])=>[key,clean(v)])):value;
     return clean(result);
   }

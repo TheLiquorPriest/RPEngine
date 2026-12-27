@@ -92,7 +92,7 @@ export async function scheduledEvents(tx:TransactionSql,c:Cut,mounts:BlueprintMo
         ${timed ? tx`max(t.due)` : tx`null::float8`} due
       from (${source}) p ${timed ? tx`cross join lateral (${scheduleTimes(tx,s,start,end)}) t` : tx``}
       where ${id} is not null and ${statuses(tx,s)}
-        ${periodic && !crossedHour ? tx`and t.due is not null` : tx``}
+        ${timed ? tx`and t.due is not null` : tx``}
         ${selector==="target" ? tx`and exists (select from (${effective(tx,c)}) e where e.entity_id=p.target_entity_id
           and not e.deleted and e.alive_or_intact)` : tx``}
         ${offstage ? tx`and exists (select from (${effective(tx,c)}) e where e.entity_id=p.owner_entity_id

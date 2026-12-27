@@ -270,7 +270,7 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
       if (selected && (task.blueprintId!==m.blueprintId || task.semver!==m.semver || task.hookId!==h.hookId)) continue;
       const bindings=packV54(m.bundle).promiseBindings;
       const advisory=h.hookClass==="advisory" || (h.hookClass==null && phase!=="onBeforeVerb" && phase!=="onEntityDeath"
-        && bindings?.some(b=>b.hookId===h.hookId));
+        && bindings?.some(b=>b.hookId===h.hookId && b.promiseKinds.includes("offscreen_character_beat")));
       if (selected && !advisory) throw new Error("Advisory hook definition changed");
       if (advisory && !selected) {
         if (event.scheduleId && (phase==="onClockTick" || phase==="onPeriodTick") && event.scheduleId!==h.scheduleId) continue;

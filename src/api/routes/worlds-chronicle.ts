@@ -4,7 +4,7 @@ import { postureModeSchema, sovereigntyProfileSchema, storySourceModeSchema, wor
 import { clearBranch, branch as readBranch, commitKernelMutation, createWorld, createOpening, createBranch, createRehearsalFork, compareBranches,
   promoteRehearsalToCanon, discardRehearsal, keepDiscoveriesAndDiscardTake, type BranchHeader } from "../../kernel/cow";
 import { branchHeader, effective, headers, json } from "../../kernel/cow/read";
-import { knownPortals } from "./perception";
+import { knownPortals, playContext } from "./perception";
 import { nextHinge } from "./promises";
 import { portalAt } from "../../kernel/spatial";
 import { createReality, updateReality, advanceRealityClock, transitCrossReality } from "../../kernel/realities";
@@ -89,6 +89,12 @@ async function settle(c: Context, mode: string, q: Partial<Static<typeof discove
   return { ...result,branchId:shortId(child.branchId),parentBranchId:shortId(c.b),archiveSessions:[child.rphSessionId] };
 }
 
+// A veiled owner without a seat header still has a branch POV. Resolve it
+// before head() checks visits, including when the requested reality is away.
+async function realityViewer(c:Context,asOfStateSeq?:number) {
+  if (c.viewer.veilPolicy==="open" || c.viewer.seatId) return c;
+  return playContext(c,await head(c,{asOfStateSeq}));
+}
 export const worlds: Route[] = [
   route("GET", "/worlds", "owner", directory, async ({ sql }, q) => {
     const rows = await sql`select w.*,counted.*, (select count(*)::int from rpe_v5.rpe_branch b where b.world_id=w.world_id
@@ -202,23 +208,25 @@ export const worlds: Route[] = [
     const row = one(await tx`delete from rpe_v5.rpe_branch where world_id=${w} and branch_id=${b} returning rph_session_id`);
     return { branchId:shortId(b), archiveSessions:[row.rph_session_id] };
   })),
-  route("GET",branch+"/realities","play",directory,async (c,q)=>{
+  route("GET",branch+"/realities","play",directory,async (caller,q)=>{
+    const c=await realityViewer(caller);
     const {sql,viewer}=c,h=await head(c,{}),limit=q.limit ?? 50,seat=viewer.seatId;
     const open=viewer.veilPolicy==="open";
     const visible=open ? sql`` : seat && h.seen.length ? sql`and exists (
       select from (${effective(sql,h.cut,true)}) e where e.reality_id=r.reality_id and not deleted and kind='person'
-      and (entity_id=${seat.replace(/^(character|ensemble):/,"")} or state_json->'seatIds' ? ${seat})
+      and (entity_id=${seat.replace(/^(character|ensemble|understudy|player):/,"")} or state_json->'seatIds' ? ${seat})
       and (state_json->>'presence' in ('present','away') or physical_parent is not null))` : sql`and reality_id=${h.r}`;
     const rows=await sql`select header from (${headers(sql,h.cut)}) r where reality_id>${q.cursor ?? ""} ${visible}
       ${q.q ? sql`and strpos(lower(header->>'label'),lower(${q.q}))>0` : sql``}
       order by reality_id limit ${limit+1}`;
     return slice(rows.map(({header:r})=>open ? {...r,branchId:shortId(c.b)} :
-      {realityId:r.realityId,label:r.label,clockEpochMs:r.clockEpochMs,activeScene:h.seen.length<=1 || r.activeScene}),
+      {realityId:r.realityId,label:r.label,clockEpochMs:r.clockEpochMs,paused:r.clockRateRatio===0,activeScene:h.seen.length<=1 || r.activeScene}),
       limit,r=>r.realityId,h.at,h.r,h.cut.asOfTurnSeq);
   }),
-  route("GET",branch+"/realities/:realityId","play",obj({asOfStateSeq:opt(seq),cursor:opt(id),limit:opt(int({minimum:1,maximum:200}))}),async(c,q)=>{
+  route("GET",branch+"/realities/:realityId","play",obj({asOfStateSeq:opt(seq),cursor:opt(id),limit:opt(int({minimum:1,maximum:200}))}),async(caller,q)=>{
+    const c=await realityViewer(caller,q.asOfStateSeq);
     const h=await head(c,{...q,realityId:c.params.realityId}),limit=q.limit ?? 50,{sql}=c;
-    const rows=await sql`select * from (${knownPortals(c,h)}) p where portal_id>${q.cursor ?? ""}
+    const rows=await sql`select * from (${knownPortals(await playContext(c,h),h,true)}) p where portal_id>${q.cursor ?? ""}
       and (from_reality_id=${h.r} or bidirectional and to_reality_id=${h.r}) order by portal_id limit ${limit+1}`;
     const header=c.viewer.veilPolicy==="open" ? {...h.reality,branchId:shortId(c.b)} :
       {label:h.reality.label,realityId:h.r,clockEpochMs:h.clock,activeScene:h.seen.length<=1 || h.reality.activeScene};
@@ -230,15 +238,15 @@ export const worlds: Route[] = [
     const h=await head(c,{realityId:c.params.realityId});
     if ((q.deltaMs==null)===(q.targetClockMs==null) || q.targetClockMs!=null && q.targetClockMs<h.clock) invalid();
     const wr=await write(c,{realityId:h.r,expectedHeadSeq:q.expectedHeadSeq ?? h.n});
-    const elapsedMs=q.deltaMs ?? (h.rate ? (q.targetClockMs!-h.clock)/h.rate : 0);
-    const requestedTargetClockMs=h.clock+elapsedMs*h.rate;
+    const elapsedMs=q.deltaMs ?? (q.targetClockMs!-h.clock);
+    const requestedTargetClockMs=h.clock+elapsedMs;
     if (!Number.isFinite(requestedTargetClockMs)) invalid();
     if (q.dryRun) {
       const hinge=c.viewer.veilPolicy==="open" ? await nextHinge(c.sql,h.cut,h.clock,requestedTargetClockMs) : undefined;
       return {dryRun:true,headSeq:h.n,realityId:h.r,startClockMs:h.clock,requestedTargetClockMs,paused:h.rate===0,
         throughClockMs:hinge?.atClockMs ?? requestedTargetClockMs,stoppedEarly:!!hinge && hinge.atClockMs<requestedTargetClockMs,stoppingHinge:hinge};
     }
-    return {...await advanceRealityClock(c.sql,{...wr,elapsedMs}),clockMs:requestedTargetClockMs,paused:h.rate===0};
+    return {...await advanceRealityClock(c.sql,{...wr,elapsedMs,direct:true}),clockMs:requestedTargetClockMs,paused:h.rate===0};
   },"actor"),
   route("POST",branch+"/realities/:realityId/transit","owner_any_veil",obj({expectedHeadSeq:opt(seq),portalId:id,
     actorIds:opt(arr(id,{minItems:1,uniqueItems:true})),entityId:opt(id)}),async(c,q)=>{

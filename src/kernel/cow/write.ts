@@ -1,5 +1,5 @@
 // CORE §2.1, §3.1 and §3.3. One lock, CAS and causal receipt for a complete mutation.
-import type { TransactionSql, Row } from "postgres";
+import type { Fragment, TransactionSql, Row } from "postgres";
 import { materializeBranchSnapshot, storyTimeCut, snapshotWorker, type SnapshotOptions } from "./index";
 import { atomic, branchHeader, effective, json, lineage, realityAt, scopeAt, storyRevisions,
   type Scope, type EntityState, type Cut, type Database } from "./read";
@@ -364,6 +364,17 @@ async function reverseGroup(tx:TransactionSql,c:Cut,groupId:string,id:string,leg
   return {before:after,after:before,targetEntityIds:targets,undoneReceiptIds:ids as string[]};
 }
 
+// A job reverses newest first under one branch lock. In a physical revision
+// history, skip both sides of pairs already reversed by this same job Undo.
+export function outsideUndoGroup(sql:Database,c:Cut,state:Fragment,group?:string) {
+  if (!group) return sql`true`;
+  return sql`not exists (select from rpe_v5.rpe_kernel_receipt edit
+    left join rpe_v5.rpe_kernel_receipt inverse on inverse.receipt_id=edit.superseded_by_receipt_id
+    where edit.world_id=${c.worldId} and edit.branch_id=${c.branchId} and edit.state_seq=${state}
+      and ((edit.op_kind='undo' and edit.take_id=${group} and edit.state_seq<${c.seq})
+        or (inverse.op_kind='undo' and inverse.take_id=${group} and inverse.state_seq<${c.seq})))`;
+}
+
 export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: string; allowRevealEpisodes?: boolean }) {
   const legs:Row[]=[];
   let undoneReceiptIds=[q.receiptId],conservationGroupId:string|undefined;
@@ -383,6 +394,8 @@ export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: 
       Number(r.state_seq)!==q.expectedHeadSeq)) throw new Error("Receipt has downstream effects");
     const effects = r.after_slice as Delta;
     const blueprints = effects.blueprints?.map(({kind,key})=>({kind,key})) ?? [];
+    const artifacts = (r.after_slice.artifacts ?? []).map(({artifactId,realityId}:{artifactId:string;realityId:string})=>
+      ({artifactId,realityId}));
     const portals = (effects.portals ?? (effects.portal ? [effects.portal] : [])).map(p=>p.portalId);
     const horizons = (effects.horizons ?? (effects.story ? [effects.story] : [])).map(h=>h.horizonId);
     // Only editorial Undo strikes a reveal's own witnesses in this transaction.
@@ -394,8 +407,11 @@ export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: 
             AND state_seq=${r.state_seq} AND source_receipt_ids=ARRAY[${q.receiptId}]::uuid[]
             AND source_artifact_id IS NOT NULL))
       OR EXISTS (SELECT FROM rpe_v5.rpe_kernel_receipt k WHERE k.world_id=${c.worldId} AND k.branch_id=${c.branchId}
-        AND k.state_seq>${r.state_seq} AND k.superseded_by_receipt_id IS NULL AND (
+        AND k.state_seq>${r.state_seq} AND k.state_seq<${c.seq} AND k.superseded_by_receipt_id IS NULL AND (
           k.target_entity_ids && ${r.target_entity_ids}::text[] OR k.after_slice->'sourceReceiptIds' ? ${q.receiptId}
+          OR EXISTS (SELECT FROM jsonb_array_elements(${json(tx,artifacts)}) a
+            CROSS JOIN jsonb_array_elements(k.after_slice->'artifacts') b
+            WHERE a->>'artifactId'=b->>'artifactId' AND a->>'realityId'=b->>'realityId')
           OR EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(k.after_slice->'portals',jsonb_build_array(k.after_slice->'portal'))) b
             WHERE b->>'portalId'=ANY(${portals}::text[]))
           OR k.after_slice->'lock'->>'lockId'=${r.after_slice.lock?.lockId ?? null}
@@ -411,7 +427,7 @@ export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: 
           OR EXISTS (SELECT FROM jsonb_array_elements(${json(tx, r.after_slice.realities ?? [])}) h
             WHERE h->>'realityId'=k.reality_id OR EXISTS (SELECT FROM jsonb_array_elements(k.after_slice->'realities') later
               WHERE later->>'realityId'=h->>'realityId')))) LIMIT 1`;
-    if (dependent) throw new Error("Receipt has downstream effects");
+    if (dependent) throw new HeadSeqConflictError(q.expectedHeadSeq);
     if (r.before_slice.blueprints?.length) await checkBlueprintUniqueKeys(tx, c, r.before_slice.blueprints);
     return { before: r.after_slice, after: r.before_slice, targetEntityIds: r.target_entity_ids,
       blueprintId: r.blueprint_id, blueprintSemver: r.blueprint_semver,

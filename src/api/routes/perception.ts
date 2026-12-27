@@ -24,12 +24,14 @@ export async function playContext(c:Context,h:Head):Promise<Context> {
   return {...c,viewer:{...c.viewer,seatId,veilPolicy:"down"}};
 }
 // Internal relation only. Routes project individual public fields at the boundary.
-export function visibleEntities(c:Context,h:Head,only?:string,kind?:EntityKind) {
+export function visibleEntities(c:Context,h:Head,only?:string,kind?:EntityKind,realities?:string[]) {
   const {sql}=c,seat=c.viewer.seatId ?? "",open=c.viewer.principalKind==="owner" && c.viewer.veilPolicy==="open" && !seat;
   const name=open ? sql`e.canonical_name` : knownName(c,h,seat);
-  return sql`select e.*,${name} as display_name from (${effective(sql,h.cut,kind ? {kind} : false,only)}) e
-    ${open ? sql`` : sql`left join (${effective(sql,h.cut,false,seat)}) me on me.kind='person' and not me.deleted and me.state_seq<=${h.at}`}
-    where not e.deleted ${open ? sql`` : sql`and e.state_seq<=${h.at} and (e.entity_id=${seat} or e.state_json#>>'{attributes,concealed}' is distinct from 'true'
+  return sql`select e.*,${name} as display_name from (${effective(sql,h.cut,realities ? true : kind ? {kind} : false,only)}) e
+    ${open ? sql`` : sql`left join (${effective(sql,h.cut,!!realities,seat)}) me on me.reality_id=e.reality_id
+      and me.kind='person' and not me.deleted and me.state_seq<=${h.at}`}
+    where not e.deleted ${realities ? sql`and e.reality_id=any(${realities}::text[]) ${kind ? sql`and e.kind=${kind}` : sql``}` : sql``}
+    ${open ? sql`` : sql`and e.state_seq<=${h.at} and (e.entity_id=${seat} or e.state_json#>>'{attributes,concealed}' is distinct from 'true'
       or e.state_json#>'{attributes,visibleToEntityIds}' ? ${seat} or e.state_json#>'{attributes,knownBySeatIds}' ? ${seat})
       and (e.entity_id=${seat} or e.state_json#>'{attributes,visibleToEntityIds}' ? ${seat} or e.state_json#>>'{attributes,public}'='true'
       or e.state_json#>'{attributes,knownBySeatIds}' ? ${seat}
@@ -39,18 +41,22 @@ export function visibleEntities(c:Context,h:Head,only?:string,kind?:EntityKind) 
         or me.state_json#>'{attributes,cellsSeen}' ? (e.state_json#>>'{attributes,cellId}'))`}`;
 }
 
-export function knownPortals(c:Context,h:Head) {
+export function knownPortals(c:Context,h:Head,acrossRealities=false) {
   const {sql}=c,open=c.viewer.veilPolicy==="open";
+  // API §14.2. A place ID alone cannot prove discovery in another reality.
+  // Only the reality drawer spans visited worlds. Sensory reads stay local.
+  const visited=acrossRealities && h.seen.length>1 ? h.seen.map(r=>r.realityId) : undefined;
   return sql`with latest as (select distinct on (portal_id) p.*
     from (${lineage(sql,h.cut)}) l join rpe_v5.rpe_portal p using(branch_id)
     where p.world_id=${c.w} and p.state_seq<=l.max_seq order by portal_id,l.ord desc,p.state_seq desc)
-    ${open ? sql`` : sql`, known as (select entity_id from (${visibleEntities(c,h,undefined,"place")}) v)`}
+    ${open ? sql`` : sql`, known as (select reality_id,entity_id from (${visibleEntities(c,h,undefined,"place",visited)}) v)`}
     select portal_id,from_place_id,to_place_id,from_reality_id,to_reality_id,bidirectional,
       jsonb_build_object('traversal',${open ? sql`traversal_jsonb` : sql`traversal_jsonb-'keyEntityIds'-'requiredAuthorityGrant'-'visibleToEntityIds'-'concealed'`},
         'visual',visual_jsonb,'acoustic',jsonb_build_object('attenuationDb',attenuation_db)) permeability
-    from latest where not deleted ${open ? sql`` : sql`and (traversal_jsonb->>'concealed' is distinct from 'true' or traversal_jsonb->'visibleToEntityIds' ? ${c.viewer.seatId ?? ""})
-      and from_reality_id=${h.r} and to_reality_id=${h.r}
-      and from_place_id in (select entity_id from known) and to_place_id in (select entity_id from known)`}`;
+    from latest where not deleted ${open ? sql`` : sql`and (traversal_jsonb->>'concealed' is distinct from 'true'
+      ${acrossRealities ? sql`` : sql`or traversal_jsonb->'visibleToEntityIds' ? ${c.viewer.seatId ?? ""}`})
+      and (from_reality_id,from_place_id) in (select reality_id,entity_id from known)
+      and (to_reality_id,to_place_id) in (select reality_id,entity_id from known)`}`;
 }
 
 export function perceptible(zone:{visible:boolean;clarity:string}) {

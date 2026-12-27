@@ -5,8 +5,10 @@ import { BACKGROUND_CONTEXT, createPostgresPool, openSessionClient, type HostToo
 import type { HostToolCall, HostToolSpec } from "rp-harness/contracts";
 import type { Sql } from "postgres";
 import { lockBranch, undoKernelReceipt } from "../../kernel/cow/write";
+import { authPrincipalSchema } from "../../kernel/types";
 import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 import { defineAsyncOp } from "../../supervisor";
+import { undoEditorial } from "../routes/editorial-undo";
 import { branchKey, conflict, denied, empty, id, invalid, key, label, missing, one, page, seq, shortId, slice, wire,
   type Context, type Route, type Viewer } from "../server/wire";
 import { assistantBinding, assistantSeat } from "../acp/live";
@@ -252,8 +254,8 @@ async function control(c:Context,action:"cancel"|"retry"|"resume") {
 }
 export const undoJobOp = defineAsyncOp({
   name:"system.undoJob",moduleUrl:import.meta.url,plane:"worker-actor",timeoutMs:120000,maxInputBytes:65536,memoryBudgetMiB:128,
-  inputSchema:obj({jobId:id,connectionUrl:str(),expectedHeadSeq:opt(seq)}),
-  async fn({signal},{connectionUrl,jobId,expectedHeadSeq}) {
+  inputSchema:obj({jobId:id,connectionUrl:str(),expectedHeadSeq:opt(seq),viewer:authPrincipalSchema,workspace:opt(str())}),
+  async fn({signal,dispatch},{connectionUrl,jobId,expectedHeadSeq,viewer,workspace}) {
     await using sql = createPostgresPool(connectionUrl,{max:1});
     return await sql.begin(async tx=>{
       const job = one(await tx`select * from rpe_v5.rpe_system_job where job_id=${jobId} limit 1 for update`);
@@ -261,36 +263,46 @@ export const undoJobOp = defineAsyncOp({
       if (job.status==="active" && (await tx`select 1 from rph_tasks where session_id=${job.session_id}
         and status<>'terminal' limit 1`).length) conflict();
       const scope = {worldId:job.world_id,branchId:job.branch_id};
+      const c:Context={sql,connectionUrl,viewer,workspace,supervisor:{dispatch},params:{jobId},signal,
+        w:scope.worldId,b:scope.branchId};
       await lockBranch(tx,scope);
       const header = one(await tx`select head_seq from rpe_v5.rpe_branch where world_id=${scope.worldId}
         and branch_id=${scope.branchId} limit 1`);
       let headSeq = Number(header.head_seq),undone = 0;
       if (expectedHeadSeq!==undefined && expectedHeadSeq!==headSeq) conflict();
       const group = key();
+      let guidanceRevision:string|undefined;
       for (;;) {
         signal.throwIfAborted();
         const rows = await tx`select receipt_id,reality_id from rpe_v5.rpe_kernel_receipt
           where world_id=${scope.worldId} and branch_id=${scope.branchId} and superseded_by_receipt_id is null
+          and state_seq<=${header.head_seq}
           and (after_slice->>'jobId'=${jobId} or take_id=${jobId})
           order by state_seq desc,beat_index desc,created_at desc,receipt_id desc limit 100 for update`;
         if (!rows.length) break;
+        const reversed=new Set<string>();
         for (const row of rows) {
+          if (reversed.has(row.receipt_id)) continue;
           const result = await undoKernelReceipt(tx,{...scope,receiptId:row.receipt_id,realityId:row.reality_id,
-            expectedHeadSeq:headSeq,actorSeat:"owner",takeId:group,signal});
+            expectedHeadSeq:headSeq,actorSeat:"owner",takeId:group,allowRevealEpisodes:true,signal});
+          for (const id of result.undoneReceiptIds) reversed.add(id);
+          const revision=await undoEditorial(tx,c,row.receipt_id,result.receiptId,group);
+          if (revision!=null) guidanceRevision=revision;
           // An inverse within this group is not a new independent downstream edit.
-          // Hide it only from subsequent dependency checks inside this transaction.
+          // Hide it and its child receipts only inside this transaction.
           await tx`update rpe_v5.rpe_kernel_receipt set superseded_by_receipt_id=${row.receipt_id}
-            where receipt_id=${result.receiptId}`;
+            where world_id=${scope.worldId} and branch_id=${scope.branchId} and state_seq=${result.headSeq}
+              and superseded_by_receipt_id is null`;
           headSeq = result.headSeq;
           undone++;
         }
       }
       if (!undone) throw new Error("No reversible job receipts");
       await tx`update rpe_v5.rpe_kernel_receipt set superseded_by_receipt_id=null where world_id=${scope.worldId}
-        and branch_id=${scope.branchId} and take_id=${group}`;
+        and branch_id=${scope.branchId} and state_seq>${header.head_seq} and state_seq<=${headSeq}`;
       await tx`update rpe_v5.rpe_system_job set status='undone',updated_at=${Date.now()} where job_id=${jobId}`;
       signal.throwIfAborted();
-      return {jobId,undone,headSeq};
+      return {jobId,undone,headSeq,guidanceRevision};
     });
   },
 });
@@ -314,5 +326,11 @@ export const workRoutes:Route[] = [...threads,
 ];
 async function curryUndo(c:Context,q:{expectedHeadSeq?:number}) {
   const jobId = c.params.jobId;
-  return await c.supervisor.dispatch(undoJobOp,{...q,jobId,connectionUrl:c.connectionUrl},{signal:c.signal,actorKey:"job:"+jobId});
+  const {authenticated,principalKind,allowedPostures,veilPolicy,worldId,branchId,seatId}=c.viewer;
+  const {guidanceRevision,...result}=await c.supervisor.dispatch(undoJobOp,{...q,jobId,connectionUrl:c.connectionUrl,
+    workspace:c.owner?.providers.workspace ?? c.workspace,
+    viewer:{authenticated,principalKind,allowedPostures,veilPolicy,worldId,branchId,seatId}},
+    {signal:c.signal,actorKey:"job:"+jobId});
+  if (guidanceRevision!=null) await c.owner?.providers.invalidateGuidance(guidanceRevision);
+  return result;
 }

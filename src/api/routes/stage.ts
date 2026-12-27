@@ -244,7 +244,7 @@ async function adjustments(c:Context,q:Static<ReturnType<typeof storyPage>>) {
 
 // Match both the receipt's actor and its still-unconsumed adjustment under the
 // same branch lock as the reversal. A dependent edit rolls back the tray change.
-async function undoChange(c:Context,q:Static<typeof undoAsk>) {
+async function undoChange(c:Context,q:Static<typeof undoAsk>,requestedId=c.params.receiptId) {
   const {sql,params}=c,h=await head(c,q);
   const wr=await write(c,{...q,expectedHeadSeq:q.expectedHeadSeq ?? h.n});
   const {predicate}=await unsettled(c,h);
@@ -252,12 +252,12 @@ async function undoChange(c:Context,q:Static<typeof undoAsk>) {
     await lockBranch(tx,wr);
     const rows=await tx`update rpe_v5.rpe_branch_staged_adjustment a set undone=true
       from rpe_v5.rpe_kernel_receipt r where ${predicate}
-      and ${params.adjustmentId ? tx`a.adjustment_id=${params.adjustmentId}` : tx`a.receipt_id=${params.receiptId}`}
+      and ${params.adjustmentId ? tx`a.adjustment_id=${params.adjustmentId}` : tx`a.receipt_id=${requestedId}`}
       returning a.receipt_id,r.actor_seat`;
     if (!rows.length && (params.adjustmentId || wr.callerRole!=="owner")) denied();
     if (!rows.length && (await tx`select 1 from rpe_v5.rpe_branch_staged_adjustment
-      where world_id=${c.w} and branch_id=${c.b} and receipt_id=${params.receiptId} limit 1`).length) denied();
-    const receiptId=rows[0]?.receipt_id ?? params.receiptId;
+      where world_id=${c.w} and branch_id=${c.b} and receipt_id=${requestedId} limit 1`).length) denied();
+    const receiptId=rows[0]?.receipt_id ?? requestedId;
     const undo=await undoKernelReceipt(tx,{...wr,actorSeat:wr.callerRole==="owner" ? wr.actorSeat : rows[0].actor_seat,
       receiptId,allowRevealEpisodes:true});
     const guidanceRevision=await undoEditorial(tx,c,receiptId,undo.receiptId);
@@ -324,7 +324,6 @@ export const stage:Route[]=[
     return { clockEpochMs,previousClockMs:h.clock,...q.dryRun ? { dryRun:true,headSeq:h.n } :
       await advanceRealityClock(c.sql,{ ...wr,elapsedMs:q.elapsedMs }) };
   }),
-  route("POST",branch+"/gm/undo","owner",obj({ ...revision,receiptId:id }),async (c,q)=>
-    await undoKernelReceipt(c.sql,{ ...await write(c,q),receiptId:q.receiptId })),
+  route("POST",branch+"/gm/undo","owner",obj({ ...revision,receiptId:id }),(c,q)=>undoChange(c,q,q.receiptId)),
   route("POST",branch+"/receipts/:receiptId/undo","play",undoAsk,undoChange),
 ];

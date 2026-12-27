@@ -46,8 +46,8 @@ export const connectionsAcpRoutes:Route[]=[
   ...signInRoutes,
   route("POST",item+"/acp-login/start","owner_any_veil",empty,startAcpHeadlessLogin,"main"),
   route("POST",item+"/acp-login/complete","owner_any_veil",obj({loginId:id,code:str({minLength:1})}),completeAcpHeadlessLogin,"main"),
-  route("GET",item+"/acp-login/status","owner_any_veil",empty,readAcpAuthStatus,"main"),
-  route("GET",item+"/acp-usage","owner_any_veil",empty,readAcpQuotaUsage,"main"),
+  route("GET",item+"/acp-login/status","owner_any_veil",empty,readAcpAuthStatus,"terminal"),
+  route("GET",item+"/acp-usage","owner_any_veil",empty,readAcpQuotaUsage,"terminal"),
   route("POST",item+"/test","owner",test,async(c,q)=>{
     const p=await connection(c);
     if (p.kind==="antigravity_acp") {

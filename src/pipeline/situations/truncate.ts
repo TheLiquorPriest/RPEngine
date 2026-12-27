@@ -147,6 +147,14 @@ async function restorePointers(tx: TransactionSql, cut: Cut, undo: string) {
     ON CONFLICT (branch_id,reality_id,entity_id)
       DO UPDATE SET place_id=excluded.place_id WHERE old.place_id IS DISTINCT FROM excluded.place_id`;
   await projectBlueprintHeads(tx,cut,{archivedBranch:undo});
+  // A tombstone is a winning revision too. Leave inherited keys to the
+  // frozen lineage and rebuild only the branch's own surviving pointers.
+  await tx`delete from rpe_v5.rpe_diegetic_artifact_head_ptr where world_id=${worldId} and branch_id=${branchId}`;
+  await tx`insert into rpe_v5.rpe_diegetic_artifact_head_ptr
+    (world_id,branch_id,reality_id,artifact_id,head_state_seq)
+    select world_id,branch_id,reality_id,artifact_id,max(state_seq) from rpe_v5.rpe_diegetic_artifact
+    where world_id=${worldId} and branch_id=${branchId} and state_seq<=${cut.seq}
+    group by world_id,branch_id,reality_id,artifact_id`;
 }
 
 export async function deleteTurnFromSeq(sql: Sql, ref: TurnRef & { expectedHeadSeq: number }) {

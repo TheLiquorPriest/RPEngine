@@ -1,7 +1,7 @@
 // CORE §3.2 and §3.3. Independent scene clocks and physical transit across diegetic realities.
 import { kernelValidators, type CrossRealityPortal, type RealityHeader } from "../types";
 import { lineage, effective, headers, readCut, readState, realityAt, type Database, type Scope, type Cut, pageSize } from "../cow/read";
-import { mutate, revision, type WriteRequest } from "../cow/write";
+import { HeadSeqConflictError, mutate, outsideUndoGroup, revision, type WriteRequest } from "../cow/write";
 import { arrivalPose, portalAt, upsertPortal } from "../spatial";
 
 type RealityInput = Omit<RealityHeader, "worldId" | "branchId">;
@@ -24,7 +24,7 @@ export function createReality(sql: Database, q: WriteRequest & { reality: Realit
 
 type SeatQuery = Scope & { viewerSeatId: string; cursor?: string; limit?: number };
 function witnessed(sql: Database, c: Cut, seat: string) {
-  const actor = seat.replace(/^(character|ensemble):/, "");
+  const actor = seat.replace(/^(character|ensemble|understudy|player):/, "");
   return sql`SELECT DISTINCT reality_id FROM (${effective(sql, c, true)}) e WHERE NOT deleted
     AND kind='person' AND (entity_id=${actor} OR state_json->'seatIds' ? ${seat})
     AND (state_json->>'presence' IN ('present','away') OR physical_parent IS NOT NULL)`;
@@ -61,37 +61,57 @@ export function updateReality(sql: Database, q: WriteRequest & { changes: Patch 
 
 // Seat identity follows a person across realities. Only this reality's
 // presence contributes time. Undo copies just this operation's local rows.
-async function accrue(sql:Database,c:Cut,delta:number,undoSeq?:number) {
-  if (!delta) return;
-  const seats=undoSeq===undefined ? sql`with slices as (${lineage(sql,c)})
-    select s.* from (${effective(sql,c,{kind:"person"})}) e
-    cross join lateral (select seat.* from slices l join rpe_v5.rpe_cast_seat_config seat
+async function accrue(sql:Database,c:Cut,delta:number) {
+  // Seed unconfigured people from the same entity fields as their first
+  // Cast settings edit. Let the table supply initial slots and halt triggers.
+  await sql`with slices as (${lineage(sql,c)}), present as materialized (
+    select e.entity_id,e.state_json,s.* from (${effective(sql,c,{kind:"person"})}) e
+    left join lateral (select seat.* from slices l join rpe_v5.rpe_cast_seat_config seat
       on seat.world_id=${c.worldId} and seat.branch_id=l.branch_id and seat.actor_id=e.entity_id and seat.state_seq<=l.max_seq
-      order by l.ord desc,seat.state_seq desc limit 1) s
-    where not e.deleted and not s.deleted and e.reality_id=${c.realityId} and e.standing<>'retired'
-      and e.state_json->>'presence' is distinct from 'away' and e.state_json#>>'{attributes,retired}' is distinct from 'true'` :
-    sql`select * from rpe_v5.rpe_cast_seat_config where world_id=${c.worldId} and branch_id=${c.branchId} and state_seq=${undoSeq}`;
-  await sql`insert into rpe_v5.rpe_cast_seat_config
+      order by l.ord desc,seat.state_seq desc limit 1) s on not s.deleted
+    where not e.deleted and e.reality_id=${c.realityId} and e.standing<>'retired'
+      and e.state_json->>'presence' is distinct from 'away' and e.state_json#>>'{attributes,retired}' is distinct from 'true'
+  ), seeded as (
+    insert into rpe_v5.rpe_cast_seat_config
+      (world_id,branch_id,actor_id,state_seq,seat_tier,understudy_mode,cast_line_trusted,
+       competence_envelope,geological_self,speaker_color_oklch,lived_elapsed_ms)
+    select ${c.worldId},${c.branchId},entity_id,${c.seq},'extra','off',false,
+      coalesce(state_json->'competence','{}'::jsonb),coalesce(state_json#>'{attributes,tier3}','{}'::jsonb),
+      state_json->>'speakerColor',${delta}::bigint from present where actor_id is null
+  ) insert into rpe_v5.rpe_cast_seat_config
     (world_id,branch_id,actor_id,state_seq,seat_tier,ensemble_group_id,understudy_mode,cast_line_trusted,competence_envelope,
       player_persona,geological_self,working_slots,crystallized_at_state_seq,speaker_color_oklch,lived_elapsed_ms,spirit_hard_halt_triggers)
     select world_id,${c.branchId},actor_id,${c.seq},seat_tier,ensemble_group_id,understudy_mode,cast_line_trusted,competence_envelope,
       player_persona,geological_self,working_slots,crystallized_at_state_seq,speaker_color_oklch,lived_elapsed_ms+${delta}::bigint,spirit_hard_halt_triggers
-    from (${seats}) present`;
+    from present where actor_id is not null`;
 }
-export async function undoLivedTime(sql:Database,c:Cut,stateSeq:number,elapsed:number) {
-  if (!elapsed) return;
+export async function undoLivedTime(sql:Database,c:Cut,stateSeq:number,group?:string) {
   const [changed]=await sql`select from rpe_v5.rpe_cast_seat_config a join rpe_v5.rpe_cast_seat_config b
     using(world_id,branch_id,actor_id) where a.world_id=${c.worldId} and a.branch_id=${c.branchId}
-      and a.state_seq=${stateSeq} and b.state_seq>a.state_seq limit 1`;
-  if (changed) throw Object.assign(new Error("A seat changed after the clock advanced."),{code:"head_seq_conflict",status:409});
-  await accrue(sql,c,-elapsed,stateSeq);
+      and a.state_seq=${stateSeq} and b.state_seq>a.state_seq
+      and ${outsideUndoGroup(sql,c,sql`b.state_seq`,group)} limit 1`;
+  if (changed) throw new HeadSeqConflictError(c.headSeq-1);
+  // Restore the exact preceding image, including a previous tombstone. On
+  // Undo of Undo the preceding cut holds the originally accrued seat.
+  await sql`with slices as (${lineage(sql,{...c,seq:stateSeq-1})})
+    insert into rpe_v5.rpe_cast_seat_config
+    select (jsonb_populate_record(null::rpe_v5.rpe_cast_seat_config,
+      (case when prior.actor_id is null then to_jsonb(a)||'{"deleted":true,"lived_elapsed_ms":0}'::jsonb
+        else to_jsonb(prior) end) ||
+      jsonb_build_object('branch_id',${c.branchId}::text,'state_seq',${c.seq}::bigint))).*
+    from rpe_v5.rpe_cast_seat_config a left join lateral (
+      select seat.* from slices l join rpe_v5.rpe_cast_seat_config seat on seat.world_id=a.world_id
+        and seat.branch_id=l.branch_id and seat.actor_id=a.actor_id and seat.state_seq<=l.max_seq
+      order by l.ord desc,seat.state_seq desc limit 1
+    ) prior on true where a.world_id=${c.worldId} and a.branch_id=${c.branchId} and a.state_seq=${stateSeq}`;
 }
-export function advanceRealityClock(sql: Database, q: WriteRequest & { elapsedMs: number }) {
+export function advanceRealityClock(sql: Database, q: WriteRequest & { elapsedMs: number; direct?: boolean }) {
   return mutate(sql, q, "reality.clock", async (tx, c) => {
     const old = (await realityAt(tx, c))!;
-    const clockEpochMs = old.clockEpochMs + q.elapsedMs * old.clockRateRatio;
+    const elapsed=q.direct ? q.elapsedMs : q.elapsedMs*old.clockRateRatio;
+    const clockEpochMs = old.clockEpochMs + elapsed;
     if (!(q.elapsedMs >= 0) || !Number.isFinite(clockEpochMs)) throw new RangeError("Invalid elapsed time");
-    const livedDeltaMs=Math.round(q.elapsedMs*old.clockRateRatio);
+    const livedDeltaMs=Math.round(elapsed);
     if (livedDeltaMs>0) await accrue(tx,c,livedDeltaMs);
     return {before:{realities:[old]},after:{realities:[{...old,clockEpochMs}],...{livedDeltaMs}},clockMs:clockEpochMs};
   });
