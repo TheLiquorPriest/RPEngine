@@ -1,6 +1,6 @@
-// CORE §§9.3, 15.4 and UX §13.3. Providers precede their extensions in the shared first-party catalog.
-import type { PackV53Meta, V53WorkspaceAppId } from "./v53-domain";
-export type { PackV53Meta, V53WorkspaceAppId } from "./v53-domain";
+// CORE §§9.3, 15.4, 16.4 and UX §13.3. Providers precede their extensions in the shared first-party catalog.
+import type { PackV53Meta, PackV54Declarations, V53WorkspaceAppId } from "./v53-domain";
+export type { PackV53Meta, PackV54Declarations, PackStudioBindings, VerbAuthorityTargetResolver, V53WorkspaceAppId } from "./v53-domain";
 import { economyCoreBlueprint, v53Meta as economyCoreMeta } from "./economy-core";
 import { economyModernBankingBlueprint, v53Meta as economyModernBankingMeta } from "./economy-modern-banking";
 import { collectivesGovernanceBlueprint, v53Meta as collectivesGovernanceMeta } from "./collectives-governance";
@@ -79,6 +79,10 @@ export const BLUEPRINT_DOMAIN_METADATA: Readonly<Record<FirstPartyBlueprintId, P
   "investigations-mysteries": investigationsMysteriesMeta,
   "oaths-quests": oathsQuestsMeta,
 };
+
+export const BLUEPRINT_V54_DECLARATIONS = Object.fromEntries(
+  Object.entries(BLUEPRINT_DOMAIN_METADATA).map(([id, meta]) => [id, meta.v54 ?? meta.declarations]),
+) as Readonly<Record<FirstPartyBlueprintId, PackV54Declarations>>;
 
 export const BLUEPRINT_WORKSPACE_REGISTRY = Object.fromEntries(
   Object.entries(BLUEPRINT_DOMAIN_METADATA).map(([id, meta]) => [id, meta.workspaceAppId]),

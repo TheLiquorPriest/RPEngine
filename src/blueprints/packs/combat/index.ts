@@ -92,12 +92,27 @@ const resource = oneOf(["action","reaction"]);
 const sight = { targetEntityId:text, placeId:text, posM:point, cover:health.cover, witnessedTurnSeq:natural,
   woundBand:oneOf(["unhurt","grazed","bloodied","staggered"]) };
 const visibility = obj({ ...match, observerEntityId:text, targetEntityId:text, visible:bool() });
+const encounterAuthority = {
+  authorityTargets: [{ arg: "encounterId", tableId: "encounters" }],
+  authorityTargetResolvers: [{ arg: "encounterId", blueprintId: "combat", tableId: "encounters", lookupMode: "record_id" }],
+} as const;
+
+const combatV54 = {
+  actorBriefProjectors: [{
+    slot: "custom_pressure", customSlotKey: "active_encounter", label: "Active encounter", tableId: "encounters",
+    matchMode: "owner", includeStatuses: ["open", "active"], excludeStatuses: ["ended", "closed", "archived"],
+    textFields: ["name", "acting"],
+  }],
+} as const;
+
 export const combatV53Meta: PackV53Meta = {
   workspaceAppId: "character-vitality-endeavors", suiteId: "character_rules",
+  v54: combatV54,
+  declarations: combatV54,
   verbAuthority: {
-    declare_tactical_stance: { authorityTargets: [{ arg: "encounterId", tableId: "encounters" }] },
-    commit_stakes_resource: { authorityTargets: [{ arg: "encounterId", tableId: "encounters" }] },
-    inspect_cover_and_range: { readOnlyInspection: true, authorityTargets: [{ arg: "encounterId", tableId: "encounters" }] },
+    declare_tactical_stance: encounterAuthority,
+    commit_stakes_resource: encounterAuthority,
+    inspect_cover_and_range: { ...encounterAuthority, readOnlyInspection: true },
   },
   epistemicLenses: ["personal", "witnessed_only", "wound_band"], povAuthorityGrants: [],
   hostEngines: ["WorkspaceShell", "ClockAndTrackGrid", "MapCanvas"],
@@ -115,7 +130,7 @@ export const combatV53Meta: PackV53Meta = {
 export { combatV53Meta as v53Meta };
 
 export const combatBlueprint: BlueprintBundle = definePackV53({
-  ...rules("combat","Encounters","Initiative, actions, protection and recovery in Heartbeat time."),semver: "2.1.0",
+  ...rules("combat","Encounters","Initiative, actions, protection and recovery in Heartbeat time."),semver: "2.2.0",
   archetypes, bestiaryTables: [{ tableId: "bestiary", schemaRef: "combatantState" }],
   salienceEmitters: [{ emitterId: "combat_wound", maxSlotsPerActor: 2 },{ emitterId: "combat_turn", maxSlotsPerActor: 1 }],
   components: [{ componentId: "combatantState", schema: combatant },{ componentId: "combatEncounter", schema: encounter }],

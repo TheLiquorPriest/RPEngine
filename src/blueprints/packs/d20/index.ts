@@ -67,16 +67,38 @@ const trainingPanel: BlueprintViewSpecTemplate = {
       "No training recorded", "Set ability scores to begin making checks.")],
 };
 
+const profileAuthority = {
+  authorityTargets: [{ arg: "entityId", tableId: "ability_profiles" }],
+  authorityTargetResolvers: [{ arg: "entityId", blueprintId: "d20", tableId: "ability_profiles", lookupMode: "record_id" }],
+} as const;
+
+const d20V54 = {
+  competenceContributors: [{
+    tableId: "ability_profiles", mode: "ranked_skills_map", activeStatusKey: "active", skillsField: "skills",
+  }],
+} as const;
+
 export const d20V53Meta: PackV53Meta = {
   workspaceAppId: "character-vitality-endeavors", suiteId: "character_rules",
+  v54: d20V54,
+  declarations: d20V54,
   verbAuthority: {
-    rollCheck: { authorityTargets: [{ arg: "entityId", tableId: "ability_profiles" }] },
-    rollSavingThrow: { authorityTargets: [{ arg: "entityId", tableId: "ability_profiles" }] },
-    spendSpellSlot: { authorityTargets: [{ arg: "entityId", tableId: "ability_profiles" }] },
-    completeRest: { authorityTargets: [{ arg: "entityId", tableId: "ability_profiles" }] },
-    prepare_trial_stance: { authorityTargets: [{ arg: "actorId", tableId: "ability_profiles" }] },
-    toggle_situational_modifier: { authorityTargets: [{ arg: "actorId", tableId: "ability_profiles" }] },
-    preview_odds: { readOnlyInspection: true, authorityTargets: [{ arg: "entityId", tableId: "ability_profiles" }] },
+    rollCheck: profileAuthority,
+    rollSavingThrow: profileAuthority,
+    spendSpellSlot: profileAuthority,
+    completeRest: profileAuthority,
+    prepare_trial_stance: {
+      authorityTargets: [{ arg: "actorId", tableId: "ability_profiles" }],
+      authorityTargetResolvers: [{ arg: "actorId", blueprintId: "d20", tableId: "ability_profiles", lookupMode: "record_id" }],
+    },
+    toggle_situational_modifier: {
+      authorityTargets: [{ arg: "actorId", tableId: "ability_profiles" }],
+      authorityTargetResolvers: [
+        { arg: "actorId", blueprintId: "d20", tableId: "ability_profiles", lookupMode: "record_id" },
+        { arg: "modifierId", blueprintId: "d20", tableId: "ability_profiles", lookupMode: "actor_modifier" },
+      ],
+    },
+    preview_odds: { ...profileAuthority, readOnlyInspection: true },
   },
   epistemicLenses: ["personal"], povAuthorityGrants: [],
   hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
@@ -87,7 +109,7 @@ export const d20V53Meta: PackV53Meta = {
 export { d20V53Meta as v53Meta };
 
 export const d20Blueprint: BlueprintBundle = definePackV53({
-  ...rules("d20", "Trials and training", "Abilities, skills, saving throws and the odds of a trial."), semver: "2.1.0",
+  ...rules("d20", "Trials and training", "Abilities, skills, saving throws and the odds of a trial."), semver: "2.2.0",
   competenceContributors: ["d20.skills"],
   components: [{ componentId: "d20Sheet", schema: sheet }, { componentId: "trialCard", schema: card }],
   tables: [

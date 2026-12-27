@@ -202,8 +202,19 @@ async function upsertBankingFacility(args) {
 }
 function evolveBanking(state) {
   if (input.tableId!=="payroll_profiles") return state;
-  const status=state.status ?? "active";
-  return {...state,status,statusLabel:state.statusLabel ?? labelFor(status)};
+  // CORE §16.7. Preserve existing terms, including explicit zero rates.
+  const filled=(value,fallback)=>typeof value==="string" && value.trim() ? value : fallback;
+  const clean={...state};
+  for (const field of ["withholdingBps","employerMatchBps","tipsPerHourMinorUnits","retiredNote"]) {
+    if (clean[field]===null) delete clean[field];
+  }
+  if (typeof clean.flowId==="string" && !clean.flowId.trim()) clean.flowId=null;
+  const payBasis=filled(clean.payBasis,"salary"),status=clean.status==="retired" ? "retired" : "active";
+  return {...clean,profileId:filled(clean.profileId,input.recordId),payBasis,status,label:filled(clean.label,"Payroll profile"),
+    basisLabel:filled(clean.basisLabel,labelFor(payBasis)),
+    withholdingLabel:filled(clean.withholdingLabel,clean.withholdingBps==null ? "Unspecified" : clean.withholdingBps/100+"%"),
+    matchLabel:filled(clean.matchLabel,clean.employerMatchBps==null ? "Unspecified" : clean.employerMatchBps/100+"%"),
+    statusLabel:filled(clean.statusLabel,labelFor(status))};
 }
 async function upsertPayrollProfile(args) {
   const profileId=args.profileId ?? key("payroll");
@@ -227,12 +238,13 @@ async function upsertPayrollProfile(args) {
 async function retire_payroll_profile({profileId,retireLinkedRecurringFlow,note}) {
   const profile=await find("payroll_profiles",profileId);
   if (profile.status==="retired") throw Error("This payroll profile is already retired.");
-  const next={...profile,status:"retired",statusLabel:"Retired",retiredNote:note};
-  // Payday runs from the core schedule. Stop it unless the steward opts out.
-  if (retireLinkedRecurringFlow!==false && profile.flowId) {
+  const next={...profile,status:"retired",statusLabel:"Retired",...(note!=null && {retiredNote:note})};
+  // Payday runs from the core schedule. Stop it unless the steward opts out,
+  // and always clear a broken link to a removed schedule.
+  if (profile.flowId) {
     const flow=(await bp.get("economy-core:recurring_flows",profile.flowId))?.data;
     if (!flow) next.flowId=null;
-    else if (flow.status!=="closed") {
+    else if (retireLinkedRecurringFlow!==false && flow.status!=="closed") {
       // Send only the required terms. Core keeps the splits, accruals and payment history.
       const {flowId,payerEntityId,payeeEntityId,sourceAccountId,destAccountId,currency,amountMinor,scheduleId,label}=flow;
       await bp.callVerb("economy-core","upsertRecurringFlow",{

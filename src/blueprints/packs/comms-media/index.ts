@@ -11,13 +11,40 @@ import { commsSource } from "./domain";
 const id = "comms-media";
 // Paper documents remain linkable to correspondence without an automatic inbox delivery.
 const archetypes = ["MessageThread","PaperDocument","TransmissionLog","BroadcastClip"] as const;
+const threadAuthority = {
+  authorityTargets: [{ arg: "threadId", tableId: "channel_threads" }],
+  authorityTargetResolvers: [{ arg: "threadId", blueprintId: id, tableId: "channel_threads", lookupMode: "record_id" }],
+} as const;
+
+const v54 = {
+  actorBriefProjectors: [{
+    slot: "unread_comms", tableId: "channel_threads", matchMode: "owner", excludeStatuses: ["muted", "archived", "closed"],
+    countField: "unreadCount", textFields: ["title"],
+  }],
+  artifactArchetypeBindings: [{
+    archetypes: ["MessageThread", "TransmissionLog", "BroadcastClip"], deliveryMode: "advisory_hook",
+    fallbackTableId: "message_records", threadTableId: "channel_threads",
+  }],
+} as const;
+
 export const v53Meta = {
+  v54,
+  declarations: v54,
   verbAuthority: {
-    draft_and_queue_message: { authorityTargets: [{ arg: "threadId", tableId: "channel_threads" },
-      { arg: "deviceId", tableId: "comm_devices" }] },
-    mark_thread_read: { authorityTargets: [{ arg: "threadId", tableId: "channel_threads" }] },
-    mute_or_pin_channel: { authorityTargets: [{ arg: "threadId", tableId: "channel_threads" }] },
-    broadcast_org_notice: { authorityGrant: "comms_broadcast", authorityTargets: [{ arg: "collectiveEntityId" }] },
+    draft_and_queue_message: {
+      authorityTargets: [{ arg: "threadId", tableId: "channel_threads" }, { arg: "deviceId", tableId: "comm_devices" }],
+      authorityTargetResolvers: [
+        { arg: "threadId", blueprintId: id, tableId: "channel_threads", lookupMode: "record_id" },
+        { arg: "deviceId", blueprintId: id, tableId: "comm_devices", lookupMode: "record_id" },
+      ],
+    },
+    mark_thread_read: threadAuthority,
+    mute_or_pin_channel: threadAuthority,
+    broadcast_org_notice: {
+      authorityGrant: "comms_broadcast",
+      authorityTargets: [{ arg: "collectiveEntityId" }],
+      authorityTargetResolvers: [{ arg: "collectiveEntityId" }],
+    },
   },
   epistemicLenses: ["personal", "witnessed_only", "active_office"], hostEngines: ["WorkspaceShell", "ThreadedChannelDeck"],
   suiteId: "communications", workspaceAppId: "comms-broadcasts", mapOverlayProjections: [],

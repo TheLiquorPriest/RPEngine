@@ -4,7 +4,7 @@ description: "Compose original song, chant, inscription or free verse and check 
 ---
 # Give the line a lung
 
-Who sings, who has to join in, and what must their hands keep doing? A hauling call needs the pull to fall on the same strong beat every time. A hired mourner may hold a difficult vowel until the family comes in. Use the singer's available words, learning, local instruments and private purpose.
+Who sings, who has to join in, and what must their hands keep doing? A hauling call needs the pull to fall on the same downbeat every time. A hired mourner may hold a difficult vowel until the family comes in. Use the singer's available words, learning, local instruments and private purpose.
 
 Gather permitted facts first. Use recall as the singer, or the briefed passage as the writer. Invent no facts for a rhyme, even a count, color, cargo, saint or family name. Get a consequential prophecy or riddle settled before it enters a song. Never borrow an existing lyric.
 

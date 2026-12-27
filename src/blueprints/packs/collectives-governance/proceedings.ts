@@ -1,6 +1,9 @@
-// CORE §§3.3, 9.2–9.3. The electorate and rules are fixed when a question
+// CORE §§3.3, 9.2–9.3, 16.7. The electorate and rules are fixed when a question
 // opens. Powers, vacancies and outstanding decisions change with the receipt.
 export const proceedings = `
+function evolveGovernance(row) {
+  return input.tableId==="directives" ? {...row,status:row.status ?? "active"} : row;
+}
 async function charterFor(id) {
   return (await bp.query("charters",{filters:{uniqueKey:id},limit:2})).items[0]?.data;
 }
@@ -9,14 +12,34 @@ async function activeCharter(id) {
   if (charter?.status!=="active") throw Error("Adopt an active charter first.");
   return charter;
 }
+async function checkParent(collectiveEntityId,parentId) {
+  const seen=new Set([collectiveEntityId]);
+  const parent=await bp.readEntity(parentId);
+  if (parent?.kind!=="collective" || !parent.aliveOrIntact) throw Error("Choose an active parent organization.");
+  for (let depth=0;parentId!=null;depth++) {
+    if (seen.has(parentId)) throw Error("An organization cannot be its own ancestor.");
+    if (depth>=16) throw Error("Choose a parent within 16 levels of the top organization.");
+    seen.add(parentId);
+    parentId=(await charterFor(parentId))?.parentCollectiveEntityId;
+  }
+}
 async function adoptCharter(args) {
-  const group=await bp.readEntity(args.collectiveEntityId);
+  const old=args.charterId ? (await bp.get("charters",args.charterId))?.data :
+    args.collectiveEntityId && await charterFor(args.collectiveEntityId);
+  const collectiveEntityId=args.collectiveEntityId ?? old?.collectiveEntityId;
+  if (!collectiveEntityId || old && old.collectiveEntityId!==collectiveEntityId)
+    throw Error("Choose the organization that owns this charter.");
+  const group=await bp.readEntity(collectiveEntityId);
   if (group?.kind!=="collective" || !group.aliveOrIntact) throw Error("Choose an active group.");
-  const old=await charterFor(args.collectiveEntityId);
   const charterId=args.charterId ?? old?.charterId ?? key("charter");
-  if (!old) await fresh("charters",charterId);
-  else if (charterId!==old.charterId) throw Error("This group already has a charter.");
-  const charter={status:"active",voteBasis:"members",...old,...args,charterId};
+  if (!old && args.charterId && await charterFor(collectiveEntityId)) throw Error("This group already has a charter.");
+  if (!old && !args.charterId) await fresh("charters",charterId);
+  const charter={...old,...args,charterId,collectiveEntityId,
+    label:args.label ?? old?.label ?? group.canonicalName,orgKind:args.orgKind ?? old?.orgKind ?? "organization",
+    quorumBps:args.quorumBps ?? old?.quorumBps ?? 5000,passThresholdBps:args.passThresholdBps ?? old?.passThresholdBps ?? 5001,
+    signatoryThreshold:args.signatoryThreshold ?? old?.signatoryThreshold ?? 1,
+    voteBasis:args.voteBasis ?? old?.voteBasis ?? "members",status:args.status ?? old?.status ?? "active"};
+  if (charter.parentCollectiveEntityId!=null) await checkParent(collectiveEntityId,charter.parentCollectiveEntityId);
   if (charter.headquartersPlaceId) {
     const site=await live(charter.headquartersPlaceId,"place");
     const previous=old?.headquartersPlaceId===site.entityId ? old.geometry : undefined;
@@ -25,7 +48,29 @@ async function adoptCharter(args) {
     if (args.geometry) throw Error("Choose a place for the headquarters.");
     delete charter.geometry;
   }
-  return save("charters",charterId,charter,"Adopted "+charter.label);
+  const saved=await save("charters",charterId,charter,"Adopted "+charter.label);
+  const {orgKind,governanceStructure,summary,tags,headquartersPlaceId,parentCollectiveEntityId,primaryStoreId}=charter;
+  const attributes=Object.fromEntries(Object.entries({
+    orgKind,charterId,governanceStructure,summary,tags,headquartersPlaceId,parentCollectiveEntityId,primaryStoreId,
+  }).filter(([,value])=>value!==undefined));
+  return bp.entity(collectiveEntityId) ? {...saved,entityPatches:[{entityId:collectiveEntityId,attributes}]} : saved;
+}
+async function upsert_collective({officers,...args}) {
+  const saved=await adoptCharter(args);
+  const {collectiveEntityId,label}=saved.output;
+  const signals=new Map(),horizonUpdates=[],appointed=new Set();
+  for (const officer of officers ?? []) {
+    if (officer.officeId && appointed.has(officer.officeId)) throw Error("Assign each office only once.");
+    const result=await assignOffice({...officer,collectiveEntityId});
+    appointed.add(result.output.officeId);
+    // One reminder per holder keeps every title within the office duty budget.
+    for (const signal of result.salienceSignals ?? []) {
+      const prior=signals.get(signal.actorId);
+      signals.set(signal.actorId,prior ? {...prior,text:prior.text+" · "+signal.text} : signal);
+    }
+    horizonUpdates.push(...result.horizonUpdates ?? []);
+  }
+  return {...saved,salienceSignals:[...signals.values()],horizonUpdates,wordedSummary:"Saved "+label};
 }
 const officePower=g=>typeof g==="string" ? {kind:g} : g;
 async function installOffice(office) {
@@ -71,6 +116,14 @@ async function publishLaw(args) {
   const geometry=placePoint(place,args.geometry ?? previous,args.title);
   return save("jurisdiction_laws",lawId,{...args,lawId,geometry},"Published "+args.title);
 }
+function directiveWindow({startAtClockMs,endAtClockMs,dueClockMs},now) {
+  if (startAtClockMs!=null && endAtClockMs!=null && endAtClockMs<=startAtClockMs)
+    throw Error("Choose an end date after the start date.");
+  if (dueClockMs!=null && startAtClockMs!=null && dueClockMs<startAtClockMs)
+    throw Error("Choose a deadline on or after the start date.");
+  if (startAtClockMs!=null && now<startAtClockMs) return "scheduled";
+  return endAtClockMs!=null && now>=endAtClockMs ? "expired" : "active";
+}
 async function issue_office_directive({actorId,...fields}) {
   const office=await find("offices",fields.officeId);
   const group=office.collectiveEntityId;
@@ -81,10 +134,45 @@ async function issue_office_directive({actorId,...fields}) {
       !await holdsOfficeIn(actorId,group,"policy_directive",office.officeId))
     throw Error("This office cannot issue directives.");
   await activeCharter(group);
+  if (fields.endAtClockMs!=null && fields.endAtClockMs<=input.clockMs) throw Error("Choose an upcoming end date.");
+  const status=directiveWindow(fields,input.clockMs);
   if (fields.dueClockMs!=null && fields.dueClockMs<input.clockMs) throw Error("Choose an upcoming deadline.");
   const directiveId=key("directive");
   return save("directives",directiveId,{...fields,directiveId,collectiveEntityId:group,issuerEntityId:actorId,
-    issuedClockMs:input.clockMs},"Issued "+fields.title);
+    issuedClockMs:Math.floor(input.clockMs),status},"Issued "+fields.title);
+}
+async function upsertDirective(args) {
+  const directiveId=args.directiveId ?? key("directive");
+  const old=(await bp.get("directives",directiveId))?.data;
+  const next={issuedClockMs:Math.floor(input.clockMs),...old,...args,directiveId};
+  if (args.startAtClockMs===null) delete next.startAtClockMs;
+  if (args.endAtClockMs===null) delete next.endAtClockMs;
+  if (!next.officeId || !next.title || !next.instruction) throw Error("Choose an office and enter a title and instructions.");
+  const office=await find("offices",next.officeId);
+  if (next.collectiveEntityId && next.collectiveEntityId!==office.collectiveEntityId)
+    throw Error("Choose an office in this organization.");
+  next.collectiveEntityId=office.collectiveEntityId;
+  next.issuerEntityId ??= office.holderEntityId;
+  if (!next.issuerEntityId || (await bp.readEntity(next.issuerEntityId))?.kind!=="person")
+    throw Error("Choose the person who issued the directive.");
+  const status=directiveWindow(next,input.clockMs);
+  if ((args.status==="active" || args.status==="scheduled") && args.status!==status)
+    throw Error("Choose a status that matches the effective dates.");
+  if (!["expired","fulfilled","revoked"].includes(next.status)) next.status=status;
+  return save("directives",directiveId,next,"Saved "+next.title+" · "+labelFor(next.status));
+}
+async function settleDirectives(event) {
+  const now=event.data?.dueClockMs ?? input.clockMs;
+  let activated=0,expired=0;
+  const filters=event.entityId ? {ownerEntityId:event.entityId,statusKey:["scheduled","active"]} : {statusKey:["scheduled","active"]};
+  for await (const row of rows("directives",filters)) {
+    const status=directiveWindow(row,now);
+    if (row.status===status) continue;
+    await bp.put("directives",row.directiveId,{...row,status});
+    if (status==="expired") expired++;
+    else if (status==="active") activated++;
+  }
+  return {output:{activated,expired},wordedSummary:"Directives activated · "+activated+" · Expired · "+expired};
 }
 async function memberCharter(actorId,group) {
   let cursor;

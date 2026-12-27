@@ -28,15 +28,37 @@ const link = obj({...possession,parentEntityId:text,slot:oneOf(["worn","ready","
 const provenance = obj({...possession,entryId:text,note:text,recordedTurnSeq:natural});
 const possessionRefs = [entity("ownerEntityId","cascade"),entity("itemEntityId","cascade")];
 
+const itemAuthority = {
+  authorityTargets: [{ arg: "itemEntityId" }],
+  authorityTargetResolvers: [{ arg: "itemEntityId" }],
+} as const;
+
+const outfitsEdcV54 = {} as const;
+
 export const outfitsEdcV53Meta: PackV53Meta = {
   workspaceAppId: "belongings-wardrobe", suiteId: "material_economy",
+  v54: outfitsEdcV54,
+  declarations: outfitsEdcV54,
   verbAuthority: {
-    swap_outfit_preset: { authorityTargets: [{ arg: "loadoutId", tableId: "edc_loadouts" }] },
-    transfer_item_between_containers: { authorityGrant: "property_access",
-      authorityTargets: [{ arg: "toContainerId" }, { arg: "fromContainerId" }] },
-    equip_or_stow_edc: { authorityTargets: [{ arg: "itemEntityId" }] },
-    put_away_at_rest_spot: { authorityGrant: "property_access", authorityTargets: [{ arg: "restSpotContainerId" }] },
-    annotate_provenance: { authorityTargets: [{ arg: "itemEntityId" }] },
+    swap_outfit_preset: {
+      authorityTargets: [{ arg: "loadoutId", tableId: "edc_loadouts" }],
+      authorityTargetResolvers: [{ arg: "loadoutId", blueprintId: "outfits-edc", tableId: "edc_loadouts", lookupMode: "record_id" }],
+    },
+    transfer_item_between_containers: {
+      authorityGrant: "property_access",
+      authorityTargets: [{ arg: "toContainerId" }, { arg: "fromContainerId" }],
+      authorityTargetResolvers: [
+        { arg: "toContainerId", alternateGrants: ["property_access", "fleet_dispatch"] },
+        { arg: "fromContainerId", alternateGrants: ["property_access", "fleet_dispatch"] },
+      ],
+    },
+    equip_or_stow_edc: itemAuthority,
+    put_away_at_rest_spot: {
+      authorityGrant: "property_access",
+      authorityTargets: [{ arg: "restSpotContainerId" }],
+      authorityTargetResolvers: [{ arg: "restSpotContainerId" }],
+    },
+    annotate_provenance: itemAuthority,
   },
   epistemicLenses: ["presumed_still_there"], povAuthorityGrants: ["property_access", "fleet_dispatch"],
   hostEngines: ["WorkspaceShell", "TransferAndSlotBoard"],
@@ -47,7 +69,7 @@ export const outfitsEdcV53Meta: PackV53Meta = {
 export { outfitsEdcV53Meta as v53Meta };
 
 export const outfitsEdcBlueprint = definePackV53({
-  id:"outfits-edc",semver:"2.1.0",dependencies:[],title:"Outfits & Everyday Carry",
+  id:"outfits-edc",semver:"2.2.0",dependencies:[],title:"Outfits & Everyday Carry",
   description:"Arrange clothing in layers and save the items to carry together.",
   defaultGranularity:"detailed",defaultRuleBindingPolicy:"log_and_reconcile",
   components:[],relations:[],archetypes:[],guidanceFragments:guidanceFragments("outfits-edc"),guestSource:guestTools+officeAuthorityGuestHelper+wardrobe,

@@ -9,11 +9,38 @@ import { mapGeometry, mapGuestHelper, tickGuestHelper, type PackV53Meta } from "
 import { oathSource } from "./domain";
 
 const id = "oaths-quests";
+const commitmentAuthority = {
+  authorityTargets: [{ arg: "commitmentId", tableId: "commitment_records" }],
+  authorityTargetResolvers: [{ arg: "commitmentId", blueprintId: id, tableId: "commitment_records", lookupMode: "record_id" }],
+} as const;
+
+const v54 = {
+  periodSchedules: [{
+    scheduleId: "commitment_deadline", event: "onPeriodTick", cadence: "interval_elapsed", minGranularity: "narrative",
+    sourceTableId: "commitment_records", activeStatuses: ["active"], entitySelector: "all_active_owners",
+    excludedStatuses: ["fulfilled", "broken", "waived", "cancelled", "expired", "completed", "closed", "archived"],
+  }],
+  actorBriefProjectors: [{
+    slot: "urgent_vows", tableId: "commitment_records", matchMode: "owner",
+    includeStatuses: ["active"], excludeStatuses: ["fulfilled", "broken", "waived", "closed", "archived"],
+    textFields: ["title", "label", "promise", "summary", "termsSummary"],
+  }],
+  promiseBindings: [{
+    promiseKinds: ["clock_obligation", "consequence_ruling"], tableId: "commitment_records",
+    hookId: "commitment_deadline", linkField: "storyPromiseId",
+  }],
+} as const;
+
 export const v53Meta = {
+  v54,
+  declarations: v54,
   verbAuthority: {
-    record_promise_or_vow: { authorityTargets: [{ arg: "actorEntityId" }] },
-    mark_favor_settled: { authorityTargets: [{ arg: "commitmentId", tableId: "commitment_records" }] },
-    update_ambition_milestone: { authorityTargets: [{ arg: "commitmentId", tableId: "commitment_records" }] },
+    record_promise_or_vow: {
+      authorityTargets: [{ arg: "actorEntityId" }],
+      authorityTargetResolvers: [{ arg: "actorEntityId" }],
+    },
+    mark_favor_settled: commitmentAuthority,
+    update_ambition_milestone: commitmentAuthority,
   },
   epistemicLenses: ["presumed_self", "witnessed_only"], hostEngines: ["WorkspaceShell", "ClockAndTrackGrid", "MapCanvas"],
   suiteId: "commitments", workspaceAppId: "caseboard-vows-calendar",

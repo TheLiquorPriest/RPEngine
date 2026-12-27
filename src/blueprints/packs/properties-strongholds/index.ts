@@ -9,13 +9,36 @@ import { mapGeometry, mapGuestHelper, officeAuthorityGuestHelper, tickGuestHelpe
 import { propertySource } from "./domain";
 
 const id = "properties-strongholds";
+const propertyAuthority = {
+  authorityGrant: "property_access",
+  authorityTargets: [{ arg: "propertyId", tableId: "property_records" }],
+  authorityTargetResolvers: [{ arg: "propertyId", blueprintId: id, tableId: "property_records", lookupMode: "record_id" }],
+} as const;
+
+const v54 = {
+  periodSchedules: [{
+    scheduleId: "property_upkeep", event: "onPeriodTick", cadence: "interval_elapsed", minGranularity: "narrative",
+    sourceTableId: "upkeep_schedules", activeStatuses: ["active"], excludedStatuses: ["paused", "closed", "cancelled", "expired", "archived"],
+    entitySelector: "all_active_owners",
+  }],
+  promiseBindings: [{
+    promiseKinds: ["clock_obligation", "inventory_currency"], tableId: "upkeep_schedules", hookId: "property_upkeep",
+  }],
+  actorBriefProjectors: [{
+    slot: "custom_pressure", customSlotKey: "property_security", label: "Property security", tableId: "property_records",
+    matchMode: "owner", includeStatuses: ["active", "under_repair"], excludeStatuses: ["retired", "closed", "archived"],
+    textFields: ["label", "securityPosture"],
+  }],
+} as const;
+
 export const v53Meta = {
+  v54,
+  declarations: v54,
   verbAuthority: {
-    manage_access_key: { authorityGrant: "property_access", authorityTargets: [{ arg: "propertyId", tableId: "property_records" }] },
-    update_security_posture: { authorityGrant: "property_access", authorityTargets: [{ arg: "propertyId", tableId: "property_records" }] },
-    authorize_repair_upgrade: { authorityGrant: "property_access", authorityTargets: [{ arg: "propertyId", tableId: "property_records" }] },
-    inspect_room_stash: { readOnlyInspection: true, authorityGrant: "property_access",
-      authorityTargets: [{ arg: "propertyId", tableId: "property_records" }] },
+    manage_access_key: propertyAuthority,
+    update_security_posture: propertyAuthority,
+    authorize_repair_upgrade: propertyAuthority,
+    inspect_room_stash: { ...propertyAuthority, readOnlyInspection: true },
   },
   epistemicLenses: ["last_known_turn", "personal", "active_office"], hostEngines: ["WorkspaceShell", "MapCanvas", "TransferAndSlotBoard"],
   suiteId: "properties", workspaceAppId: "atlas-maps",

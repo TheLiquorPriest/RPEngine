@@ -9,13 +9,30 @@ import { officeAuthorityGuestHelper, tickGuestHelper, type PackV53Meta } from ".
 import { endeavorSource } from "./domain";
 
 const id = "endeavors-crafting";
+const projectAuthority = {
+  authorityTargets: [{ arg: "projectId", tableId: "endeavor_projects" }],
+  authorityTargetResolvers: [{ arg: "projectId", blueprintId: id, tableId: "endeavor_projects", lookupMode: "record_id" }],
+} as const;
+
+const v54 = {
+  periodSchedules: [{
+    scheduleId: "endeavor_progress", event: "onPeriodTick", cadence: "interval_elapsed", minGranularity: "narrative",
+    sourceTableId: "endeavor_projects", activeStatuses: ["active"],
+    excludedStatuses: ["ready", "completed", "cancelled", "closed", "archived"], entitySelector: "all_active_owners",
+  }],
+  promiseBindings: [{
+    promiseKinds: ["clock_obligation", "entity_detail"], tableId: "endeavor_projects", hookId: "endeavor_progress",
+  }],
+} as const;
+
 export const v53Meta = {
+  v54,
+  declarations: v54,
   verbAuthority: {
-    start_endeavor: { authorityTargets: [{ arg: "actorEntityId" }] },
-    allocate_materials_or_budget: { authorityGrant: "treasury_spend",
-      authorityTargets: [{ arg: "projectId", tableId: "endeavor_projects" }] },
-    assign_collaborator: { authorityTargets: [{ arg: "projectId", tableId: "endeavor_projects" }] },
-    log_downtime_step: { authorityTargets: [{ arg: "projectId", tableId: "endeavor_projects" }] },
+    start_endeavor: { authorityTargets: [{ arg: "actorEntityId" }], authorityTargetResolvers: [{ arg: "actorEntityId" }] },
+    allocate_materials_or_budget: { ...projectAuthority, authorityGrant: "treasury_spend" },
+    assign_collaborator: projectAuthority,
+    log_downtime_step: projectAuthority,
   },
   epistemicLenses: ["personal", "active_office"], hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
   suiteId: "endeavors", workspaceAppId: "character-vitality-endeavors",
