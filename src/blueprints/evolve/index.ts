@@ -7,7 +7,7 @@ import { blueprintRows, type BlueprintDelta } from "../../kernel/cow/projections
 import { deriveDeterministicSeed } from "../../kernel/sovereignty/prng";
 import { validateBlueprintBundle } from "../forge/validate";
 import { GuestBudget, topologicalRanks, type BlueprintExecutor } from "../sdk/runtime";
-import { RecordSession, recordConflict } from "../sdk/records";
+import { RecordSession, recordConflict, recordDelta, recordEditKey, recordValidator, retainLiveRefs } from "../sdk/records";
 import { defineBlueprint, type BlueprintDefinition } from "../sdk/schema";
 import { archetypeDelta, componentCursor, componentDelta, componentsAt, lockedCut, mountDelta, mountsAt,
   persistDeltas, planMount, type BlueprintWrite, type BlueprintComponent } from "../sdk/store";
@@ -211,35 +211,56 @@ async function plan(tx: TransactionSql,q: EvolutionRequest,executor: BlueprintEx
   const tableIds=(b.tables ?? []).map(t=>t.tableId);
   if (old.bundle.tables?.some(t=>!tableIds.includes(t.tableId))) throw new TypeError("Amendment dropped a record table");
   const mounted=all.map(m=>m===old ? {...m,bundle:b,semver:vNew} : m);
-  for (const tableId of tableIds) for await (const page of tablePages(tx,c,b.id,tableId)) {
-    // Keep a final page with its mount when both fit one reversible receipt.
-    if (edits.length) await flush(edits.splice(0));
-    const batch=new Map<string,BlueprintDelta>();
-    for (const row of page) {
-      q.signal?.throwIfAborted();
-      const realityId=String(row.reality_id),recordId=String(row.record_id),prior:unknown=row.data_jsonb;
-      let value=prior;
-      if (b.evolveState) {
-        const budget=await guest(realityId,tableId+":"+recordId);
-        value=(await budget.invoke(b,"evolveState",b.evolveState,{
-          args:{entityComponents:prior,vOld,vNew},recordId,tableId,realityId,state:prior,
-          granularity:old.granularity,sovereignty:c.sovereigntyProfile,
-        },true)).envelope.output;
+  for (const newTable of b.tables ?? []) {
+    const {tableId}=newTable;
+    const oldTable=old.bundle.tables?.find(t=>t.tableId===tableId);
+    const oldSchemaCheck=oldTable && recordValidator(oldTable);
+    const metaUnchanged=!!oldTable && Bun.deepEquals(
+      [oldTable.indexMap,oldTable.uniqueBy,oldTable.refs,oldTable.omnibarIndex],
+      [newTable.indexMap,newTable.uniqueBy,newTable.refs,newTable.omnibarIndex]);
+    for await (const page of tablePages(tx,c,b.id,tableId)) {
+      // Keep a final page with its mount when both fit one reversible receipt.
+      if (edits.length) await flush(edits.splice(0));
+      const batch=new Map<string,BlueprintDelta>();
+      const partial:BlueprintDelta<"record">[]=[];
+      for (const row of page) {
+        q.signal?.throwIfAborted();
+        const realityId=String(row.reality_id),recordId=String(row.record_id),prior:unknown=row.data_jsonb;
+        let value=prior;
+        if (b.evolveState) {
+          const budget=await guest(realityId,tableId+":"+recordId);
+          value=(await budget.invoke(b,"evolveState",b.evolveState,{
+            args:{entityComponents:prior,vOld,vNew},recordId,tableId,realityId,state:prior,
+            granularity:old.granularity,sovereignty:c.sovereigntyProfile,
+          },true)).envelope.output;
+        }
+        const key=[realityId+":"+tableId+":"+recordId,realityId+":"+recordId,recordId].find(k=>overrides.has(k) || fields.has(k));
+        const before={[tableId]:prior},after:Data={[tableId]:value};
+        if (key) {
+          Object.assign(after,overrides.get(key));
+          if (fields.has(key)) applyFields(before,after,fields.get(key)!);
+          overrides.delete(key);
+          fields.delete(key);
+          if (Object.keys(after).length!==1) throw new TypeError("Invalid table override");
+        }
+        if (!key && metaUnchanged && Bun.deepEquals(prior,after[tableId])) continue;
+        const wasStrictValid=!oldSchemaCheck || oldSchemaCheck(prior);
+        const id={blueprintId:b.id,tableId,recordId};
+        const session=new RecordSession(tx,{...current,realityId},mounted,batch);
+        if (wasStrictValid || key) await session.put(id,after[tableId],true);
+        else {
+          // Only an already-partial preimage can bypass the new schema.
+          const d=recordDelta(session.cut,id,newTable,after[tableId],{strict:false});
+          if (d.value?.unique_key!=null) await session.checkUnique(id,d.value.unique_key);
+          batch.set(recordEditKey(d),d);
+          if (d.value?.refs_jsonb?.length) partial.push(d);
+        }
+        include({entityId:recordId,entityLabel:blueprintLabel(tableId),tableId,realityId,before,after});
       }
-      const key=[realityId+":"+tableId+":"+recordId,realityId+":"+recordId,recordId].find(k=>overrides.has(k) || fields.has(k));
-      const before={[tableId]:prior},after:Data={[tableId]:value};
-      if (key) {
-        Object.assign(after,overrides.get(key));
-        if (fields.has(key)) applyFields(before,after,fields.get(key)!);
-        overrides.delete(key);
-        fields.delete(key);
-        if (Object.keys(after).length!==1) throw new TypeError("Invalid table override");
-      }
-      const session=new RecordSession(tx,{...current,realityId},mounted,batch);
-      await session.put({blueprintId:b.id,tableId,recordId},after[tableId],true);
-      include({entityId:recordId,entityLabel:blueprintLabel(tableId),tableId,realityId,before,after});
+      for (const [realityId,rows] of Map.groupBy(partial,d=>d.key.reality_id))
+        await retainLiveRefs(tx,{...current,realityId},rows,batch);
+      edits.push(...batch.values());
     }
-    edits.push(...batch.values());
   }
   if (old.bundle.components.length || old.bundle.relations.length) for await (const rows of livingHeads(tx,c,b.id,tableIds)) {
     q.signal?.throwIfAborted();

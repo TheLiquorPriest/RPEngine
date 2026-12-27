@@ -8,7 +8,7 @@ import { relationsAt } from "../kernel/entities/relations";
 import type { KernelRelation, EraAlias } from "../kernel/types";
 import { readBlueprintMounts } from "../blueprints";
 import { lookupPath } from "../blueprints/forge/validate";
-import { recordConflict, recordDelta, RecordSession } from "../blueprints/sdk/records";
+import { recordConflict, recordDelta, recordEditKey, RecordSession, recordValidator, retainLiveRefs } from "../blueprints/sdk/records";
 import { lineage, requireOwner, type WikiScope, type Stamp } from "../wiki/search/scope";
 import { revisions, writeArticle, type StoredArticle } from "../wiki/compiler/articles";
 import { isHumanActor, mergeMemory } from "./merge-memory";
@@ -38,7 +38,7 @@ async function records(tx:TransactionSql,c:Cut,source:string,target:string,track
     const fields=[table.indexMap?.ownerEntityId,table.indexMap?.targetEntityId,
       ...(table.refs ?? []).filter(r=>r.targetKind==="entity").map(r=>r.field)];
     const paths=[...new Set(fields.filter((field):field is string=>!!field))];
-    return {blueprintId:m.blueprintId,table,paths};
+    return {blueprintId:m.blueprintId,table,paths,tableValidator:recordValidator(table)};
   }));
   const tables=new Map(bindings.map(b=>[JSON.stringify([b.blueprintId,b.table.tableId]),b] as const));
   const declarations=bindings.map(({blueprintId,table,paths})=>({bp:blueprintId,tbl:table.tableId,paths}));
@@ -62,11 +62,13 @@ async function records(tx:TransactionSql,c:Cut,source:string,target:string,track
         or data_jsonb->'accessGrants' @> jsonb_build_array(jsonb_build_object('actorEntityId',${source}::text)))
       and (blueprint_id,table_id,record_id)>(${last[0]},${last[1]},${last[2]})
       order by blueprint_id,table_id,record_id limit 100`;
+    const partial:BlueprintDelta<"record">[]=[];
     for (const row of rows) {
       const {blueprint_id:blueprintId,table_id:tableId,record_id:recordId}=row;
       last=[blueprintId,tableId,recordId];
-      const {table,paths}=tables.get(JSON.stringify([blueprintId,tableId]))!;
+      const {table,paths,tableValidator}=tables.get(JSON.stringify([blueprintId,tableId]))!;
       track(row);
+      const strict=tableValidator(row.data_jsonb);
       const data=structuredClone(row.data_jsonb);
       for (const field of [...singular,...paths]) {
         const keys=field.split("."),key=keys.pop()!;
@@ -97,8 +99,11 @@ async function records(tx:TransactionSql,c:Cut,source:string,target:string,track
           ...g.entityId===source && {entityId:target},...g.actorEntityId===source && {actorEntityId:target}}));
         data.accessGrants=[...new Map(grants.map((g:object)=>[JSON.stringify(g),g])).values()];
       }
-      redirects.push(recordDelta(c,{blueprintId,tableId,recordId},table,data));
+      const d=recordDelta(c,{blueprintId,tableId,recordId},table,data,{strict});
+      if (!strict && d.value?.refs_jsonb?.length) partial.push(d);
+      redirects.push(d);
     }
+    if (partial.length) await retainLiveRefs(tx,c,partial);
     if (rows.length<100) break;
   }
   // An untouched owner wins, then the first redirect in record order. Exclude
@@ -133,14 +138,13 @@ async function records(tx:TransactionSql,c:Cut,source:string,target:string,track
     if (collisions.length && !collisions.some(row=>row.restricted)) {
       track(collisions);
       const session=new RecordSession(tx,c,mounts);
-      const id=({key:k}:BlueprintDelta<"record">)=>JSON.stringify([k.reality_id,k.blueprint_id+":"+k.table_id+":"+k.record_id]);
-      for (const d of redirects) session.edits.set(id(d),d);
+      for (const d of redirects) session.edits.set(recordEditKey(d),d);
       for (const {i,restricted} of collisions) {
         const d=redirects[i],k=d.key;
         // Null means no incoming links. Let the SDK apply cascade/set_null
         // against the staged redirects in the same reversible receipt.
         if (restricted===false) await session.unlink(k.blueprint_id+":"+k.table_id,k.record_id);
-        session.edits.set(id(d),{...d,value:{deleted:true,data_jsonb:null,refs_jsonb:[]}});
+        session.edits.set(recordEditKey(d),{...d,value:{deleted:true,data_jsonb:null,refs_jsonb:[]}});
       }
       changes=[...session.edits.values()];
     }
