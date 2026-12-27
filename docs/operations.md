@@ -215,18 +215,23 @@ Shared route `PUT /api/v1/worlds/:worldId/branches/:branchId/entities/:entityId/
 
 ### `promise_file`
 
-File a world detail promise to settle in topological order after release.
+File a world detail, horizon arc or off-screen character promise to settle in topological order after release.
 
 Inputs — `promiseId?`, `kind`, `publicTitle?`, `title?`, `summary?`, `realityId?`, `horizonTier?`, `dueClockMs?`, `triggerConditionMd?`, `offscreenSpec?`, `beatIndex?`, `canonicalTargetId?`, `reconciliationUnitKey?`, `sovereigntyPole?`, `dependsOnIds?`, `affectedWorkspaceIds?`, `witnessSeatIds?`, `spec?`
 
 | Field | Meaning |
 | --- | --- |
 | `promiseId` | Optional stable identifier for this promise. |
-| `kind` | Promise category: inventory_currency, spatial_travel, entity_detail, clock_obligation or consequence_ruling. |
+| `kind` | Promise category: inventory_currency, spatial_travel, entity_detail, clock_obligation, consequence_ruling, offscreen_character_beat or horizon_arc. |
 | `publicTitle` | Plain-language title for the pending world detail. |
 | `beatIndex` | Zero-based beat index this promise belongs to. |
+| `horizonTier` | Horizon tier: turn, short, medium or long. |
+| `dueClockMs` | Optional story clock timestamp when this promise falls due or acts as a stopping hinge. |
+| `triggerConditionMd` | Optional prose condition describing what wakes or resolves this promise. |
+| `offscreenSpec` | Structured specification for offscreen_character_beat ({ actorIds, placeId?, stakesSummary, maxExchanges? }). |
+| `realityId` | Optional reality identifier scoping this promise. |
 | `canonicalTargetId` | Canonical entity, place or target identifier for deduplication. |
-| `reconciliationUnitKey` | Single-owner key required for monetary or inventory postings. |
+| `reconciliationUnitKey` | Optional single-owner key for monetary or inventory postings; auto-derived from canonicalTargetId or kind and beatIndex when omitted. |
 | `dependsOnIds` | Parent promise IDs that must settle before this promise. |
 | `affectedWorkspaceIds` | World workspace identifiers affected during settlement. |
 | `witnessSeatIds` | Seat identifiers witnessing this detail. |
@@ -364,14 +369,16 @@ Use `bp_invoke` with a mounted `blueprintId`, the verb name and an `args` object
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
-| `adoptCharter` | Choose who votes and the quorum and approval needed. | `gm_steward` | `auto` | `collectiveEntityId`, `orgKind`, `quorumBps`, `passThresholdBps`, `signatoryThreshold`, `label`, `bylawsSummary?`, `voteBasis?`, `primaryStoreId?`, `headquartersPlaceId?`, `geometry?`, `status?`, `charterId?` |
-| `assignOffice` | Fill, suspend or vacate an office and update the powers attached to it. | `gm_steward` | `auto` | `collectiveEntityId`, `title`, `holderEntityId?`, `department?`, `validUntilClockMs?`, `status?`, `officeId?`, `authorityGrants?`, `spendingLimitMinor?`, `currency?`, `canVote?` |
+| `adoptCharter` | Choose who votes and the quorum and approval needed. | `gm_steward` | `auto` | `collectiveEntityId`, `orgKind`, `quorumBps`, `passThresholdBps`, `signatoryThreshold`, `label`, `bylawsSummary?`, `voteBasis?`, `primaryStoreId?`, `headquartersPlaceId?`, `geometry?`, `parentCollectiveEntityId?`, `governanceStructure?`, `summary?`, `tags?`, `status?`, `charterId?` |
+| `assignOffice` | Fill, suspend or vacate an office and update the powers attached to it. | `gm_steward` | `auto` | `collectiveEntityId`, `title`, `officeId?`, `holderEntityId?`, `department?`, `validUntilClockMs?`, `status?`, `authorityGrants?`, `spendingLimitMinor?`, `currency?`, `canVote?` |
 | `castVote` | Count one eligible vote and update outstanding decisions. | `gm_steward` | `auto` | `motionId`, `actorEntityId`, `vote` |
 | `inspect_charter_and_laws` | Look up the rules of a group you belong to. | `pov_actor` | `auto` | `collectiveEntityId`, `actorId`, `cursor?`, `q?` |
-| `issue_office_directive` | Give instructions under your current office. | `pov_actor` | `auto` | `officeId`, `title`, `instruction`, `actorId`, `dueClockMs?` |
+| `issue_office_directive` | Give instructions under your current office. | `pov_actor` | `auto` | `officeId`, `title`, `instruction`, `actorId`, `dueClockMs?`, `startAtClockMs?`, `endAtClockMs?` |
 | `proposeMotion` | Open a vote with the current electorate and charter rules. | `gm_steward` | `auto` | `collectiveEntityId`, `proposerEntityId`, `title`, `summary`, `dueClockMs?`, `linkedTransfer?`, `motionId?`, `eligibleActorIds?` |
 | `propose_or_vote_motion` | Bring a question to your group or cast your own vote. | `pov_actor` | `auto` | `collectiveEntityId`, `actorId`, `motionId?`, `vote?`, `title?`, `summary?`, `dueClockMs?` |
 | `publishLaw` | Record the public law in force at a place. | `gm_steward` | `auto` | `collectiveEntityId`, `placeId`, `title`, `lawText`, `geometry?`, `lawId?` |
+| `upsertDirective` | Set instructions, their effective dates and the status of a directive. | `gm_steward` | `auto` | `officeId?`, `title?`, `instruction?`, `dueClockMs?`, `startAtClockMs?`, `endAtClockMs?`, `directiveId?`, `collectiveEntityId?`, `issuerEntityId?`, `issuedClockMs?`, `status?` |
+| `upsert_collective` | Set the charter, parent organization, headquarters and officers together. | `gm_steward` | `auto` | `collectiveEntityId?`, `orgKind?`, `quorumBps?`, `passThresholdBps?`, `signatoryThreshold?`, `label?`, `bylawsSummary?`, `voteBasis?`, `primaryStoreId?`, `headquartersPlaceId?`, `geometry?`, `parentCollectiveEntityId?`, `governanceStructure?`, `summary?`, `tags?`, `status?`, `charterId?`, `officers?` |
 
 ### Encounters (`combat`)
 
@@ -439,7 +446,7 @@ Use `bp_invoke` with a mounted `blueprintId`, the verb name and an `args` object
 | `transfer_funds` | Send money with your own or delegated spending rights. | `pov_actor` | `auto` | `sourceAccountId`, `destAccountId`, `amountMinor`, `actorId`, `currency?`, `memo?`, `fxRate?`, `cardAuthorizationId?`, `channel?` |
 | `update_account` | Change account details, access or status while keeping the payment history. | `gm_steward` | `auto` | `accountId`, `status?`, `label?`, `kind?`, `collectiveEntityId?`, `heldInTrustForEntityId?`, `trustRevealed?`, `presumedHolderEntityId?`, `accessGrants?` |
 | `upsertHolding` | Update a share, lease, trust interest or debt. | `gm_steward` | `auto` | `holderEntityId`, `assetLabel`, `holdingKind`, `valuationMinor`, `currency`, `assetEntityId?`, `heldInTrustForEntityId?`, `trustRevealed?`, `successionRequired?`, `accessGrants?`, `whoseOf?`, `costBasisMinorUnits?`, `shareClass?`, `totalShares?`, `percentBps?`, `votingWeightBps?`, `shareBps?`, `status?`, `holdingId?` |
-| `upsertRecurringFlow` | Set or amend a salary, rent, allowance or other regular payment. | `gm_steward` | `auto` | `payerEntityId`, `payeeEntityId`, `sourceAccountId`, `destAccountId`, `currency`, `amountMinor`, `scheduleId`, `label`, `status?`, `flowKind?`, `cadence?`, `dueAtClockMs?`, `invoiceRef?`, `shares?`, `splits?`, `lateFeeMinorUnits?`, `daysLate?`, `shortfallPolicy?`, `flowId?`, `actorEntityId?`, `signatoryEntityIds?` |
+| `upsertRecurringFlow` | Set or amend a salary, rent, allowance or other regular payment. | `gm_steward` | `auto` | `payerEntityId`, `payeeEntityId`, `sourceAccountId`, `destAccountId`, `currency`, `amountMinor`, `scheduleId`, `label`, `status?`, `flowKind?`, `cadence?`, `dueAtClockMs?`, `invoiceRef?`, `startAtClockMs?`, `endAtClockMs?`, `shares?`, `splits?`, `lateFeeMinorUnits?`, `daysLate?`, `shortfallPolicy?`, `flowId?`, `actorEntityId?`, `signatoryEntityIds?` |
 
 ### Cards & Credit (`economy-modern-banking`)
 

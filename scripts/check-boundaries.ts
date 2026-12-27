@@ -286,10 +286,9 @@ function checkPrompt(node: ts.Node, report: Report) {
 const packIds=new Set(["economy-core","economy-modern-banking","collectives-governance","outfits-edc","vehicles",
   "travel-tactics","weather","calendar-culture","sheets","d20","combat","castlife","properties-strongholds",
   "health-vitality","endeavors-crafting","comms-media","social-reputation","investigations-mysteries","oaths-quests"]);
-function enforceDeclaration(file:string,release:boolean) {
+function enforceDeclaration(file:string) {
   if (file.startsWith("src/kernel/migrate/") || /^src\/kernel\/ddl\/v5[23]\.ts$/.test(file)) return false;
-  return /^(?:src\/(?:kernel|pipeline|api|blueprints\/(?:sdk|artifacts))\/|src\/blueprints\/index\.ts$)/.test(file)
-    || release && file.startsWith("src/studio/");
+  return /^(?:src\/(?:kernel|pipeline|api|studio|blueprints\/(?:sdk|artifacts))\/|src\/blueprints\/index\.ts$)/.test(file);
 }
 const stageField=/^(stage|holder_stage|holderStage|settlementStage)$/;
 function claimStage(node:ts.Node,source:ts.SourceFile) {
@@ -330,14 +329,14 @@ function checkPackId(node:ts.Node,source:ts.SourceFile,report:Report) {
   }
 }
 
-export async function checkBoundaries(root = ROOT, release=process.argv.includes("--release")) {
+export async function checkBoundaries(root = ROOT) {
   const files = sourceFiles(root).filter(file => extensions.test(file));
   const violations: string[] = [];
   await inspectSources(root, files, violations, async (file, source, report, checker) => {
     const bare: ts.Identifier[] = [];
     const hud = file.startsWith("src/studio/hud/");
     const prompts = promptZone.test(file);
-    const declarations=enforceDeclaration(file,release);
+    const declarations=enforceDeclaration(file);
     if (file==="src/pipeline/seats/index.ts") await checkSeatTools(root,source,report);
     function visit(node: ts.Node) {
       const specifier = moduleSpecifier(node);

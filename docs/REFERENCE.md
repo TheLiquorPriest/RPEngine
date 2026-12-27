@@ -201,7 +201,7 @@ Local dates, workdays, festivals and pay periods.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `calendar-culture` `2.1.0` |
+| Identity | `calendar-culture` `2.2.0` |
 | Dependencies | — |
 | Granularity | `narrative` |
 | Binding policy | `log_and_reconcile` |
@@ -218,7 +218,7 @@ Routines, commitments, social and physical needs.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `castlife` `2.1.0` |
+| Identity | `castlife` `2.2.0` |
 | Dependencies | — |
 | Granularity | `narrative` |
 | Binding policy | `log_and_reconcile` |
@@ -235,15 +235,15 @@ Set voting rules, appoint officers and track decisions for a group.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `collectives-governance` `2.1.0` |
+| Identity | `collectives-governance` `2.2.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
 | Components | — |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `publishLaw`, `issue_office_directive`, `propose_or_vote_motion`, `inspect_charter_and_laws`, `adoptCharter`, `assignOffice`, `proposeMotion`, `castVote` |
-| Hooks | `vacateOffices` on `onEntityDeath` |
+| Verbs | `publishLaw`, `issue_office_directive`, `upsertDirective`, `propose_or_vote_motion`, `inspect_charter_and_laws`, `adoptCharter`, `upsert_collective`, `assignOffice`, `proposeMotion`, `castVote` |
+| Hooks | `vacateOffices` on `onEntityDeath`, `directiveWindow` on `onPeriodTick` |
 | Views | Organizations, Governance & People (`world.systems.workspace`), My offices and votes (`play.pov.folio`), Offices & Authority (`world.systems.workspace`), Pending Decisions (`gm.desk.panel`) |
 
 ### Encounters
@@ -252,7 +252,7 @@ Initiative, actions, protection and recovery in Heartbeat time.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `combat` `2.1.0` |
+| Identity | `combat` `2.2.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -269,7 +269,7 @@ Keep contacts, send messages and follow the news on your devices.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `comms-media` `1.0.0` |
+| Identity | `comms-media` `1.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -286,7 +286,7 @@ Abilities, skills, saving throws and the odds of a trial.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `d20` `2.1.0` |
+| Identity | `d20` `2.2.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -303,7 +303,7 @@ Track balances, payments, property and spending rights in each currency.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `economy-core` `2.1.1` |
+| Identity | `economy-core` `2.2.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -320,7 +320,7 @@ Manage cards, authorized users and borrowing alongside the accounts they use.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `economy-modern-banking` `2.1.1` |
+| Identity | `economy-modern-banking` `2.2.0` |
 | Dependencies | `economy-core` |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -337,7 +337,7 @@ Plan work, gather supplies, share tasks and see what remains.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `endeavors-crafting` `1.0.0` |
+| Identity | `endeavors-crafting` `1.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -354,7 +354,7 @@ Follow the signs you notice, the things you feel and the care you receive.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `health-vitality` `1.0.0` |
+| Identity | `health-vitality` `1.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -371,7 +371,7 @@ Pin clues, connect accounts and examine your own theories.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `investigations-mysteries` `1.0.0` |
+| Identity | `investigations-mysteries` `1.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -388,7 +388,7 @@ Remember terms, obligations, favors and progress toward long-held ambitions.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `oaths-quests` `1.0.0` |
+| Identity | `oaths-quests` `1.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -405,7 +405,7 @@ Arrange clothing in layers and save the items to carry together.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `outfits-edc` `2.1.0` |
+| Identity | `outfits-edc` `2.2.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -422,7 +422,7 @@ Manage deeds, leases, access, repairs and storage by room.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `properties-strongholds` `1.0.0` |
+| Identity | `properties-strongholds` `1.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -439,7 +439,7 @@ Skills, traits, personal clocks and calculated fields.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `sheets` `2.1.0` |
+| Identity | `sheets` `2.2.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -456,7 +456,7 @@ Keep personal impressions, trace introductions and follow reports.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `social-reputation` `1.0.0` |
+| Identity | `social-reputation` `1.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -473,7 +473,7 @@ Travel time, visibility and reach on three kinds of map.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `travel-tactics` `2.1.0` |
+| Identity | `travel-tactics` `2.2.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -490,7 +490,7 @@ Manage travel, passengers, cargo, fuel and repairs.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `vehicles` `2.1.0` |
+| Identity | `vehicles` `2.2.0` |
 | Dependencies | — |
 | Granularity | `simulation` |
 | Binding policy | `log_and_reconcile` |
@@ -507,7 +507,7 @@ Local skies, forecasts, outdoor visibility and sound.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `weather` `2.1.0` |
+| Identity | `weather` `2.2.0` |
 | Dependencies | — |
 | Granularity | `narrative` |
 | Binding policy | `log_and_reconcile` |
