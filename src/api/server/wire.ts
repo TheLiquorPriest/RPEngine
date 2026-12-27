@@ -162,7 +162,7 @@ export function match(path: string, parts: string[]): Params | undefined {
 }
 export async function readInput(request: Request, url: URL, relay = false, limit = relay ? bytes : 65536, routePath = "") {
   const input: Record<string, unknown> = Object.create(null);
-  const peek=request.method==="POST" && ["/epistemics/who-knows","/live/steers","/live/hand-back"]
+  const peek=request.method==="POST" && ["/epistemics/who-knows","/live/steers","/live/hand-back","/live/offscreen/:promiseId/stop"]
     .some(suffix=>routePath===branch+suffix);
   for (const [key, value] of url.searchParams) {
     if (key in input || request.method !== "GET" && !(peek && key==="peek" && ["true","false"].includes(value))) invalid();

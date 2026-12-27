@@ -114,8 +114,8 @@ function Simulation({desk,row,refresh,realityId}:{desk:Desk;row:OffscreenSimulat
   async function stop() {
     if (desk.store.snapshot?.veil!=="showrunner" || !active || stopping) return changed;
     try {
-      const result=await client.write<{promiseId:string;status:"stopping"}>(path("live/offscreen/"+enc(row.promiseId)+"/stop"),{});
-      if (result.promiseId!==row.promiseId || result.status!=="stopping") return changed;
+      const result=await client.write<{promiseId:string;status:"stopping"|"stopped"}>(path("live/offscreen/"+enc(row.promiseId)+"/stop"),{});
+      if (result.promiseId!==row.promiseId || !["stopping","stopped"].includes(result.status)) return changed;
       mark(true);
     } finally {refresh();}
   }
