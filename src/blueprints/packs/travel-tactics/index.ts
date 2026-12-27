@@ -57,14 +57,33 @@ const pinFields = {...mapContext,placeId:text,label:text,point:opt(waypoint),geo
 const pin = obj({...mapAnchor,pinId:text,label:text,point:opt(waypoint),geometry:opt(mapGeometry),note:opt(text)});
 const fog = obj({...mapAnchor,anchorZone:opt(text),observedPosition:opt(point),geometry:opt(mapGeometry)});
 const preferences = obj({actorEntityId:text,way:opt(way),hiddenLayers:arr(text,{uniqueItems:true})});
+const actorAuthority = {
+  authorityTargets: [{ arg: "actorId" }],
+  authorityTargetResolvers: [{ arg: "actorId" }],
+} as const;
+
 export const travelTacticsV53Meta: PackV53Meta = {
   workspaceAppId: "atlas-maps", suiteId: "spatial_world",
+  declarations: {
+    actorBriefProjectors: [{
+      slot: "custom_pressure", customSlotKey: "active_route", label: "Active journey", tableId: "routes",
+      matchMode: "owner", includeStatuses: ["Planned", "Traveling"], excludeStatuses: ["Arrived", "closed", "archived"],
+      textFields: ["label", "nextStop"],
+    }],
+  },
   verbAuthority: {
-    drop_waypoint: { authorityTargets: [{ arg: "actorId" }] },
-    measure_route_eta: { readOnlyInspection: true, authorityTargets: [{ arg: "routeId", tableId: "routes" }] },
-    annotate_known_place: { authorityTargets: [{ arg: "pinId", tableId: "map_pins" }] },
-    toggle_overlay_layer: { authorityTargets: [{ arg: "actorId" }] },
-    set_active_travel_mode: { authorityTargets: [{ arg: "actorId" }] },
+    drop_waypoint: actorAuthority,
+    measure_route_eta: {
+      readOnlyInspection: true,
+      authorityTargets: [{ arg: "routeId", tableId: "routes" }],
+      authorityTargetResolvers: [{ arg: "routeId", blueprintId: "travel-tactics", tableId: "routes", lookupMode: "record_id" }],
+    },
+    annotate_known_place: {
+      authorityTargets: [{ arg: "pinId", tableId: "map_pins" }],
+      authorityTargetResolvers: [{ arg: "pinId", blueprintId: "travel-tactics", tableId: "map_pins", lookupMode: "record_id" }],
+    },
+    toggle_overlay_layer: actorAuthority,
+    set_active_travel_mode: actorAuthority,
   },
   epistemicLenses: ["witnessed_only", "last_known_turn"], povAuthorityGrants: [],
   hostEngines: ["MapCanvas"],
@@ -78,7 +97,7 @@ export const travelTacticsV53Meta: PackV53Meta = {
 export { travelTacticsV53Meta as v53Meta };
 
 export const travelTacticsBlueprint: BlueprintBundle = definePackV53({
-  ...rules("travel-tactics","Travel and tactics","Travel time, visibility and reach on three kinds of map."), semver: "2.1.0",
+  ...rules("travel-tactics","Travel and tactics","Travel time, visibility and reach on three kinds of map."), semver: "2.2.0",
   components: [{ componentId: "tacticalGrid", schema: grid }],
   tables: [
     defineBlueprintTable({tableId:"map_pins",schema:pin,uniqueBy:"pinId",refs:[ref,placeRef],

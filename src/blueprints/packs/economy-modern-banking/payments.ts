@@ -202,8 +202,14 @@ async function upsertBankingFacility(args) {
 }
 function evolveBanking(state) {
   if (input.tableId!=="payroll_profiles") return state;
-  const status=state.status ?? "active";
-  return {...state,status,statusLabel:state.statusLabel ?? labelFor(status)};
+  // CORE §16.7. Preserve existing terms, including explicit zero rates.
+  const filled=(value,fallback)=>typeof value==="string" && value.trim() ? value : fallback;
+  const payBasis=filled(state.payBasis,"salary"),status=filled(state.status,"active");
+  return {...state,payBasis,status,label:filled(state.label,"Payroll profile"),
+    basisLabel:filled(state.basisLabel,labelFor(payBasis)),
+    withholdingLabel:filled(state.withholdingLabel,state.withholdingBps==null ? "Unspecified" : state.withholdingBps/100+"%"),
+    matchLabel:filled(state.matchLabel,state.employerMatchBps==null ? "Unspecified" : state.employerMatchBps/100+"%"),
+    statusLabel:filled(state.statusLabel,labelFor(status))};
 }
 async function upsertPayrollProfile(args) {
   const profileId=args.profileId ?? key("payroll");

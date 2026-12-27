@@ -105,13 +105,33 @@ const retinueMember = obj({
   wageMinor:opt(natural), currency:opt(text), provisions:opt(text), observedMorale:text,
   status:oneOf(["active","on_watch","escort","away","dismissed"]),
 });
+const retinueAuthority = {
+  authorityGrant: "roster_assign",
+  authorityTargets: [{ arg: "retinueId", tableId: "retinue_members" }],
+  authorityTargetResolvers: [{ arg: "retinueId", blueprintId: "castlife", tableId: "retinue_members", lookupMode: "record_id" }],
+} as const;
+
 export const castlifeV53Meta: PackV53Meta = {
   workspaceAppId: "orgs-governance-people", suiteId: "social_institutions",
+  declarations: {
+    periodSchedules: [
+      { scheduleId: "castlife_hourly", event: "onPeriodTick", cadence: "hourly", minGranularity: "narrative",
+        sourceTableId: "routines", activeStatuses: ["active", "held"], excludedStatuses: ["retired", "cancelled", "archived"],
+        entitySelector: "owner", timestampArrayField: "nextClockMs" },
+      { scheduleId: "castlife_hourly", event: "onPeriodTick", cadence: "scheduled_timestamps", minGranularity: "narrative",
+        sourceTableId: "obligations", activeStatuses: ["scheduled"], excludedStatuses: ["arrived", "missed", "fulfilled", "cancelled", "archived"],
+        entitySelector: "owner", timestampArrayField: "dueClockMs" },
+    ],
+  },
   verbAuthority: {
-    assign_retinue_task: { authorityGrant: "roster_assign", authorityTargets: [{ arg: "retinueId", tableId: "retinue_members" }] },
-    adjust_wages_or_provisions: { authorityGrant: "roster_assign", authorityTargets: [{ arg: "retinueId", tableId: "retinue_members" }] },
-    set_escort_or_watch: { authorityGrant: "roster_assign", authorityTargets: [{ arg: "retinueId", tableId: "retinue_members" }] },
-    check_schedule: { readOnlyInspection: true, authorityTargets: [{ arg: "entityId" }] },
+    assign_retinue_task: retinueAuthority,
+    adjust_wages_or_provisions: retinueAuthority,
+    set_escort_or_watch: retinueAuthority,
+    check_schedule: {
+      readOnlyInspection: true,
+      authorityTargets: [{ arg: "entityId" }],
+      authorityTargetResolvers: [{ arg: "entityId" }],
+    },
   },
   epistemicLenses: ["personal", "active_office", "witnessed_only"], povAuthorityGrants: ["roster_assign"],
   hostEngines: ["WorkspaceShell"],
@@ -127,7 +147,7 @@ export const castlifeV53Meta: PackV53Meta = {
 export { castlifeV53Meta as v53Meta };
 
 export const castlifeBlueprint: BlueprintBundle = definePackV53({
-  ...rules("castlife","Daily life","Routines, commitments, social and physical needs."),semver: "2.1.0",defaultGranularity: "narrative",
+  ...rules("castlife","Daily life","Routines, commitments, social and physical needs."),semver: "2.2.0",defaultGranularity: "narrative",
   components: [{ componentId: "routineAgenda", schema: agenda },{ componentId: "physicalNeeds", schema: needs }],
   tables: [
     defineBlueprintTable({tableId:"retinue_members",schema:retinueMember,uniqueBy:["principalEntityId","memberEntityId"],

@@ -13,7 +13,7 @@ export function guidanceFragments(id: string): BlueprintBundle["guidanceFragment
 
 export function rules(id: string, title: string, description: string) {
   return {
-    id, title, description, semver: "1.0.0", defaultGranularity: "detailed", defaultRuleBindingPolicy: "log_and_reconcile",
+    id, title, description, semver: "1.1.0", defaultGranularity: "detailed", defaultRuleBindingPolicy: "log_and_reconcile",
     dependencies: [], relations: [], archetypes: [], hooks: [],
     guidanceFragments: guidanceFragments(id),
   } satisfies Partial<BlueprintBundle>;

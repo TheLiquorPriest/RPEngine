@@ -47,6 +47,7 @@ const flowFields = {
   flowKind: opt(oneOf(["wage","stipend","rent","dues","lease","allowance","dividend","loan_payment","tithe","tribute",
     "tax","retainer","invoice","tab","custom"])),
   cadence: opt(oneOf(["recurring","one_off"])), dueAtClockMs: opt(integer), invoiceRef: opt(text),
+  startAtClockMs: opt(integer), endAtClockMs: opt(integer),
   shares: opt(arr(share)), splits: opt(arr(split)), lateFeeMinorUnits: opt(natural), daysLate: opt(natural),
   shortfallPolicy: opt(oneOf(["arrears","partial","block","forgive","overdraft"])),
 };
@@ -104,16 +105,54 @@ const receiptArtifact = { archetype: "ReceiptLedger", artifactKind: "receipt", t
     "currency","amountMinor","clockMs","turnSeq","beatIndex"] } as const;
 const flowReceipt = obj({ flowId: text, status: text, paidAhead: opt(bool()) });
 
+const flowAuthority = {
+  authorityGrant: "treasury_spend",
+  authorityTargets: [{ arg: "flowId", tableId: "recurring_flows" }],
+  authorityTargetResolvers: [{ arg: "flowId", blueprintId: "economy-core", tableId: "recurring_flows", lookupMode: "record_id" }],
+} as const;
+const accountAuthority = {
+  authorityGrant: "treasury_spend",
+  authorityTargets: [{ arg: "accountId", tableId: "accounts" }],
+  authorityTargetResolvers: [{ arg: "accountId", blueprintId: "economy-core", tableId: "accounts", lookupMode: "record_id" }],
+} as const;
+
 export const economyCoreV53Meta: PackV53Meta = {
   workspaceAppId: "finances-holdings", suiteId: "material_economy",
+  declarations: {
+    periodSchedules: [{
+      scheduleId: "payday_1_15", event: "onPeriodTick", cadence: "payday_1_15", minGranularity: "narrative",
+      sourceTableId: "recurring_flows", activeStatuses: ["active"], excludedStatuses: ["suspended", "disputed", "estate_claim", "closed"],
+      entitySelector: "owner", startAtField: "startAtClockMs", endAtField: "endAtClockMs",
+      participantClosure: { linkFields: ["sourceAccountId", "destAccountId"], targetTableId: "accounts", parentFilterValue: "payday_1_15" },
+    }],
+    actorBriefProjectors: [{
+      slot: "spendable_cash", tableId: "accounts", matchMode: "field_equals_actor", matchField: "presumedHolderEntityId",
+      includeStatuses: ["active"], excludeStatuses: ["closed", "frozen", "estate_frozen", "frozen_estate", "archived"],
+      currencyFields: ["currency", "minorUnits", "availableMinor", "balanceMinor", "holdsMinor"],
+    }],
+    promiseBindings: [{
+      promiseKinds: ["inventory_currency", "clock_obligation"], tableId: "recurring_flows", hookId: "settleFlows", linkField: "flowId",
+    }],
+    artifactArchetypeBindings: [{ archetypes: ["ReceiptLedger"], deliveryMode: "advisory_hook", fallbackTableId: "receipt_evidence" }],
+  },
   verbAuthority: {
-    transfer_funds: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "sourceAccountId", tableId: "accounts" }] },
-    pay_obligation: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "flowId", tableId: "recurring_flows" }] },
-    log_purchase_expense: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "accountId", tableId: "accounts" }] },
-    sign_or_amend_contract: { authorityGrant: "treasury_spend",
-      authorityTargets: [{ arg: "partyEntityId" }, { arg: "contractId", tableId: "contracts" }] },
-    calibrate_vague_note: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "accountId", tableId: "accounts" }] },
-    dispute_obligation: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "flowId", tableId: "recurring_flows" }] },
+    transfer_funds: {
+      authorityGrant: "treasury_spend",
+      authorityTargets: [{ arg: "sourceAccountId", tableId: "accounts" }],
+      authorityTargetResolvers: [{ arg: "sourceAccountId", blueprintId: "economy-core", tableId: "accounts", lookupMode: "record_id" }],
+    },
+    pay_obligation: flowAuthority,
+    log_purchase_expense: accountAuthority,
+    sign_or_amend_contract: {
+      authorityGrant: "treasury_spend",
+      authorityTargets: [{ arg: "partyEntityId" }, { arg: "contractId", tableId: "contracts" }],
+      authorityTargetResolvers: [
+        { arg: "partyEntityId" },
+        { arg: "contractId", blueprintId: "economy-core", tableId: "contracts", lookupMode: "record_id" },
+      ],
+    },
+    calibrate_vague_note: accountAuthority,
+    dispute_obligation: flowAuthority,
   },
   epistemicLenses: ["presumed_self"], povAuthorityGrants: ["treasury_spend"],
   hostEngines: ["WorkspaceShell"],
@@ -134,7 +173,7 @@ export const economyCoreV53Meta: PackV53Meta = {
 export { economyCoreV53Meta as v53Meta };
 
 export const economyCoreBlueprint = definePackV53({
-  id: "economy-core", semver: "2.1.1", title: "Money & Property", dependencies: [],
+  id: "economy-core", semver: "2.2.0", title: "Money & Property", dependencies: [],
   description: "Track balances, payments, property and spending rights in each currency.",
   defaultGranularity: "detailed", defaultRuleBindingPolicy: "log_and_reconcile",
   components: [], relations: [], archetypes: [], guidanceFragments: guidanceFragments("economy-core"), guestSource: guestTools + officeAuthorityGuestHelper + books,

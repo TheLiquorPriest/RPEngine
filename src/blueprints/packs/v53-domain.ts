@@ -1,8 +1,10 @@
-// CORE §§9.2–9.3, 15.3–15.4 and UX §13.3. Workspace and pressure
-// declarations are separate from the stored v2 bundle and its stable ID.
+// CORE §§9.2–9.3, 15.3–15.4, 16.4 and UX §13.3. Domain metadata and
+// guest helpers shared across the first-party catalog.
 import { arr, num, obj, opt, type Schema } from "@earendil-works/pi-schema";
 import type { AuthorityGrantKind } from "../../kernel/types";
 import { text, type BlueprintVerbSpec } from "../sdk/schema";
+import type { PackV54Declarations, VerbAuthorityTargetResolver } from "./_v54-declarations";
+export type * from "./_v54-declarations";
 
 export const OFFICE_AUTHORITY_GRANTS = [
   "treasury_spend", "fleet_dispatch", "property_access", "roster_assign", "policy_directive", "comms_broadcast",
@@ -77,6 +79,7 @@ export type ArtifactContract = {
 });
 
 export interface PackV53Meta {
+  readonly declarations: PackV54Declarations;
   readonly workspaceAppId: V53WorkspaceAppId;
   readonly secondaryWorkspaceAppIds?: readonly V53WorkspaceAppId[];
   readonly suiteId: "material_economy" | "social_institutions" | "spatial_world" | "character_rules"
@@ -93,6 +96,8 @@ export interface PackV53Meta {
       readonly tableId?: string;
       readonly blueprintId?: string;
     }[];
+    // Only authorityTargets enters the closed v53 verb schema.
+    readonly authorityTargetResolvers?: readonly VerbAuthorityTargetResolver[];
     readonly readOnlyInspection?: boolean;
   }>>;
   readonly povAuthorityGrants: readonly OfficeAuthorityGrant[];

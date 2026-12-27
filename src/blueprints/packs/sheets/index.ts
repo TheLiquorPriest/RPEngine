@@ -76,13 +76,27 @@ function progress(hostSlot: "play.pov.folio" | "cast.dossier.tab", specId: strin
       ledger({ label: "Clock", progress: "Progress", phase: "Stage" }, "No clocks", "Add a clock on the character sheet.")] };
 }
 
+const clockAuthority = {
+  authorityTargets: [{ arg: "clockId", tableId: "sheet_clocks" }],
+  authorityTargetResolvers: [{ arg: "clockId", blueprintId: "sheets", tableId: "sheet_clocks", lookupMode: "record_id" }],
+} as const;
+const traitAuthority = {
+  authorityTargets: [{ arg: "traitId", tableId: "sheet_traits" }],
+  authorityTargetResolvers: [{ arg: "traitId", blueprintId: "sheets", tableId: "sheet_traits", lookupMode: "record_id" }],
+} as const;
+
 export const sheetsV53Meta: PackV53Meta = {
   workspaceAppId: "character-vitality-endeavors", suiteId: "character_rules",
+  declarations: {
+    competenceContributors: [{
+      tableId: "sheet_traits", mode: "trait_row", activeStatusKey: "active", idField: "id", titleField: "title", summaryField: "summary",
+    }],
+  },
   verbAuthority: {
-    tickClock: { authorityTargets: [{ arg: "clockId", tableId: "sheet_clocks" }] },
-    advance_personal_clock: { authorityTargets: [{ arg: "clockId", tableId: "sheet_clocks" }] },
-    annotate_trait_or_note: { authorityTargets: [{ arg: "traitId", tableId: "sheet_traits" }] },
-    invoke_signature_capability: { authorityTargets: [{ arg: "traitId", tableId: "sheet_traits" }] },
+    tickClock: clockAuthority,
+    advance_personal_clock: clockAuthority,
+    annotate_trait_or_note: traitAuthority,
+    invoke_signature_capability: traitAuthority,
   },
   epistemicLenses: ["personal"], povAuthorityGrants: [],
   hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
@@ -93,7 +107,7 @@ export const sheetsV53Meta: PackV53Meta = {
 export { sheetsV53Meta as v53Meta };
 
 export const sheetsBlueprint: BlueprintBundle = definePackV53({
-  ...rules("sheets", "Character sheets", "Skills, traits, personal clocks and calculated fields."), semver: "2.1.0",
+  ...rules("sheets", "Character sheets", "Skills, traits, personal clocks and calculated fields."), semver: "2.2.0",
   components: [{ componentId: "customSheet", schema: sheet }], competenceContributors: ["sheets.traits"],
   tables: [
     defineBlueprintTable({ tableId: "character_sheets", schema: summary, indexMap, uniqueBy: "ownerEntityId",

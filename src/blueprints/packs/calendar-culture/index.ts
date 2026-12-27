@@ -75,11 +75,35 @@ const normEntry = obj({...custom,...privacy,...publicationFields,publication:opt
 
 export const calendarCultureV53Meta: PackV53Meta = {
   workspaceAppId: "caseboard-vows-calendar", suiteId: "spatial_world",
+  declarations: {
+    clockBoundaryDriver: {
+      calendarTableId: "calendars", localStatusKey: "local", configField: "config", scheduleId: "calendar_day",
+      participantListFields: ["paydayEntityIds", "observerEntityIds"], periodKind: "calendar_day",
+    },
+    periodSchedules: [{
+      scheduleId: "calendar_day", event: "onPeriodTick", cadence: "daily", minGranularity: "narrative",
+      sourceTableId: "calendars", activeStatuses: ["local"], entitySelector: "place",
+    }],
+    actorBriefProjectors: [{
+      slot: "story_date", tableId: "calendars", matchMode: "owner", includeStatuses: ["observed", "local"],
+      textFields: ["date.localDate", "localTime", "date.season"],
+    }],
+  },
   verbAuthority: {
-    schedule_appointment_or_reminder: { authorityTargets: [{ arg: "actorId" }] },
-    check_local_etiquette: { readOnlyInspection: true },
-    check_language_fluency: { readOnlyInspection: true },
-    project_date: { readOnlyInspection: true, authorityTargets: [{ arg: "entityId" }] },
+    schedule_appointment_or_reminder: {
+      authorityTargets: [{ arg: "actorId" }],
+      authorityTargetResolvers: [{ arg: "actorId" }],
+    },
+    check_local_etiquette: { readOnlyInspection: true, authorityTargetResolvers: [{ arg: "actorId" }] },
+    check_language_fluency: {
+      readOnlyInspection: true,
+      authorityTargetResolvers: [{ arg: "languageId", blueprintId: "calendar-culture", tableId: "language_fluency", lookupMode: "actor_key_match" }],
+    },
+    project_date: {
+      readOnlyInspection: true,
+      authorityTargets: [{ arg: "entityId" }],
+      authorityTargetResolvers: [{ arg: "entityId" }],
+    },
   },
   epistemicLenses: ["personal", "presumed_self", "comprehension", "public_territory"], povAuthorityGrants: [],
   hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
@@ -94,7 +118,7 @@ export { calendarCultureV53Meta as v53Meta };
 
 export const calendarCultureBlueprint: BlueprintBundle = definePackV53({
   ...pack("calendar-culture","Calendar and customs","Local dates, workdays, festivals and pay periods."),
-  semver: "2.1.0", defaultGranularity: "narrative", guestSource: kernelReads + pageSource + calendarSource,
+  semver: "2.2.0", defaultGranularity: "narrative", guestSource: kernelReads + pageSource + calendarSource,
   evolveState: "evolveCalendar",
   components: [{ componentId: "calendarSystem", schema: obj(rules) }, { componentId: "clockProjection", schema: projection }],
   salienceEmitters:[{emitterId:"appointment_due",maxSlotsPerActor:2}],

@@ -9,12 +9,28 @@ import type { PackV53Meta } from "../v53-domain";
 import { investigationSource } from "./domain";
 
 const id = "investigations-mysteries";
+const boardAuthority = {
+  authorityTargets: [{ arg: "boardId", tableId: "case_boards" }],
+  authorityTargetResolvers: [{ arg: "boardId", blueprintId: id, tableId: "case_boards", lookupMode: "record_id" }],
+} as const;
+
 export const v53Meta = {
+  declarations: {
+    artifactArchetypeBindings: [{ archetypes: ["CaseExhibit"], deliveryMode: "advisory_hook", fallbackTableId: "clue_pins" }],
+    actorBriefProjectors: [{
+      slot: "custom_pressure", customSlotKey: "open_contradiction", label: "Open contradiction", tableId: "working_hypotheses",
+      matchMode: "owner", includeStatuses: ["hunch", "working_theory"], excludeStatuses: ["confirmed", "refuted", "archived"],
+      textFields: ["contradictionNote", "statement"],
+    }],
+  },
   verbAuthority: {
-    pin_clue_to_caseboard: { authorityTargets: [{ arg: "boardId", tableId: "case_boards" }] },
-    link_evidence_nodes: { authorityTargets: [{ arg: "boardId", tableId: "case_boards" }] },
-    log_hypothesis_or_contradiction: { authorityTargets: [{ arg: "boardId", tableId: "case_boards" }] },
-    archive_solved_lead: { authorityTargets: [{ arg: "pinId", tableId: "clue_pins" }] },
+    pin_clue_to_caseboard: boardAuthority,
+    link_evidence_nodes: boardAuthority,
+    log_hypothesis_or_contradiction: boardAuthority,
+    archive_solved_lead: {
+      authorityTargets: [{ arg: "pinId", tableId: "clue_pins" }],
+      authorityTargetResolvers: [{ arg: "pinId", blueprintId: id, tableId: "clue_pins", lookupMode: "record_id" }],
+    },
   },
   epistemicLenses: ["personal", "witnessed_only"], hostEngines: ["WorkspaceShell", "GraphCanvas"],
   suiteId: "investigations", workspaceAppId: "caseboard-vows-calendar", mapOverlayProjections: [],

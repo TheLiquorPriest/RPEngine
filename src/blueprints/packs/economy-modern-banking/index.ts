@@ -45,14 +45,29 @@ const credit = obj({ lineId:text, amountMinor:positive, memo:opt(text),actorEnti
 const account = (field:string) => record(field,"accounts","restrict","economy-core");
 
 const cardReceipt = obj({cardId:text,status:text,...limits});
+const cardAuthority = {
+  authorityTargets: [{ arg: "cardId", tableId: "payment_cards" }],
+  authorityTargetResolvers: [{ arg: "cardId", blueprintId: "economy-modern-banking", tableId: "payment_cards", lookupMode: "record_id" }],
+} as const;
+
 export const economyModernBankingV53Meta: PackV53Meta = {
   workspaceAppId: "finances-holdings", suiteId: "material_economy",
+  declarations: {
+    actorBriefProjectors: [{
+      slot: "card_alert", tableId: "payment_cards", matchMode: "owner", includeStatuses: ["lost", "frozen"],
+      excludeStatuses: ["active", "replaced", "cancelled", "closed", "archived"], textFields: ["label", "statusLabel", "status"],
+    }],
+  },
   verbAuthority: {
-    freeze_or_unfreeze_card: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "cardId", tableId: "payment_cards" }] },
-    adjust_card_limit: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "cardId", tableId: "payment_cards" }] },
-    manage_authorized_user: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "cardId", tableId: "payment_cards" }] },
-    set_autopay_preference: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "facilityId", tableId: "banking_facilities" }] },
-    record_card_spend: { authorityTargets: [{ arg: "cardId", tableId: "payment_cards" }] },
+    freeze_or_unfreeze_card: { ...cardAuthority, authorityGrant: "treasury_spend" },
+    adjust_card_limit: { ...cardAuthority, authorityGrant: "treasury_spend" },
+    manage_authorized_user: { ...cardAuthority, authorityGrant: "treasury_spend" },
+    set_autopay_preference: {
+      authorityGrant: "treasury_spend",
+      authorityTargets: [{ arg: "facilityId", tableId: "banking_facilities" }],
+      authorityTargetResolvers: [{ arg: "facilityId", blueprintId: "economy-modern-banking", tableId: "banking_facilities", lookupMode: "record_id" }],
+    },
+    record_card_spend: cardAuthority,
   },
   epistemicLenses: ["presumed_self", "bearer_access"], povAuthorityGrants: ["treasury_spend"],
   hostEngines: ["WorkspaceShell"],
@@ -72,7 +87,7 @@ export const economyModernBankingV53Meta: PackV53Meta = {
 export { economyModernBankingV53Meta as v53Meta };
 
 export const economyModernBankingBlueprint = definePackV53({
-  id: "economy-modern-banking", semver: "2.1.1", title: "Cards & Credit",
+  id: "economy-modern-banking", semver: "2.2.0", title: "Cards & Credit",
   description: "Manage cards, authorized users and borrowing alongside the accounts they use.",
   dependencies: [{blueprintId:"economy-core",semverRange:"^2.0.0"}],
   defaultGranularity:"detailed", defaultRuleBindingPolicy:"log_and_reconcile",

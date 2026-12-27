@@ -10,11 +10,25 @@ import { socialSource } from "./domain";
 
 const id = "social-reputation";
 export const v53Meta = {
+  declarations: {
+    actorBriefProjectors: [{
+      slot: "custom_pressure", customSlotKey: "social_standing", label: "Reputation & standing", tableId: "standing_tracks",
+      matchMode: "owner", textFields: ["label", "reputationLabel"],
+    }],
+  },
   verbAuthority: {
-    record_personal_impression: { authorityTargets: [{ arg: "actorEntityId" }] },
-    trace_known_bridge: { readOnlyInspection: true },
-    flag_rumor_or_press_item: { authorityTargets: [{ arg: "recordId", tableId: "rumor_waves" },
-      { arg: "recordId", tableId: "press_items" }] },
+    record_personal_impression: {
+      authorityTargets: [{ arg: "actorEntityId" }],
+      authorityTargetResolvers: [{ arg: "actorEntityId" }],
+    },
+    trace_known_bridge: { readOnlyInspection: true, authorityTargetResolvers: [{ arg: "actorEntityId" }] },
+    flag_rumor_or_press_item: {
+      authorityTargets: [{ arg: "recordId", tableId: "rumor_waves" }, { arg: "recordId", tableId: "press_items" }],
+      authorityTargetResolvers: [
+        { arg: "recordId", blueprintId: id, tableId: "rumor_waves", lookupMode: "record_id" },
+        { arg: "recordId", blueprintId: id, tableId: "press_items", lookupMode: "record_id" },
+      ],
+    },
   },
   epistemicLenses: ["personal", "witnessed_only"], hostEngines: ["WorkspaceShell", "GraphCanvas"],
   suiteId: "reputation", workspaceAppId: "orgs-governance-people", mapOverlayProjections: [],

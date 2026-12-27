@@ -9,11 +9,27 @@ import type { PackV53Meta } from "../v53-domain";
 import { healthSource } from "./domain";
 
 const id = "health-vitality";
+const conditionAuthority = {
+  authorityTargets: [{ arg: "conditionId", tableId: "condition_entries" }],
+  authorityTargetResolvers: [{ arg: "conditionId", blueprintId: id, tableId: "condition_entries", lookupMode: "record_id" }],
+} as const;
+
 export const v53Meta = {
+  declarations: {
+    actorBriefProjectors: [{
+      slot: "conditions", tableId: "condition_entries", matchMode: "owner", includeStatuses: ["active", "recovering"],
+      excludeStatuses: ["resolved", "recovered", "closed", "archived"],
+      textFields: ["subjectiveSensation", "sensation", "sensorySummary", "symptom", "condition", "label", "title", "kind"],
+    }],
+    competenceContributors: [{
+      tableId: "condition_entries", mode: "condition_limitation", activeStatusKey: "active",
+      idField: "conditionId", titleField: "label", summaryField: "subjectiveSensation",
+    }],
+  },
   verbAuthority: {
-    log_rest_or_recovery: { authorityTargets: [{ arg: "conditionId", tableId: "condition_entries" }] },
-    apply_treatment_or_medication: { authorityTargets: [{ arg: "conditionId", tableId: "condition_entries" }] },
-    record_self_check: { authorityTargets: [{ arg: "conditionId", tableId: "condition_entries" }] },
+    log_rest_or_recovery: conditionAuthority,
+    apply_treatment_or_medication: conditionAuthority,
+    record_self_check: conditionAuthority,
   },
   epistemicLenses: ["personal", "presumed_self", "wound_band"], hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
   suiteId: "vitality", workspaceAppId: "character-vitality-endeavors",

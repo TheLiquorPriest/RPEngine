@@ -353,6 +353,8 @@ async function upsertRecurringFlow({actorEntityId,signatoryEntityIds,...args}) {
     // A frozen split account or a change of management must not prevent cancellation.
     return save("recurring_flows",flowId,{...old,status:"closed",statusLabel:"Closed"},"Stopped scheduled payment · "+old.label);
   }
+  const start=args.startAtClockMs ?? old?.startAtClockMs,end=args.endAtClockMs ?? old?.endAtClockMs;
+  if (start!=null && end!=null && end<=start) throw Error("Choose an end date after the start date.");
   const source=await find("accounts",args.sourceAccountId),dest=await find("accounts",args.destAccountId);
   if (source.accountId===dest.accountId || system(source) || system(dest) ||
     institution(source)!==args.payerEntityId || institution(dest)!==args.payeeEntityId ||
@@ -445,7 +447,13 @@ async function settleFlows(event,signers) {
   let settled=0,shortfalls=0;
   const drift=Object.create(null);
   for await (const f of rows("recurring_flows",filters)) {
-    if (f.status!=="active" || f.lastPeriodKey===periodKey || now<f.dueAtClockMs) continue;
+    // CORE §16.7. Use the crossed payday, even when a skip ends much later.
+    if (f.status!=="active" || f.startAtClockMs!=null && now<f.startAtClockMs) continue;
+    if (f.endAtClockMs!=null && now>=f.endAtClockMs) {
+      if (!f.arrearsMinor) await bp.put("recurring_flows",f.flowId,{...f,status:"closed",statusLabel:"Closed"});
+      continue;
+    }
+    if (f.lastPeriodKey===periodKey || f.dueAtClockMs!=null && now<f.dueAtClockMs) continue;
     const periodId=JSON.stringify([f.flowId,scheduleId,periodKey]);
     if (await bp.get("flow_periods",periodId)) continue;
     let source=await find("accounts",f.sourceAccountId);

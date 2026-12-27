@@ -43,7 +43,11 @@ const vehicle = {vehicleRecordId:text};
 const fleetRef = record("vehicleRecordId","fleet_records","cascade");
 
 const fleetAuthority = { authorityGrant: "fleet_dispatch",
-  authorityTargets: [{ arg: "vehicleRecordId", tableId: "fleet_records" }] } as const;
+  authorityTargets: [{ arg: "vehicleRecordId", tableId: "fleet_records" }],
+  authorityTargetResolvers: [{
+    arg: "vehicleRecordId", blueprintId: "vehicles", tableId: "vehicle_sightings", lookupMode: "actor_pair", backingTableId: "fleet_records",
+  }],
+} as const;
 const ride = obj({...vehicle,ownerEntityId:text});
 const selectedRide = {vehicleRecordId:opt(text)};
 const serviceReceipt = obj({...vehicle,fuelPct:pct,conditionPct:pct});
@@ -53,6 +57,22 @@ const trip = obj({...tripFields,...vehicle,tripId:text,ownerEntityId:text,driver
 export const vehiclesV53Meta: PackV53Meta = {
   workspaceAppId: "fleet-transit", suiteId: "spatial_world",
   epistemicLenses: ["last_known_turn", "active_office", "personal"], povAuthorityGrants: ["fleet_dispatch"],
+  declarations: {
+    periodSchedules: [{
+      scheduleId: "vehicle_daily", event: "onPeriodTick", cadence: "daily", minGranularity: "simulation",
+      sourceTableId: "fleet_records", activeStatuses: ["parked", "in_transit"],
+      excludedStatuses: ["maintenance", "disabled", "retired"], entitySelector: "target",
+    }],
+    actorBriefProjectors: [
+      { slot: "vehicle", tableId: "vehicle_sightings", matchMode: "owner", excludeStatuses: ["retired", "closed", "archived"],
+        vehicleFields: ["label", "vehicleClass", "fuelPct", "conditionPct", "observedPlaceId", "observedClockMs", "observedTurnSeq"] },
+      { slot: "vehicle", tableId: "fleet_records", matchMode: "owner", excludeStatuses: ["retired", "closed", "archived"],
+        vehicleFields: ["label", "vehicleClass", "fuelPct", "conditionPct", "placeId"] },
+    ],
+    promiseBindings: [{
+      promiseKinds: ["spatial_travel"], tableId: "fleet_records", hookId: "vehicleMaintenance", linkField: "vehicleRecordId",
+    }],
+  },
   verbAuthority: {
     select_active_ride: fleetAuthority, board_or_disembark: fleetAuthority, dispatch_driver: fleetAuthority,
     request_vehicle_dispatch: fleetAuthority, refuel_or_maintain: fleetAuthority, log_fuel_and_wear: fleetAuthority,
@@ -74,7 +94,7 @@ export const vehiclesV53Meta: PackV53Meta = {
 export { vehiclesV53Meta as v53Meta };
 
 export const vehiclesBlueprint = definePackV53({
-  id:"vehicles",semver:"2.1.0",dependencies:[],title:"Fleet & Travel",
+  id:"vehicles",semver:"2.2.0",dependencies:[],title:"Fleet & Travel",
   description:"Manage travel, passengers, cargo, fuel and repairs.",
   defaultGranularity:"simulation",defaultRuleBindingPolicy:"log_and_reconcile",guestSource:guestTools+officeAuthorityGuestHelper+mapGuestHelper+travel,
   evolveState:"evolveVehicle",
