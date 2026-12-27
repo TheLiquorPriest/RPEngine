@@ -55,7 +55,7 @@ const preference: ActionDrawerSpec = {
   submitLabel: "Update conversation",
 };
 const broadcast: ActionDrawerSpec = {
-  ...edit, id: "broadcast", label: "Broadcast notice", title: "Broadcast notice", variant: "secondary",
+  ...edit, id: "broadcast", label: "Broadcast notice", title: "Broadcast notice",
   verb: "broadcast_org_notice", inputSchemaRef: "broadcast_org_notice", requiredAuthorityGrant: "comms_broadcast",
   fields: [
     actor, { key: "collectiveEntityId", label: "Organization", kind: "entity_query", entityKinds: ["collective"], required: true },

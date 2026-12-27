@@ -3,12 +3,12 @@
 import type { TransactionSql } from "postgres";
 import { atomic, effective, readState, realityAt, type Cut, type Database, type EntityState } from "../kernel/cow/read";
 import { mutate, revision, type WriteRequest } from "../kernel/cow/write";
-import { blueprintRows, captureBlueprintDeltas, checkBlueprintUniqueKeys, type Delta } from "../kernel/cow/projections";
+import { blueprintRows, captureBlueprintDeltas, checkBlueprintUniqueKeys, type BlueprintDelta, type Delta } from "../kernel/cow/projections";
 import { relationsAt } from "../kernel/entities/relations";
 import type { KernelRelation, EraAlias } from "../kernel/types";
 import { readBlueprintMounts } from "../blueprints";
 import { lookupPath } from "../blueprints/forge/validate";
-import { recordDelta } from "../blueprints/sdk/records";
+import { recordConflict, recordDelta, RecordSession } from "../blueprints/sdk/records";
 import { lineage, requireOwner, type WikiScope, type Stamp } from "../wiki/search/scope";
 import { revisions, writeArticle, type StoredArticle } from "../wiki/compiler/articles";
 import { isHumanActor, mergeMemory } from "./merge-memory";
@@ -42,7 +42,7 @@ async function records(tx:TransactionSql,c:Cut,source:string,target:string,track
   }));
   const tables=new Map(bindings.map(b=>[JSON.stringify([b.blueprintId,b.table.tableId]),b] as const));
   const declarations=bindings.map(({blueprintId,table,paths})=>({bp:blueprintId,tbl:table.tableId,paths}));
-  const changes=[];
+  const redirects:BlueprintDelta<"record">[]=[];
   let last=["","",""];
   for (;;) {
     const rows=await tx`select blueprint_id,table_id,record_id,data_jsonb from (${blueprintRows(tx,c,"record")}) r
@@ -97,12 +97,58 @@ async function records(tx:TransactionSql,c:Cut,source:string,target:string,track
           ...g.entityId===source && {entityId:target},...g.actorEntityId===source && {actorEntityId:target}}));
         data.accessGrants=[...new Map(grants.map((g:object)=>[JSON.stringify(g),g])).values()];
       }
-      changes.push(recordDelta(c,{blueprintId,tableId,recordId},table,data));
+      redirects.push(recordDelta(c,{blueprintId,tableId,recordId},table,data));
     }
     if (rows.length<100) break;
   }
+  // An untouched owner wins, then the first redirect in record order. Exclude
+  // every staged identity from the live side, including rows vacating a key.
+  let changes:BlueprintDelta[]=redirects;
+  const staged=redirects.map(({key,value},i)=>({...key,i,unique_key:value?.deleted ? null : value?.unique_key ?? null}));
+  if (staged.some(r=>r.unique_key!=null)) {
+    const live=c.parentBranchId ? blueprintRows(tx,c,"record") : tx`select * from rpe_v5.rpe_blueprint_head_ptr
+      where world_id=${c.worldId} and branch_id=${c.branchId} and reality_id=${c.realityId} and not deleted`;
+    const collisions=await tx<{i:number;rev_id:string|null;restricted:boolean|null}[]>`with live as (${live}), proposed as (
+        select * from jsonb_to_recordset(${tx.json(staged)})
+          s(i int,reality_id text,blueprint_id text,table_id text,record_id text,unique_key text)
+      ), ranked as (
+        select *,row_number() over (partition by reality_id,blueprint_id,table_id,unique_key order by i) n
+        from proposed where unique_key is not null
+      ), untouched as (
+        select * from live v where unique_key is not null and not exists (select from proposed p where
+          (p.reality_id,p.blueprint_id,p.table_id,p.record_id)=(v.reality_id,v.blueprint_id,v.table_id,v.record_id))
+      ), links as (
+        select to_ns,to_id,on_delete from rpe_v5.rpe_blueprint_ref_edge where world_id=${c.worldId}
+          and branch_id=${c.branchId} and reality_id=${c.realityId} and not deleted
+        ${c.parentBranchId ? tx`union all select coalesce(f->>'toNs',f->>'to_ns'),coalesce(f->>'toId',f->>'to_id'),
+          coalesce(f->>'onDelete',f->>'on_delete') from live r cross join lateral jsonb_array_elements(r.refs_jsonb) f
+          where r.branch_id<>${c.branchId}` : tx``}
+      ) select d.i,v.rev_id,bool_or(e.on_delete='restrict') restricted
+        from ranked d left join untouched v using(reality_id,blueprint_id,table_id,unique_key)
+        left join links e on e.to_ns=d.blueprint_id||':'||d.table_id and e.to_id=d.record_id
+        where v.rev_id is not null or d.n>1 group by d.i,v.rev_id
+        order by d.i limit ${staged.length}`;
+    // Leave restricted collisions intact for the live-key check or the
+    // unique index at publication. No earlier cascade may mask a restriction.
+    if (collisions.length && !collisions.some(row=>row.restricted)) {
+      track(collisions);
+      const session=new RecordSession(tx,c,mounts);
+      const id=({key:k}:BlueprintDelta<"record">)=>JSON.stringify([k.reality_id,k.blueprint_id+":"+k.table_id+":"+k.record_id]);
+      for (const d of redirects) session.edits.set(id(d),d);
+      for (const {i,restricted} of collisions) {
+        const d=redirects[i],k=d.key;
+        // Null means no incoming links. Let the SDK apply cascade/set_null
+        // against the staged redirects in the same reversible receipt.
+        if (restricted===false) await session.unlink(k.blueprint_id+":"+k.table_id,k.record_id);
+        session.edits.set(id(d),{...d,value:{deleted:true,data_jsonb:null,refs_jsonb:[]}});
+      }
+      changes=[...session.edits.values()];
+    }
+  }
   await checkBlueprintUniqueKeys(tx,c,changes);
-  return captureBlueprintDeltas(tx,c,changes);
+  const captured=await captureBlueprintDeltas(tx,c,changes);
+  if (changes.length>redirects.length) track(captured.local.slice(redirects.length));
+  return captured;
 }
 
 async function articles(tx:TransactionSql,s:WikiScope,at:Stamp,source:string,target:string,track:Track) {
@@ -246,5 +292,5 @@ export async function mergeActor(sql:Database,q:WriteRequest & {source:string;ta
       return {...summary,dryRun:true,headSeq:result.headSeq-1,realityId:result.realityId};
     }
     return {...summary,...result,dryRun:false,wordedSummary:summary.wordedPreview};
-  });
+  }).catch(error=>{throw recordConflict(error);});
 }

@@ -39,7 +39,7 @@ function labelFor(status:string) {
 }
 
 function payrollStatus(f:Doc) {
-  const status=String(f.status ?? "active");
+  const status=f.status==="retired" ? "retired" : "active";
   return {status,statusLabel:status==="retired" ? "Retired" : "Active"};
 }
 

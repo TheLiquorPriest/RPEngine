@@ -50,9 +50,10 @@ type Invocation = BlueprintInvocation | HookInvocation;
 type Active = BlueprintMount & { bundle: BlueprintBundle };
 type Journal = Omit<NonNullable<Delta["journal"]>,"result"> & { receiptId:string; audience:BlueprintAudience };
 
-// CORE §15.6.6. Only the complete JSON shipped in 2.1.0 and 2.0.0 may
-// delegate before an upgrade. PostgreSQL jsonb need not retain key order.
+// CORE §15.6.6. Only complete shipped bundles may delegate before an
+// upgrade. PostgreSQL jsonb need not retain key order.
 const PRIOR_SHIPPED_FIRST_PARTY_DIGESTS = new Map([
+  ["comms-media", new Set(["0e7a0c357c8fc5cde4c491ffc3475be975c6571df5af5c103c79e541af87e8d9"])],
   ["economy-core", new Set([
     "f13d57eef19569ce2748dea1134aaa6456e8f0f6703b511624b633b4305c418c",
     "4dc986b0ba8dc8d9411db5003da937a8dfbdea099f5e8d0708d8f19eb49f6372",
