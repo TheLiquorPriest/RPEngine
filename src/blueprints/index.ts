@@ -4,7 +4,8 @@ import { arr, bigint, bool, int, map, num, obj, oneOf, opt, str, union, unknown,
 import { AsyncDisposableHandle, defineAsyncOp, defineSyncOp } from "../supervisor";
 import { blueprintRows } from "../kernel/cow/projections";
 import type { TransactionSql } from "postgres";
-import { recordDelta } from "./sdk/records";
+import type { RecordEdit } from "./sdk/query";
+import { recordDelta, recordValidator, retainLiveRefs } from "./sdk/records";
 import { atomic, effective, type Cut, type Database } from "../kernel/cow/read";
 import { deriveDeterministicSeed } from "../kernel/sovereignty/prng";
 import { BlueprintAudienceSchema, VIEW_SPEC_HOST_SLOTS } from "./viewspec";
@@ -159,6 +160,7 @@ async function evolveVehicles(tx:TransactionSql,q:EvolutionRequest & {expectedHe
   const result=await commitBlueprintEvolution(tx,q,executor);
   if (!table || !prior?.bundle || prior.bundle.tables?.some(t=>t.tableId===table.tableId)) return result;
   const blueprintId="vehicles",tableId=table.tableId;
+  const checkSighting=recordValidator(table);
   let cursor=["","",""],seeded=0;
   for (;;) {
     q.signal?.throwIfAborted();
@@ -174,13 +176,17 @@ async function evolveVehicles(tx:TransactionSql,q:EvolutionRequest & {expectedHe
         and not e.deleted and e.alive_or_intact
       order by f.reality_id,f.record_id,v.viewer_id limit 50`;
     if (!page.length) break;
+    const partial=new Set<RecordEdit>();
     const batch=page.map(({d,record_id:vehicleRecordId,reality_id,vehicle_id:vehicleEntityId,viewer_id:viewerId})=>{
       const sightingId=JSON.stringify([vehicleRecordId,viewerId]);
       const {position:pos,...observation}=d,detail=d.observedPlaceLabel;
       const geometry={x:pos?.x ?? 0,y:pos?.y ?? 0,label:d.label,...(detail ? {detail} : {}),
         visibleToEntityIds:[viewerId],entityId:vehicleEntityId,lastKnownBy:[viewerId]};
-      return recordDelta({...current,realityId:reality_id},{blueprintId,tableId,recordId:sightingId},table,{
-        ...observation,sightingId,vehicleRecordId,vehicleEntityId,ownerEntityId:viewerId,geometry,visibleToEntityIds:[viewerId]});
+      const doc={...observation,sightingId,vehicleRecordId,vehicleEntityId,ownerEntityId:viewerId,geometry,visibleToEntityIds:[viewerId]};
+      const strict=checkSighting(doc);
+      const delta=recordDelta({...current,realityId:reality_id},{blueprintId,tableId,recordId:sightingId},table,doc,{strict});
+      if (!strict) partial.add(delta);
+      return delta;
     });
     const existing=await tx`select reality_id,record_id from (${blueprintRows(tx,current,"record",{
       blueprintId,componentId:tableId,allRealities:true,entityIds:batch.map(r=>r.key.record_id)})}) s
@@ -188,6 +194,10 @@ async function evolveVehicles(tx:TransactionSql,q:EvolutionRequest & {expectedHe
         ${batch.map(r=>r.key.record_id)}::text[])) limit ${batch.length}`;
     const edits=batch.filter(({key:k})=>!existing.some(r=>r.reality_id===k.reality_id && r.record_id===k.record_id));
     if (edits.length) {
+      // Legacy observations can name unmigrated places. Keep the facts and only link live targets.
+      const linked=edits.filter(d=>partial.has(d) && d.value?.refs_jsonb?.length);
+      for (const [realityId,rows] of Map.groupBy(linked,d=>d.key.reality_id))
+        await retainLiveRefs(tx,{...current,realityId},rows);
       Object.assign(result,await persistDeltas(tx,current,q,q.bundle,"blueprint.evolve",edits));
       result.batches++;
       seeded+=edits.length;
