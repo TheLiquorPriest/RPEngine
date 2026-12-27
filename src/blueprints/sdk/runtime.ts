@@ -43,11 +43,11 @@ const prelude = `
     readEntity:cursor("readEntity"),queryRelations:cursor("queryRelations"),
     authorityGrants:cursor("authorityGrants"),assignOffice:cursor("assignOffice"),arrivalPose:cursor("arrivalPose"),
     component: (entityId, componentId, blueprintId = snapshot.blueprintId) =>
-      components.find(c => c.entityId === entityId && c.componentId === componentId && c.blueprintId === blueprintId)?.data,
+      components?.find(c => c.entityId === entityId && c.componentId === componentId && c.blueprintId === blueprintId)?.data,
     relation: (entityId, relationId, blueprintId = snapshot.blueprintId) =>
-      components.find(c => c.entityId === entityId && c.componentId === relationId && c.blueprintId === blueprintId)?.data,
-    entity: entityId => entities.find(e => e.entityId === entityId),
-    archetype: archetypeId => archetypes.find(a => a.archetypeId === archetypeId && a.blueprintId === snapshot.blueprintId),
+      components?.find(c => c.entityId === entityId && c.componentId === relationId && c.blueprintId === blueprintId)?.data,
+    entity: entityId => entities?.find(e => e.entityId === entityId),
+    archetype: archetypeId => archetypes?.find(a => a.archetypeId === archetypeId && a.blueprintId === snapshot.blueprintId),
     roll: sides => {
       if (!Number.isSafeInteger(sides) || sides < 1) throw new RangeError("Invalid die");
       const value = 1 + Math.floor(Math.random() * sides);

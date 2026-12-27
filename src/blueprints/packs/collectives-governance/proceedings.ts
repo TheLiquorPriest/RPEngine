@@ -53,7 +53,7 @@ async function adoptCharter(args) {
   const attributes=Object.fromEntries(Object.entries({
     orgKind,charterId,governanceStructure,summary,tags,headquartersPlaceId,parentCollectiveEntityId,primaryStoreId,
   }).filter(([,value])=>value!==undefined));
-  return bp.entity(collectiveEntityId) ? {...saved,entityPatches:[{entityId:collectiveEntityId,attributes}]} : saved;
+  return (group || bp.entity(collectiveEntityId)) ? {...saved,entityPatches:[{entityId:collectiveEntityId,attributes}]} : saved;
 }
 async function upsert_collective({officers,...args}) {
   const saved=await adoptCharter(args);
