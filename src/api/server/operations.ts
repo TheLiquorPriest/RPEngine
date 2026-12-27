@@ -160,7 +160,8 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
     if (path==="/integrations/pending-requests/batch-approve")
       return await finishBatch(c,result as Parameters<typeof finishBatch>[1]);
     // The actor has committed before the owner tells live sessions to reload.
-    if ((path===branch+"/guidance/quarantine/:artifactId/restore" || path===branch+"/receipts/:receiptId/undo") &&
+    if ((path===branch+"/guidance/quarantine/:artifactId/restore" || path===branch+"/receipts/:receiptId/undo" ||
+        path===branch+"/gm/undo") &&
         result && typeof result==="object" && "guidanceRevision" in result && result.guidanceRevision!=null)
       await c.owner?.providers.invalidateGuidance(String(result.guidanceRevision));
     if (handBack) return await handBack(result);

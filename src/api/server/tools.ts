@@ -2,7 +2,7 @@
 // Reuse route schemas for shared operations. Private calls use the mind's own caller checks.
 import { BACKGROUND_CONTEXT,withAbortSignal } from "@earendil-works/chord/context";
 import { join } from "node:path";
-import { arr, bool, compile, lit, map, num, oneOf, unknown, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
+import { arr, bool, compile, int, lit, map, num, oneOf, unknown, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import { createSession } from "@earendil-works/pi-durable";
 import { MuxArtifactDocFamily, MuxArtifactPartDocFamily } from "pi-multiplex";
 import { openPostgresStorage, openSessionClient, seatId, type RphDaemonHandle, type RphDaemonOptions } from "rp-harness";
@@ -27,8 +27,6 @@ import { turnsFor } from "./active-turns";
 import { claimKeys } from "../../pipeline/claims";
 import { ApiFault } from "./wire";
 import { active as activeBlueprints, projectActionsForSeat, protectEffort, type Action, type Scope } from "../actions";
-import { graphQuery } from "../actions/registry";
-import { invocationFields } from "../actions/blueprints";
 import { castInline, characterWords, sessionSchema } from "../actions/projection";
 import { pov } from "./blueprint";
 import { scope } from "./template";
@@ -54,14 +52,33 @@ const paths:Record<string,[string,string,string?]>={
   picture_draw:["POST","/pictures"],trial_roll:["POST","/gm/trial"],clock_advance:["POST","/realities/:realityId/advance-clock","realityId"],
 };
 const custom={
-  bp_invoke:obj({...invocationFields,dryRun:opt(bool()),audience:opt(BlueprintAudienceSchema)}),
+  bp_invoke:obj({
+    expectedHeadSeq:opt(seq),
+    realityId:opt(id),
+    asActorId:opt(id),
+    actingAsOfficeId:opt(id),
+    blueprintId:id,
+    verb:id,
+    args:map(unknown()),
+    dryRun:opt(bool()),
+    audience:opt(BlueprintAudienceSchema),
+  }),
   canon_read:obj({slug:id,asOfStateSeq:opt(seq)}),
   canon_check:obj({ proposedName:opt(label),claimSummary:label,scopeTags:opt(arr(id)),kind:opt(id),placeId:opt(id),realityId:opt(id) }),
   chronicle_span:obj({ fromTurnSeq:seq,toTurnSeq:seq,includeReceipts:opt(bool()),includeDiffs:opt(bool()) }),
   epistemic_query:obj({factOrReceiptId:id,mode:opt(oneOf(["who_knows","earshot_of","witness_divergence","rumor_path"]))}),
   curate_activated_canon:obj({action:oneOf(["keep","drop_to_ref","bring_back"]),slugs:arr(label,{minItems:1,uniqueItems:true}),reason:opt(label)}),
-  world_graph_query:graphQuery,
-  recall:castInline.recall,
+  world_graph_query:obj({
+    rootEntityIds:opt(arr(id)),
+    types:opt(arr(id)),
+    hops:opt(int({minimum:1})),
+    asOfStateSeq:opt(seq),
+    asOfTurnSeq:opt(seq),
+    realityId:opt(id),
+    limit:opt(int({minimum:1,maximum:200})),
+    cursor:opt(str({maxLength:512})),
+  }),
+  recall:obj({query:label,entityRefs:opt(arr(id)),limit:opt(int({minimum:1,maximum:8}))}),
   desk_read:obj({ actorId:id,docPath:label }),
   desk_write:obj({ actorId:id,docPath:label,contentMd:str() }),
   friction:obj({ surface:label,needed:label,instead:label,blueprintId:opt(id) }),
