@@ -1,7 +1,6 @@
 // API §§12.2,13.2 and CORE §§12,15. RPH owns the protocol, version, principal-bound sessions and cancellation.
 // A request sees one branch catalog. Changes invalidate discovery without mutating an in-flight registry.
 import { directory, directoryPage, position } from "../routes/collections";
-import { closeAcp } from "../acp/driver";
 import { cancelSignIns } from "../acp/signin";
 import { ensureAcpSchema } from "../acp/store";
 import { outbound, closeOutbound } from "./outbound";
@@ -243,7 +242,7 @@ export async function mcp(daemon:RphDaemonHandle,owner:NonNullable<Context["owne
   function close() {
     if (cleanup) return;
     cancelSignIns(daemon);
-    cleanup=Promise.allSettled([closeOutbound(daemon),closeAcp(daemon)]);
+    cleanup=Promise.allSettled([closeOutbound(daemon)]);
     for (const s of streams) s.close();
     handler?.close();
     timers[Symbol.dispose]();

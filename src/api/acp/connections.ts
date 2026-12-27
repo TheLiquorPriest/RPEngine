@@ -3,7 +3,8 @@
 import type { TransactionSql } from "postgres";
 import { join, resolve } from "node:path";
 import { bool, int, nullable, map, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
-import { builtinProviders, configFingerprint, createAgyAcpConfig, OPENAI_COMPATIBLE_PROVIDER } from "rp-harness";
+import { builtinProviders, OPENAI_COMPATIBLE_PROVIDER } from "rp-harness";
+import { configFingerprint, createAgyAcpConfig, type AcpIsolatedDirs } from "rp-harness/acp";
 import { conflict, id, invalid, key, label, missing, one, page, type Context } from "../server/wire";
 import { approvals, updateSecrets } from "./store";
 
@@ -26,21 +27,14 @@ export type Connection=Profile & {id:string;revision:string;fallbackConnectionId
 // CONTRACT §11.5. Listing a connection fingerprints the same isolated launch
 // as the probe and seat, without creating files on a passive read.
 export function acpProfileDirs(dataDir:string,connectionId:string) {
-  if (!dataDir || !/^[-a-zA-Z0-9._]+$/.test(connectionId) || connectionId==="." || connectionId==="..") invalid();
+  if (!dataDir || !/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(connectionId)) invalid();
   const root=resolve(dataDir,"acp"),base=join(root,connectionId);
   return {root,base,app:join(base,"app-data"),gemini:join(base,"gemini")};
 }
 export function acpConfig(p:Profile & {id:string},dataDir:string) {
-  const {base,gemini}=acpProfileDirs(dataDir,p.id);
-  const env:Record<string,string>={HOME:base,AGY_CLI_FORCE_FILE_TOKEN_STORAGE:"true"};
-  for (const key of ["PATH","LANG","TMPDIR"]) {
-    const value=process.env[key];
-    if (value!==undefined) env[key]=value;
-  }
-  // The app-data flag names a directory relative to the Gemini directory.
-  const config=createAgyAcpConfig({binaryPath:p.binaryPath,extraArgs:["--app-data-dir","antigravity-cli",
-    "--gemini-dir",gemini,"--include-default-customizations=false","--disable-telemetry"]});
-  return {...config,env};
+  const {base,app,gemini}=acpProfileDirs(dataDir,p.id);
+  const isolatedDirs:AcpIsolatedDirs={baseDir:base,appDataDir:app,geminiDir:gemini};
+  return createAgyAcpConfig({binaryPath:p.binaryPath,isolatedDirs});
 }
 
 export function profile(q:Omit<Static<typeof create>,"apiKey"|"env">):Profile {

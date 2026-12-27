@@ -9,7 +9,7 @@ import { TOMBSTONED_LEGACY_PATHS } from "./build";
 import { localTarget, moduleSpecifier } from "./check-kernel-execution";
 
 const ROOT = resolve(import.meta.dir, "..");
-const harnessEntries = new Set(["rp-harness", "rp-harness/contracts", "rp-harness/helpers", "rp-harness/mcp",
+const harnessEntries = new Set(["rp-harness", "rp-harness/contracts", "rp-harness/helpers", "rp-harness/mcp", "rp-harness/acp",
   "rp-harness/sdk", "rp-harness/client", "rp-harness/ui", "rp-harness/package.json"]);
 const migrationOwner = /^src\/(?:kernel\/(?:migrate|update)\/|api\/(?:cli\/|server\/(?:main|index)\.ts$))/;
 const compiler = /^src\/kernel\/migrate\/legacy-compiler(?:\/|$)/;

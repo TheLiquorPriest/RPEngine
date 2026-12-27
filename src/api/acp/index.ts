@@ -1,19 +1,21 @@
-// API §§1,11.8, CORE §§7.3,12. Only the owner process opens the secrets
-// document, holds a sign-in continuation or mounts a local connected app.
+// API §§1,11.8,14.2, CORE §16.2. The owner holds sign-in continuations.
+// RPH session workers handle connected models through the host model contract.
 import { str, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { empty, id, invalid, label, route, type Route } from "../server/wire";
+import { empty, id, invalid, label, route, type Context, type Route } from "../server/wire";
 import { catalogPage, connection, create, discover, fallback, list, patch, profile, remove, save } from "./connections";
 import { startAcpHeadlessLogin, completeAcpHeadlessLogin, readAcpAuthStatus, readAcpQuotaUsage } from "./headless";
-import { closeAcp } from "./driver";
 import { enumerate, refused, testProvider } from "./models";
 import { probe, testAcp } from "./probe";
 import { cancelSignIns, signInRoutes } from "./signin";
 export { ensureAcpSchema } from "./store";
-export { mountAcpSeat, requireAcpRole } from "./driver";
 export { resolveConnectionModel, preserveRefusal } from "./models";
 
 const root="/connections",item=root+"/:id";
 const test=obj({modelId:opt(label)});
+async function checkConnection(c:Context,modelId:string|undefined,format:boolean) {
+  const p=await connection(c);
+  return p.kind==="antigravity_acp" ? testAcp(c,{...p,modelId:modelId ?? p.modelId},format) : testProvider(c,p,format,modelId);
+}
 export const connectionsAcpRoutes:Route[]=[
   route("GET",root,"owner_any_veil",empty,c=>list(c)),
   route("POST",root,"owner",create,save,"main"),
@@ -21,13 +23,11 @@ export const connectionsAcpRoutes:Route[]=[
   route("PATCH",item,"owner",patch,async(c,q)=>{
     const saved=await save(c,q);
     cancelSignIns(c.owner!.daemon,c.params.id);
-    await closeAcp(c.owner!.daemon,c.params.id);
     return saved;
   },"main"),
   route("DELETE",item,"owner",empty,async c=>{
     const deleted=await remove(c);
     cancelSignIns(c.owner!.daemon,c.params.id);
-    await closeAcp(c.owner!.daemon,c.params.id);
     return deleted;
   },"main"),
   route("GET",item+"/models","owner_any_veil",obj({...catalogPage,live:opt(oneOf(["true","false","1","0"]))}),async(c,q)=>
@@ -48,16 +48,8 @@ export const connectionsAcpRoutes:Route[]=[
   route("POST",item+"/acp-login/complete","owner_any_veil",obj({loginId:id,code:str({minLength:1})}),completeAcpHeadlessLogin,"main"),
   route("GET",item+"/acp-login/status","owner_any_veil",empty,readAcpAuthStatus,"terminal"),
   route("GET",item+"/acp-usage","owner_any_veil",empty,readAcpQuotaUsage,"terminal"),
-  route("POST",item+"/test","owner",test,async(c,q)=>{
-    const p=await connection(c);
-    if (p.kind==="antigravity_acp") {
-      const r=await testAcp(c,p);
-      if (q.modelId && r.modelId!==q.modelId) invalid("Select this model in the connected app first.");
-      return r;
-    }
-    return testProvider(c,p,false,q.modelId);
-  },"main"),
-  route("POST",item+"/test-format","owner",test,async(c,q)=>testProvider(c,await connection(c),true,q.modelId),"main"),
+  route("POST",item+"/test","owner",test,(c,q)=>checkConnection(c,q.modelId,false),"main"),
+  route("POST",item+"/test-format","owner",test,(c,q)=>checkConnection(c,q.modelId,true),"main"),
   route("POST",item+"/acp-probe","owner",obj({modelId:opt(label),harnessVersion:opt(label)}),probe,"main"),
   route("GET",root+"/refused-requests/:reqId","owner_any_veil",empty,refused),
   route("POST",item+"/d61-fallback","owner",obj({fallbackConnectionId:opt(id)}),(c,q)=>fallback(c,q.fallbackConnectionId),"main"),

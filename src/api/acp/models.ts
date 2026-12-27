@@ -1,14 +1,15 @@
-// API §11.8, CONTRACT §4, CORE §1.2. Pi owns model traits, auth, streaming and
+// API §11.8, CONTRACT §§4,11, CORE §16.2. Pi owns model traits, auth, streaming and
 // refusal classification. Public listings and refusal receipts never serialize transport options.
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { HostModelResolved } from "rp-harness/contracts";
+import { configFingerprint, discoverAcpModels, ensureAcpIsolatedDirs, type AcpModelDescriptor } from "rp-harness/acp";
 import { builtinProviders, classifyProviderFailure, createCredentialStore, createRphModels,
   getSupportedThinkingLevels, personalizeOpenRouterCatalog, resolveModelInfo } from "rp-harness";
-import { ApiFault, bytes, invalid, key, missing, one, wire, type Context } from "../server/wire";
-import { connection, type Connection, type Profile } from "./connections";
-import { credentials, readSecrets } from "./store";
+import { ApiFault, bytes, conflict, denied, invalid, key, missing, one, wire, type Context } from "../server/wire";
+import { acpConfig, connection, type Connection, type Profile } from "./connections";
+import { consent, consentRequired, credentials, hasConsent, readSecrets } from "./store";
 
 export async function instruction(c:Context,name:"connection"|"format"|"persona"|"lowball"|"capabilities") {
   const body=await readFile(join(c.owner!.providers.workspace,"probes",name+".md"),{encoding:"utf8",signal:c.signal});
@@ -105,9 +106,62 @@ function merge(p:Profile,modelId:string,pi?:CatalogModel,live?:Item,fallbackBase
     source:own || !pi && !live ? "override" : live ? "provider":"catalog"};
   return {model,summary};
 }
-export async function enumerate(c:Context,p:Profile|Connection,live:boolean,apiKey?:string,
-  page:{limit?:number;cursor?:string}={}) {
-  if (p.kind==="antigravity_acp") invalid("Use the connected app to select a model.");
+type CatalogPage={limit?:number;cursor?:string};
+function modelPage<T extends {modelId:string}>(ids:Iterable<string>,page:CatalogPage,liveUnavailable:boolean,summary:(id:string)=>T) {
+  const models:T[]=[];
+  let size=1024,nextCursor:string|null=null,found=!page.cursor;
+  for (const id of ids) {
+    if (!found) {found=page.cursor===id;continue;}
+    const row=summary(id);
+    size+=Buffer.byteLength(JSON.stringify(row))+1;
+    if (size>bytes || page.limit && models.length>=page.limit) {
+      nextCursor=models.at(-1)?.modelId ?? invalid();
+      break;
+    }
+    models.push(row);
+  }
+  if (!found) invalid("Refresh the model list.");
+  return {models,liveUnavailable,nextCursor};
+}
+async function acpModels(c:Context,p:Connection,live:boolean,page:CatalogPage) {
+  const dataDir=c.owner?.dataDir ?? c.dataDir ?? denied(),config=acpConfig(p,dataDir);
+  using approval=await consent(dataDir,"acp-local-app",config);
+  const catalog=new Map<string,AcpModelDescriptor>();
+  let unavailable=false;
+  if (live) {
+    try {
+      await ensureAcpIsolatedDirs(dataDir,p.id);
+      const discovered=await discoverAcpModels({connectionId:p.id,rootDir:dataDir,gate:approval.gate,
+        binaryPath:p.binaryPath,provider:p.provider,signal:c.signal});
+      for (const d of discovered) catalog.set(d.id,d);
+    } catch {
+      c.signal.throwIfAborted();
+      if (!approval.gate.enabled(config)) consentRequired();
+      unavailable=true;
+    }
+    if ((await connection(c,p.id)).revision!==p.revision) conflict();
+  }
+  if (!catalog.size) {
+    return modelPage(p.modelId ? [p.modelId] : [],page,unavailable,modelId=>{
+      const saved=p.limits?.[modelId];
+      return {id:modelId,modelId,name:modelId,provider:p.provider,efforts:p.effort ? [p.effort] : [],
+        limits:{contextWindow:saved?.contextWindow,maxOutputTokens:saved?.maxTokens,
+          supportsImages:saved?.supportsImages ?? false,supportsAudio:false,supportsVideo:false},
+        cost:{},pricing:{},source:"override"};
+    });
+  }
+  return modelPage(catalog.keys(),page,unavailable,modelId=>{
+    const d=catalog.get(modelId)!;
+    return {id:d.id,modelId:d.id,name:d.name,provider:p.provider,efforts:d.supportedThinkingLevels,
+      limits:{contextWindow:d.contextWindow,maxOutputTokens:d.maxTokens,supportsImages:d.input.includes("image"),
+        supportsAudio:false,supportsVideo:false},cost:d.cost,pricing:d.cost,source:"provider"};
+  });
+}
+export async function enumerate(c:Context,p:Profile|Connection,live:boolean,apiKey?:string,page:CatalogPage={}) {
+  if (p.kind==="antigravity_acp") {
+    if (!("id" in p)) invalid("Save the connected app before discovering its models.");
+    return acpModels(c,p,live,page);
+  }
   const models=await port(c,p,apiKey);
   const provider=models.getProvider(p.provider)!;
   const builtins=models.getModels(p.provider);
@@ -144,24 +198,9 @@ export async function enumerate(c:Context,p:Profile|Connection,live:boolean,apiK
     for (const id of Object.keys(p.limits ?? {})) ids.add(id);
     for (const id of Object.keys(p.prices ?? {})) ids.add(id);
   }
-  const items:ReturnType<typeof merge>["summary"][]=[];
-  let size=1024,nextCursor:string|null=null;
-  if (page.cursor && !ids.has(page.cursor)) invalid("Refresh the model list.");
-  let found=!page.cursor;
-  for (const modelId of ids) {
-    if (!found) {found=page.cursor===modelId;continue;}
-    const row=merge(p,modelId,catalog.get(modelId),reported.get(modelId),fallbackBaseUrl,fallbackApi).summary;
-    size+=Buffer.byteLength(JSON.stringify(row))+1;
-    if (size>bytes || page.limit && items.length>=page.limit) {
-      nextCursor=items.at(-1)?.modelId ?? invalid();
-      break;
-    }
-    items.push(row);
-  }
-  return {models:items,liveUnavailable:unavailable,nextCursor};
+  return modelPage(ids,page,unavailable,id=>merge(p,id,catalog.get(id),reported.get(id),fallbackBaseUrl,fallbackApi).summary);
 }
 async function resolved(c:Context,p:Connection,modelId:string) {
-  if (p.kind==="antigravity_acp") invalid();
   const models=await port(c,p);
   const pi=models.getModel(p.provider,modelId);
   const configured=p.modelId===modelId || [p.limits,p.prices].some(entries=>
@@ -185,6 +224,16 @@ async function resolved(c:Context,p:Connection,modelId:string) {
 // HostModelsContract only. Never use this projection as a route response.
 export async function resolveConnectionModel(c:Context,connectionId:string,modelId:string):Promise<HostModelResolved> {
   const p=await connection(c,connectionId);
+  if (p.kind==="antigravity_acp") {
+    const dataDir=c.owner?.dataDir ?? c.dataDir ?? denied();
+    if (!await hasConsent(dataDir,"acp-local-app",configFingerprint(acpConfig(p,dataDir)))) consentRequired();
+    const next=p.fallbackConnectionId && await connection(c,p.fallbackConnectionId);
+    const limits=p.limits?.[modelId];
+    return {provider:p.id,modelId,targetProvider:p.provider,connectionName:p.label,api:"acp",transport:"acp",
+      acp:{connectionId:p.id,rootDir:dataDir,binaryPath:p.binaryPath,maxConcurrentPrompts:p.maxConcurrentAcpPrompts ?? 2},
+      ...limits && {contextWindow:limits.contextWindow,maxTokens:limits.maxTokens,supportsImages:limits.supportsImages},
+      ...next && next.modelId && {fallback:{provider:next.id,modelId:next.modelId}}};
+  }
   const {model,auth}=await resolved(c,p,modelId);
   const next=p.fallbackConnectionId && await connection(c,p.fallbackConnectionId);
   return {...resolveModelInfo(model),provider:p.id,targetProvider:p.provider,connectionName:p.label,baseUrl:model.baseUrl,auth,
@@ -195,7 +244,7 @@ export async function preserveRefusal(c:Context,p:Connection,modelId:string,payl
   const values=secret ? Object.values(secret.type==="api_key" ? {...secret.env,key:secret.key} :
     {access:secret.access,refresh:secret.refresh,deviceId:secret.deviceId}) : [];
   const body=JSON.stringify(payload,(name,value)=>{
-    if (/(?:token|password|secret|authorization|cookie|headers|api[_-]?key|^key$|^auth$|^env$|^access$|^refresh$|credential|deviceId)/i.test(name)) return;
+    if (/(?:token|password|secret|authorization|cookie|headers|api[_-]?key|^key$|^auth$|^env$|^acp$|^access$|^refresh$|credential|deviceId)/i.test(name)) return;
     if (typeof value!=="string") return value;
     let safe=value.replace(/\b(?:Bearer|Basic)\s+\S+|\bsk-[\w-]+|\beyJ[\w-]+\.[\w.-]+/gi,"[redacted]")
       .replace(/((?:api[_-]?key|token|password|secret)\s*[:=]\s*)[^\s&,]+/gi,"$1[redacted]");
@@ -211,6 +260,10 @@ export async function refused(c:Context) {
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(c.params.reqId)) missing();
   return wire(one(await c.sql`select * from rpe_v5.rpe_connection_refusal where request_id=${c.params.reqId} limit 1`));
 }
+export function formatResult(modelId:string,text:string) {
+  const streamingTags=/^\s*<reply>\s*\S[\s\S]*<\/reply>\s*$/.test(text);
+  return {connected:true,modelId,streamingTags,replyFormat:streamingTags ? "streaming_tags" : "two_step"};
+}
 export async function testProvider(c:Context,p:Connection,format:boolean,modelId=p.modelId ?? invalid("Choose a model.")) {
   const {model,models,env}=await resolved(c,p,modelId);
   const prompt=await instruction(c,format ? "format":"connection");
@@ -223,8 +276,7 @@ export async function testProvider(c:Context,p:Connection,format:boolean,modelId
     const result=await stream.result();
     if (result.stopReason!=="stop") throw result;
     if (!output.trim()) throw new Error("No text returned");
-    const tags=/^\s*<reply>\s*\S[\s\S]*<\/reply>\s*$/.test(output);
-    return {modelId,connected:true,...format && {streamingTags:tags,replyFormat:tags ? "streaming_tags":"two_step"}};
+    return format ? formatResult(modelId,output) : {modelId,connected:true};
   } catch(e) {
     c.signal.throwIfAborted();
     const reason=classifyProviderFailure(e);

@@ -11,7 +11,6 @@ import { defineAsyncOp } from "../../supervisor";
 import { undoEditorial } from "../routes/editorial-undo";
 import { branchKey, conflict, denied, empty, id, invalid, key, label, missing, one, page, seq, shortId, slice, wire,
   type Context, type Route, type Viewer } from "../server/wire";
-import { assistantBinding, assistantSeat } from "../acp/live";
 import { opsRoute } from "./schema";
 import { readScopedFile } from "./files";
 
@@ -172,18 +171,6 @@ async function submit(c:Context,row:Record<string,any>,action:"start"|"cancel"|"
   const parent = await openSessionClient(daemon.hostInstance,session.id,BACKGROUND_CONTEXT,()=>session.scope);
   open.defer(()=>parent.close());
   const [agent] = await c.sql`select config from rpe_v5.rpe_seat_model_override where role='assistant' limit 1`;
-  const binding=await assistantBinding(c);
-  if (binding && !row.submission_id) {
-    if (action==="cancel" || action==="resume") conflict();
-    const {text,provenance}=await assistantSeat({...c,w:row.world_id,b:row.branch_id,session:session.id},binding,parent,row.purpose);
-    const id="job-"+row.job_id;
-    if (!parent.getSnapshot().rooms.some(room=>room.id===id))
-      await parent.createChannel({id,archetype:"private",members:["lead","assistant"]});
-    const room=await parent.openRoom(id);
-    open.defer(()=>room.close());
-    await room.postMessage({actorId:"assistant",text,delivery:"passive",to:"lead"});
-    return {status:"done",id:null,answer:text,provenance};
-  }
   const config = agent?.config;
   const model = config?.modelId ? {provider:config.connectionId,modelId:config.modelId} : providers.model;
   let seat = parent.getSnapshot().actors.find(a=>a.id==="assistant");
@@ -191,7 +178,7 @@ async function submit(c:Context,row:Record<string,any>,action:"start"|"cancel"|"
     const prompt = await readScopedFile(c,{path:".agents/assistant/system-prompt.md",full:true,
         ...row.world_id && {worldId:row.world_id,branchId:row.branch_id.slice(row.world_id.length+1)}});
     if (!prompt.content || prompt.off) invalid("Enable Assistant guidance to start a job.");
-    seat = await parent.ensureActor({id:"assistant",name:"Assistant",standing:true,model,systemPrompt:prompt.content});
+    seat = await parent.ensureActor({id:"assistant",role:"assistant",name:"Assistant",standing:true,model,systemPrompt:prompt.content});
   }
   if (!seat) conflict();
   const client = await parent.openChild(seat.conversationId);
@@ -220,9 +207,8 @@ async function launch(c:Context,q:Static<typeof start>) {
   } catch (e) { await catalog.deleteSession(session.id);throw e; }
   try {
     const result = await submit(c,row,"start");
-    const saved=wire(one(await c.sql`update rpe_v5.rpe_system_job set status=${result.status},submission_id=${result.id},updated_at=${Date.now()}
+    return wire(one(await c.sql`update rpe_v5.rpe_system_job set status=${result.status},submission_id=${result.id},updated_at=${Date.now()}
       where job_id=${jobId} returning *`));
-    return "answer" in result ? {...saved,answer:result.answer,provenance:result.provenance} : saved;
   } catch (e) {
     await c.sql`update rpe_v5.rpe_system_job set status='failed',updated_at=${Date.now()} where job_id=${jobId}`;
     throw e;

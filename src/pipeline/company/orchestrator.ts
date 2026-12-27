@@ -49,14 +49,10 @@ export interface RphTurnHost extends TurnHost, AsyncDisposable {
 export interface RphHostOptions extends BranchRef, TurnProgress {
   continuation?:boolean;
   trackHorizon?:(work:Promise<void>)=>void;
-  retryModel?: Model & {role:string;seatId?:string;external?:boolean};
+  retryModel?: Model & {role:string;seatId?:string};
   guidance?:(path:string)=>Promise<string>;
   studio?:{config:StudioConfig;reminder?:string|null};
   project?:TurnHost["project"];
-  external?: {
-    bound(actor:string,role?:string):boolean;
-    speak(host:RphTurnHost,actor:string,text:string,plan?:SeatRun,role?:string):Promise<{text:string;provenance:Data}>;
-  };
   daemon: RphDaemonHandle;
   context?: Context;
   model?: Model;
@@ -123,7 +119,6 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         seat.settings={...seat.settings,model,thinkingLevel:thinkingLevel ?? seat.settings.thinkingLevel,
           sampling:sampling===undefined ? seat.settings.sampling : sampling};
         seat.selected=model;
-        seat.external=false;
         seat.offline=false;
         seat.info={...seat.info,connectionId:model.provider,connectionName:model.provider,
           modelId:model.modelId,effort:seat.settings.thinkingLevel ?? undefined,fallbackConnectionId:undefined};
@@ -233,7 +228,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         if (plan && "recovery" in plan && plan.recovery) callId+="/retry/"+crypto.randomUUID();
         const parked=sessionClient===client && await claimSteers(sql,options,id,actor,callId);
         if (parked) text=JSON.stringify({input:text,steers:parked.steers});
-        const {prompt,trace,activeCanonRevs,canon}=await materialize(sql,options,actor,role,text,!!seat.external && !run.modelOverrides.has(actor),
+        const {prompt,trace,activeCanonRevs,canon}=await materialize(sql,options,actor,role,text,false,
           seat.tools,seat.toolSchema,plan,person,placeId,index,run);
         const join=(segments:typeof prompt.systemBlocks)=>segments.map(b=>b.text).join("\n\n");
         if (person) audit("cast.membrane","Compiled witnessed arrival and personal stakes.",{
@@ -241,50 +236,49 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           ...auditCharacterMembrane(prompt.blocks.map(b=>b.content).join("\n"))});
         const systemPrompt=join(prompt.systemBlocks.filter(b=>b.zone<2));
         const standing=await ensure(seat,systemPrompt,sessionClient);
-        const {external,selected,info}=seat;
+        const {selected,info}=seat;
         eventsForCall.start(info);
         signal?.throwIfAborted();
-        let reply:string,record:Data,toolPayloads:unknown[]=[],ratio=0,weightedTokens=prompt.totalEstimatedTokens;
-        if (external) {
-          run.conversations.set(actor,standing.conversationId);
-          const result=await options.external!.speak({...host,rph:{client:sessionClient,room}},actor,join([...prompt.systemBlocks.filter(b=>b.zone<2),...prompt.workingSetBlocks,...prompt.volatileBlocks]),plan,role);
+        const parent=conversationId ?? standing.conversationId;
+        const conversation=anchor==null ? {conversationId:parent} : await sessionClient.fork({conversationId:parent,entryId:anchor});
+        options.onConversation?.(conversation.conversationId);
+        run.conversations.set(actor,conversation.conversationId);
+        const child=await sessionClient.openChild(conversation.conversationId);
+        let reply:string,record:Data,toolPayloads:unknown[],ratio:number,weightedTokens:number;
+        try {
+          if (conversation.conversationId!==standing.conversationId && selected)
+            await child.configure({model:selected,thinkingLevel:standing.thinkingLevel});
+          const before=child.getSnapshot().view.entries.at(-1)?.id ?? 0;
+          const result=await submit(child,join([...prompt.workingSetBlocks,...prompt.volatileBlocks]),callId,observer,signal,runId,
+            conversation.conversationId===standing.conversationId?{client:sessionClient,actorId:actor}:undefined);
+          const current=child.getSnapshot().view.entries;
+          let first=current.length;
+          while (first && current[first-1].id>before) first--;
+          const span=current.slice(first),messages=span.flatMap(e=>e.model ?? []);
+          const usage=messages.reduce((total,m)=>{
+            if (m.role==="assistant") {
+              total.cacheRead+=m.usage.cacheRead;
+              total.input+=m.usage.input;
+              total.output+=m.usage.output;
+              total.cacheWrite+=m.usage.cacheWrite;
+              total.cost+=m.usage.cost.total;
+            }
+            return total;
+          },{input:0,output:0,cacheRead:0,cacheWrite:0,cost:0});
+          ratio=usage.cacheRead/Math.max(1,usage.cacheRead+usage.cacheWrite+usage.input);
+          const answer=messages.findLast(m=>m.role==="assistant");
+          const acp=answer?.api==="acp";
+          weightedTokens=usage.input+usage.output+usage.cacheWrite+usage.cacheRead*0.1;
+          if (acp && !weightedTokens) weightedTokens=prompt.totalEstimatedTokens;
+          toolPayloads=messages.flatMap((m):unknown[]=>m.role==="toolResult" ? [m] :
+            m.role==="assistant" ? m.content.filter(c=>c.type==="toolCall") : []);
+          if (entries && span.length) entries[actor]={entryId:String(span.at(-1)!.id),firstEntryId:String(span[0].id),
+            previousEntryId:String(before),conversationId:conversation.conversationId,activeCanonRevs};
           reply=result.text;
-          record={...result.provenance,source:"estimated"};
-        } else {
-          const parent=conversationId ?? standing.conversationId;
-          const conversation=anchor==null ? {conversationId:parent} : await sessionClient.fork({conversationId:parent,entryId:anchor});
-          options.onConversation?.(conversation.conversationId);
-          run.conversations.set(actor,conversation.conversationId);
-          const child=await sessionClient.openChild(conversation.conversationId);
-          try {
-            if (conversation.conversationId!==standing.conversationId && selected)
-              await child.configure({model:selected,thinkingLevel:standing.thinkingLevel});
-            const before=child.getSnapshot().view.entries.at(-1)?.id ?? 0;
-            const sinceStart=()=>child.getSnapshot().view.entries.filter(e=>e.id>before);
-            const result=await submit(child,join([...prompt.workingSetBlocks,...prompt.volatileBlocks]),callId,observer,signal,runId,
-              conversation.conversationId===standing.conversationId?{client:sessionClient,actorId:actor}:undefined);
-            const span=sinceStart(),messages=span.flatMap(e=>e.model ?? []);
-            const usage=messages.reduce((total,m)=>{
-              if (m.role==="assistant") {
-                total.cacheRead+=m.usage.cacheRead;
-                total.input+=m.usage.input;
-                total.output+=m.usage.output;
-                total.cacheWrite+=m.usage.cacheWrite;
-                total.cost+=m.usage.cost.total;
-              }
-              return total;
-            },{input:0,output:0,cacheRead:0,cacheWrite:0,cost:0});
-            ratio=usage.cacheRead/Math.max(1,usage.cacheRead+usage.cacheWrite+usage.input);
-            weightedTokens=usage.input+usage.output+usage.cacheWrite+usage.cacheRead*0.1;
-            toolPayloads=messages.flatMap((m):unknown[]=>m.role==="toolResult" ? [m] :
-              m.role==="assistant" ? m.content.filter(c=>c.type==="toolCall") : []);
-            if (entries && span.length) entries[actor]={entryId:String(span.at(-1)!.id),firstEntryId:String(span[0].id),
-              previousEntryId:String(before),conversationId:conversation.conversationId,activeCanonRevs};
-            reply=result.text;
-            record={connectionId:selected?.provider ?? result.provider,modelId:selected?.modelId ?? result.model,
-              transport:"direct",source:"providerBilled",usage,costUsd:usage.cost,timestamp:Date.now()};
-          } finally { run.activeInputs.delete(actor);await child.close(); }
-        }
+          record={connectionId:selected?.provider ?? result.provider,modelId:selected?.modelId ?? result.model,
+            usage,timestamp:answer?.timestamp ?? Date.now(),effort:info.effort,
+            ...acp ? {transport:"acp",source:"estimated"} : {transport:"direct",source:"providerBilled",costUsd:usage.cost}};
+        } finally { run.activeInputs.delete(actor);await child.close(); }
         if (plan) {
           run.metrics.set(actor,{zoneTokens:Object.fromEntries(prompt.breakdown.map(z=>[z.zone,z.estimatedTokens])),cacheHitRatio:ratio});
           const cause=await trace(ratio);

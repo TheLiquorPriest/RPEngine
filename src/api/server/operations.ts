@@ -8,7 +8,6 @@ import { STARTER_WORLD_MANIFESTS } from "../../blueprints";
 import { ingestionEpochRoutes } from "../routes/ingestion-epoch";
 import { importWorldRequest, systemOpsRoutes } from "../system";
 import { connectionsAcpRoutes } from "../acp";
-import { assistantBinding, askHud } from "../acp/live";
 import { hudRoutes } from "../hud";
 import { bindHandBack } from "./active-turns";
 import { studioRoutes } from "./studio";
@@ -125,10 +124,6 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
       || method==="GET" && (path.startsWith(branch+"/realities") || path.startsWith(branch+"/artifacts"))
       || path.startsWith(branch+"/blueprints/") || path===branch+"/blueprints") && viewer.principalKind==="owner" && viewer.veilPolicy==="down" && !viewer.seatId) {
     c.viewer=viewer={...viewer,seatId:(await branchPov(c)).activePovEntityId ?? undefined};
-  }
-  if (path==="/hud/assistant/ask") {
-    const binding=await assistantBinding(c);
-    if (binding) return await askHud(c,input,binding);
   }
   if (upload) return path===branch+"/media" ? uploadMedia(c,upload) : importWorldRequest(c,upload);
   const hook = services.operations?.[method + " /api/v1" + path] ??

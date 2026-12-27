@@ -11,7 +11,6 @@ import { storedSeat } from "../../minds/tiers/seat";
 import type { RecoveryRequest } from "../../pipeline/situations/recovery";
 import { abortTurn, progress, startTurn, turnsFor, type ActiveTurnState, type Recovery } from "./active-turns";
 import { projectScene, whisper } from "./scene";
-import { liveSeats } from "../acp/live";
 import { pov } from "./blueprint";
 import { getEntityHead } from "../../kernel/entities";
 import { branch as readBranch, readCut } from "../../kernel/cow/read";
@@ -382,36 +381,21 @@ async function sceneParts(c:Context,prepared:Prepared) {
   return { rawInput,channels:parsed.channels,newestInputMode:parsed.newestInputMode,cast,parts,placeId,clock:current.clock,lastTurnSeq:current.lastTurnSeq };
 }
 
-// API §11.8. Select only the saved identity. The daemon resolves credentials
-// at call time, and ACP connections remain exclusive to explicitly bound seats.
+// API §11.8, CORE §16.2. Select only the saved identity. The daemon resolves
+// credentials and checks local process consent at call time.
 export async function defaultSavedModel(sql:Context["sql"]) {
   type Choice={id:string;model:string};
   const [bound]=await sql<Choice[]>`select p.id,coalesce(a.config->>'modelId',p.profile->>'modelId') as model
     from rpe_v5.rpe_seat_model_override a join rpe_v5.rpe_connection p on p.id=a.config->>'connectionId'
-    where p.profile->>'kind'<>'antigravity_acp' and a.config->>'enabled' is distinct from 'false'
+    where a.config->>'enabled' is distinct from 'false'
       and coalesce(a.config->>'modelId',p.profile->>'modelId') is not null
     order by case a.role when 'narrator' then 1 when 'author' then 2 when 'gm' then 3 else 4 end,a.role limit 1`;
   const row=bound ?? (await sql<Choice[]>`select id,profile->>'modelId' as model from rpe_v5.rpe_connection
-    where profile->>'kind'<>'antigravity_acp' and profile->>'modelId' is not null order by id limit 1`)[0];
+    where profile->>'modelId' is not null order by id limit 1`)[0];
   if (row) return {provider:row.id,modelId:row.model};
 }
 
 type RetryModel=NonNullable<RphHostOptions["retryModel"]>;
-async function externalSeats(c:Context,retry?:RetryModel):Promise<NonNullable<RphHostOptions["external"]>> {
-  const original=await liveSeats(c);
-  if (!retry?.external) return original;
-  // liveSeats selects by role. A one-shot swap must not move the other
-  // members of the same ensemble or the player's Understudy to that app.
-  const replacement=await liveSeats(c,{action:"swap_seat_connection",seatId:retry.role,
-    replacementConnectionId:retry.provider,modelId:retry.modelId});
-  function forSeat(actor:string,role?:string) {
-    return (retry!.seatId ? actor===retry!.seatId : role===retry!.role) ? replacement:original;
-  }
-  return {
-    bound:(actor,role)=>forSeat(actor,role).bound(actor,role),
-    speak:(host,actor,text,plan,role)=>forSeat(actor,role).speak(host,actor,text,plan,role),
-  };
-}
 function blueprintExecutor(c:Context):import("../../blueprints").BlueprintExecutor {
   return {execute:(call,opts)=>c.supervisor.dispatch(executeBlueprintGuestOp,call,{...opts,signal:c.signal})};
 }
@@ -422,10 +406,10 @@ async function withHost<T>(c:Context,fn:(host:RphTurnHost)=>Promise<T>,turn?:Act
     registry.exclusive.add(c.b);
   }
   try {
-    const [external,model,studio]=await Promise.all([externalSeats(c,retryModel),providers.model ?? defaultSavedModel(c.sql),
+    const [model,studio]=await Promise.all([providers.model ?? defaultSavedModel(c.sql),
       c.sql.begin("isolation level repeatable read read only",tx=>promptConfig(tx,c))]);
     c.signal.throwIfAborted();
-    await using host=await createRphTurnHost(c.sql,{...ref(c),daemon,model,external,studio,retryModel,continuation:turn?.workflowKind==="continue",
+    await using host=await createRphTurnHost(c.sql,{...ref(c),daemon,model,studio,retryModel,continuation:turn?.workflowKind==="continue",
       trackHorizon:turn ? work=>registry.trackHorizon(c.b,turn,work) : undefined,
       flightLog:c.owner!.flightLog,...turn && progress(c,turn),
       async guidance(path) {
@@ -577,16 +561,16 @@ async function retryChoice(c:Context,q:Static<typeof recover>,saved:Saved):Promi
   if (persist && !q.modelId) invalid("Choose a model for this retry.");
   const provider=connection ?? prior?.connectionId ?? c.owner!.providers.model?.provider ??
     (await defaultSavedModel(c.sql))?.provider ?? invalid();
-  const [row]=await c.sql`select profile->>'modelId' model,profile->>'kind' kind from rpe_v5.rpe_connection
+  const [row]=await c.sql`select profile->>'modelId' model from rpe_v5.rpe_connection
     where id=${provider} limit 1`;
   const modelId=q.modelId ?? row?.model;
   const selected=row ? {provider,modelId} : c.owner!.providers.retryModel({
     action:"switch_model_retry",replacementConnectionId:provider,modelId});
-  if (!selected?.modelId?.trim() || row?.kind==="antigravity_acp" && row.model!==selected.modelId) invalid();
+  if (!selected?.modelId?.trim()) invalid();
   const seatId=prior?.seatId ?? (q.seatId && actorIdOf(q.seatId));
   const role=prior?.role ?? (seatId?.startsWith("character:") ? "character" :
     seatId==="lead" ? "author" : seatId==="gm" || saved?.workflowKind==="ruling" ? "gm" : "narrator");
-  return {saved,persist,model:{...selected,role,seatId,external:row?.kind==="antigravity_acp"}};
+  return {saved,persist,model:{...selected,role,seatId}};
 }
 
 async function resume(c:Context,host:RphTurnHost,turn:ActiveTurnState,q:RecoveryRequest,retry?:Retry) {

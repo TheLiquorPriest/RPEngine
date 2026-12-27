@@ -28,7 +28,6 @@ export async function resolveSeat(sql:Sql,options:RphHostOptions,actor:string,pe
   const seat=identity(actor,person),role=seat.role as keyof typeof roles;
   const override=options.retryModel;
   const retry=override && (!override.seatId ? override.role===role : override.seatId===actor) ? override : undefined;
-  const external=options.external?.bound(actor,role) && (!retry || retry.external);
   const read=options.guidance ?? ((path:string)=>Bun.file(resolve(import.meta.dir,"../../../guidance",path)).text());
   const [rows,agentText,doc]=await Promise.all([
     sql`select a.config,p.id,p.profile->>'modelId' model,p.profile->>'label' label,
@@ -73,8 +72,7 @@ export async function resolveSeat(sql:Sql,options:RphHostOptions,actor:string,pe
     fallbackConnectionId:(useBinding ? binding.fallback_connection_id : binding.default_fallback) ?? undefined,
     effort:thinkingLevel ?? undefined};
   const disabled=config?.enabled===false;
-  const settings:Actor={id:actor,role,name:info.displayName,standing:true,model:external || disabled ? null : selected ?? null,
+  const settings:Actor={id:actor,role,name:info.displayName,standing:true,model:disabled ? null : selected ?? null,
     thinkingLevel,sampling:config?.sampling ?? defaults.sampling ?? null,limits:config?.limits ?? defaults.limits ?? null,tools};
-  return {actor,role,person,selected,external,info,settings,disabled,
-    offline:!external && !selected,tools,toolSchema};
+  return {actor,role,person,selected,info,settings,disabled,offline:!selected,tools,toolSchema};
 }

@@ -6,7 +6,7 @@ import { arr, bool, compile, int, lit, map, num, oneOf, unknown, obj, opt, str, 
 import { createSession } from "@earendil-works/pi-durable";
 import { MuxArtifactDocFamily, MuxArtifactPartDocFamily } from "pi-multiplex";
 import { openPostgresStorage, openSessionClient, seatId, type RphDaemonHandle, type RphDaemonOptions } from "rp-harness";
-import type { HostToolCall,HostToolSpec } from "rp-harness/contracts";
+import type { HostToolCall,HostToolSpec,JsonObject } from "rp-harness/contracts";
 import { horizonTierSchema, offscreenSpecSchema, type SeatRole } from "../../kernel/types";
 import { deskOwner, readPrivateDeskDoc, writePrivateDeskDoc } from "../../minds/desk";
 import { growthField, proposeTier3Growth, raiseCastObjection } from "../../minds/growth";
@@ -36,10 +36,12 @@ import { apiActor, apiTerminal, execute, routes } from "./operations";
 import { branch, change, checkId, denied, head, id, invalid, label, missing, ref, seq, shortId, world, type Context } from "./wire";
 import type { Providers } from "./providers";
 
-type RoleProjection = { readonly description?: string; readonly inputSchema: Record<string, unknown> };
-type ProjectedHostToolSpec = HostToolSpec & { readonly roleProjections?: Readonly<Record<string, RoleProjection>> };
+type ProjectionInput = { readonly description?: string; readonly inputSchema: Record<string, unknown> };
+type RoleProjection = { readonly description?: string; readonly inputSchema: JsonObject };
 
-function projectedSpec(spec:Omit<HostToolSpec,"inputSchema">,roleProjections:Record<string,RoleProjection>):ProjectedHostToolSpec {
+function projectedSpec(spec:Omit<HostToolSpec,"inputSchema">,projections:Record<string,ProjectionInput>):HostToolSpec {
+  const roleProjections:Record<string,RoleProjection>=Object.fromEntries(Object.entries(projections).map(([role,p])=>
+    [role,{...p,inputSchema:JSON.parse(JSON.stringify(p.inputSchema)) as JsonObject}]));
   const inputSchema=sessionSchema(Object.values(roleProjections).map(p=>p.inputSchema));
   return {...spec,inputSchema:JSON.parse(JSON.stringify(inputSchema)),roleProjections};
 }
@@ -197,7 +199,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     return routes.find(r=>r.path===(suffix.startsWith(world) ? suffix : branch+suffix) && r.method===method) ?? missing();
   }
   const briefs=new WeakMap<object,Map<string,{revision:number;beats:string[];brief:unknown;attach:unknown}>>();
-  const definitions:ProjectedHostToolSpec[]=[];
+  const definitions:HostToolSpec[]=[];
   for (const name of [...Object.keys(paths),...Object.keys(custom)]) {
     const text=await Bun.file(join(providers.workspace,".tools",name+".md")).text();
     const doc=Bun.YAML.parse(text.split("---")[1]) as { description:string;arguments?:Record<string,string> };
@@ -218,7 +220,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       definitions.push(spec);
       continue;
     }
-    const projections:Record<string,RoleProjection>={};
+    const projections:Record<string,ProjectionInput>={};
     for (const [slug,role] of Object.entries(roles)) {
       const seat=SEAT_EPISTEMIC_MATRIX[role];
       if (!seat.tools.includes(name)) continue;
@@ -267,7 +269,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     const specs=[...definitions];
     if (worldId && branchId && branchId.startsWith(worldId+":") && (!system || session.scope.spoilerScope!=="down")) {
       const project=await catalog(worldId,branchId,!only || only.startsWith("bp."));
-      const combined=new Map<string,{spec:Omit<HostToolSpec,"inputSchema">;projections:Record<string,RoleProjection>}>();
+      const combined=new Map<string,{spec:Omit<HostToolSpec,"inputSchema">;projections:Record<string,ProjectionInput>}>();
       for (const [slug,role] of Object.entries(roles)) {
         if (system && role!=="Assistant") continue;
         for (const [name,a] of project(role)) {
@@ -285,7 +287,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       if (!only) {
         const assistant=combined.get("wiki.upsert_article")?.projections.assistant ?? denied();
         const index=specs.findIndex(s=>s.name==="wiki_edit");
-        const wiki=specs[index],projections:Record<string,RoleProjection>={assistant};
+        const wiki=specs[index],projections:Record<string,ProjectionInput>={assistant};
         if (!system) for (const [slug,role] of Object.entries(roles)) {
           if (role!=="Assistant" && SEAT_EPISTEMIC_MATRIX[role].tools.includes(wiki.name))
             projections[slug]={description:wiki.description,inputSchema:wiki.inputSchema};

@@ -14,7 +14,6 @@ import { runV53StartupHygiene } from "../../kernel/ddl/hygiene-v53";
 import { ensureRpeV5Schema, RPE_SCHEMA_VERSION } from "../../kernel/ddl";
 import { KernelSupervisor } from "../../supervisor";
 import { ensureAcpSchema, resolveConnectionModel } from "../acp";
-import { closeAcp } from "../acp/driver";
 import { cancelSignIns } from "../acp/signin";
 import { ensureSystemOpsSchema, provisionBranchSessions } from "../system";
 import { commandOwner, syncGrants } from "./control";
@@ -222,13 +221,15 @@ async function savedModelList(daemon:RphDaemonHandle,selected:{provider:string;m
       if (prior && (prior.provider!==selected.provider || prior.modelId!==selected.modelId)) choices.push(prior);
     } finally { await reader.close(BACKGROUND_CONTEXT); }
   }
-  const rows=await sql`select id,profile->>'provider' as target,profile->>'label' as label,profile->>'api' as api
-    from rpe_v5.rpe_connection where id=any(${choices.map(m=>m.provider)}::text[])
-      and profile->>'kind'<>'antigravity_acp' limit 2`;
+  const rows=await sql`select id,profile->>'provider' as target,profile->>'label' as label,
+    profile->>'api' as api,profile->>'kind' as kind
+    from rpe_v5.rpe_connection where id=any(${choices.map(m=>m.provider)}::text[]) limit 2`;
   const models:HostModelInfo[]=[];
   for (const {provider,modelId} of choices) {
     const row=rows.find(r=>r.id===provider);
-    if (row) models.push({provider,modelId,targetProvider:row.target,connectionName:row.label,api:row.api ?? undefined});
+    if (row) models.push({provider,modelId,targetProvider:row.target,connectionName:row.label,
+      api:row.kind==="antigravity_acp" ? "acp" : row.api ?? undefined,
+      transport:row.kind==="antigravity_acp" ? "acp" : undefined});
   }
   return models;
 }
@@ -264,7 +265,7 @@ async function startRuntime(options:RpeV5Options) {
     const stop = http?.stop(!drain);
     if (drain) void stop?.catch(log);
     await remote?.[Symbol.asyncDispose]().catch(log);
-    if (rph) { cancelSignIns(rph); await closeAcp(rph).catch(log); await drainTurns(rph); }
+    if (rph) { cancelSignIns(rph); await drainTurns(rph); }
     try { await bridge?.close(); } finally {
       try { if (!drain) await stop; } finally {
         try { await kernel?.close(); } finally {
