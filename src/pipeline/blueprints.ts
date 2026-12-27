@@ -5,7 +5,7 @@ import { parseFrontmatter } from "rp-harness";
 import { castText } from "../guidance/world";
 import { resolveArtifact, shipped } from "../guidance/artifacts";
 import { BlueprintWorkerPool } from "../supervisor";
-import { briefSlots, packV54, type PackV54Declarations, runBlueprintHooks, type BlueprintExecutor,
+import { briefSlots, packV54, type PackV54Declarations, type PackStudioBindings, runBlueprintHooks, type BlueprintExecutor,
   type BlueprintEvent, type BlueprintMount, type HookInvocation, type BlueprintBudgetFault } from "../blueprints";
 import { witnessedPacks } from "../blueprints/sdk/query";
 import { lookupPath } from "../blueprints/forge/validate";
@@ -92,7 +92,7 @@ export async function scheduledEvents(tx:TransactionSql,c:Cut,mounts:BlueprintMo
         ${timed ? tx`max(t.due)` : tx`null::float8`} due
       from (${source}) p ${timed ? tx`cross join lateral (${scheduleTimes(tx,s,start,end)}) t` : tx``}
       where ${id} is not null and ${statuses(tx,s)}
-        ${timed ? tx`and t.due is not null` : tx``}
+        ${timed && (cadence !== "hourly" || !crossedHour) ? tx`and t.due is not null` : tx``}
         ${selector==="target" ? tx`and exists (select from (${effective(tx,c)}) e where e.entity_id=p.target_entity_id
           and not e.deleted and e.alive_or_intact)` : tx``}
         ${offstage ? tx`and exists (select from (${effective(tx,c)}) e where e.entity_id=p.owner_entity_id
@@ -278,17 +278,45 @@ type Projector=NonNullable<PackV54Declarations["actorBriefProjectors"]>[number];
 type MaterialRow={blueprint_id:string;table_id:string;record_id:string;body:Detail;status_key:string;owner_entity_id:string;
   projector:Projector;ordinal:number};
 type DockMount={blueprint_id:string;workspace:string;v54?:import("../blueprints").BlueprintBundle["v54"]};
+// UX §14.1. Favorites and preset order must not change which title wins.
+export function resolveWorkspaceTitles(mounts:{blueprintId:string;studioBindings?:PackStudioBindings}[]) {
+  const overrides=mounts.flatMap(({blueprintId,studioBindings})=>{
+    const override=studioBindings?.workspaceTitleOverride;
+    return override ? [{blueprintId,...override}] : [];
+  }).sort((a,b)=>b.priority-a.priority || a.blueprintId.localeCompare(b.blueprintId));
+  const titles=new Map<string,string>();
+  for (const {targetWorkspaceAppId:id,title} of overrides) if (!titles.has(id)) titles.set(id,title);
+  return titles;
+}
 function dockBindings(mounts:DockMount[]) {
-  const badges=new Set<string>(),titles=new Map<string,{title:string;priority:number}>();
-  for (const mount of mounts) {
-    const studio=packV54(mount).studioBindings;
-    badges.add(studio?.quickDockTile?.workspaceAppId ?? mount.workspace);
-    const override=studio?.workspaceTitleOverride;
-    if (override && (!titles.has(override.targetWorkspaceAppId) || titles.get(override.targetWorkspaceAppId)!.priority<override.priority)) {
-      titles.set(override.targetWorkspaceAppId,override);
-    }
+  const sources=mounts.map(m=>({blueprintId:m.blueprint_id,workspace:m.workspace,...packV54(m)}));
+  const titles=resolveWorkspaceTitles(sources),badges=new Set<string>();
+  type Tile=NonNullable<PackStudioBindings["quickDockTile"]> & {blueprintId:string;workspaceAppId:string};
+  const tiles=new Map<string,Tile>();
+  for (const {blueprintId,workspace,studioBindings} of sources) {
+    const tile=studioBindings?.quickDockTile,workspaceAppId=tile?.workspaceAppId ?? workspace;
+    badges.add(workspaceAppId);
+    const prior=tiles.get(workspaceAppId);
+    if (tile && (!prior || tile.order<prior.order))
+      tiles.set(workspaceAppId,{...tile,blueprintId,workspaceAppId,title:titles.get(workspaceAppId) ?? tile.title});
   }
-  return {badges:[...badges].sort(),workspaceTitles:Object.fromEntries([...titles].map(([k,v])=>[k,v.title]))};
+  const date=sources.find(m=>m.studioBindings?.sceneHeaderSlots?.storyDate) ??
+    sources.find(m=>m.actorBriefProjectors?.some(p=>p.slot===briefSlots.story_date));
+  const sky=sources.find(m=>m.studioBindings?.sceneHeaderSlots?.weather) ??
+    sources.find(m=>m.actorBriefProjectors?.some(p=>p.slot===briefSlots.weather));
+  const dial=date?.studioBindings?.sceneHeaderSlots?.storyDate,forecast=sky?.studioBindings?.sceneHeaderSlots?.weather;
+  const projected=(key:string)=>(p:Projector)=>p.slot===key || p.customSlotKey===key;
+  const calendar=date?.actorBriefProjectors?.find(projected(dial?.projectorSlot ?? briefSlots.story_date));
+  const climate=sky?.actorBriefProjectors?.find(projected(forecast?.projectorSlot ?? briefSlots.weather));
+  const sceneHeaderSlots={
+    storyDate:date && {blueprintId:date.blueprintId,label:dial?.label ?? calendar?.label ?? "Local date",
+      timeLabel:dial?.timeLabel ?? "Time",tableId:dial?.tableId ?? calendar?.tableId ?? date.clockBoundaryDriver?.calendarTableId,
+      projectorSlot:dial?.projectorSlot ?? briefSlots.story_date},
+    weather:sky && {blueprintId:sky.blueprintId,label:forecast?.label ?? climate?.label ?? "Sky",
+      projectorSlot:forecast?.projectorSlot ?? briefSlots.weather},
+  };
+  return {badges:[...badges].sort(),workspaceTitles:Object.fromEntries(titles),sceneHeaderSlots,
+    quickDockTiles:[...tiles.values()].sort((a,b)=>a.order-b.order)};
 }
 // Both the single-query dock and a paged historical cut use the same projector
 // predicate. Each declaration has its own ordinal in the keyset.

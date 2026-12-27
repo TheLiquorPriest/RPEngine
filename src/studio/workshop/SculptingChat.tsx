@@ -71,7 +71,7 @@ function Conversation({ catalog, sessionId: id, drafts, scope }: Binding & { sco
       const parent = await catalog.openSession(id);
       try {
         const model = agent.connectionId && agent.modelId ? { provider: agent.connectionId, modelId: agent.modelId } : undefined;
-        await parent.ensureActor({ id: role, name, standing: true, systemPrompt: file.content, model });
+        await parent.ensureActor({ id: role, role, name, standing: true, systemPrompt: file.content, model });
       } finally {
         await parent.close();
       }

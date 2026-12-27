@@ -86,7 +86,6 @@ async function importConnections(tx:TransactionSql,dataDir:string,models:Record<
   });
   const [fallback] = await tx<{id:string;model:string|null;effort:string|null}[]>`
     select id,profile->>'modelId' model,profile->>'effort' effort from rpe_v5.rpe_connection
-    where profile->>'kind' is distinct from 'antigravity_acp'
     order by case when id=${preferred?.id ?? null} then 0 else 1 end,id limit 1`;
   const bind = (config:Choice):Binding|undefined=>{
     const ref = config.connectionId || config.connection;

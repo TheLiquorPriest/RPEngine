@@ -3,6 +3,8 @@
 import { arr, bool, int, nullable, obj, oneOf, opt, str, union, type Static } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT, CatalogContract, createPostgresPool } from "rp-harness";
 import { resolveConnectionModel } from "../acp/models";
+import { acpConfig, connection } from "../acp/connections";
+import { consent } from "../acp/store";
 import { executeBlueprintGuestOp } from "../../blueprints";
 import { branch as readBranch, readCut, lineage, json, type Cut, type Database } from "../../kernel/cow/read";
 import { compileLinearRegex, initLinearRegexWasm, replaceLinearRegex } from "rp-harness/helpers";
@@ -32,17 +34,18 @@ const submission=union([
 // Only the owner process resolves the application's revision-fenced secrets.
 async function resolveModels(c:Context,epochOnly=false):Promise<Bindings|undefined> {
   const {providers}=c.owner!;
-  const rows=await c.sql`SELECT a.role,p.id,p.revision,coalesce(a.config->>'modelId',p.profile->>'modelId') AS model
+  const rows=await c.sql`SELECT a.role,p.id,p.revision,coalesce(a.config->>'modelId',p.profile->>'modelId') AS model,
+      coalesce(a.config->>'effort',a.config->>'thinkingLevel',p.profile->>'effort') AS effort
     FROM rpe_v5.rpe_seat_model_override a JOIN rpe_v5.rpe_connection p ON p.id=a.config->>'connectionId'
     WHERE a.role IN ('character','corpus-excavator','workshop-architect','assistant','default')
-      AND a.config->>'enabled' IS DISTINCT FROM 'false' AND p.profile->>'kind'<>'antigravity_acp'
+      AND a.config->>'enabled' IS DISTINCT FROM 'false'
       AND coalesce(a.config->>'modelId',p.profile->>'modelId') IS NOT NULL LIMIT 5`;
   const pick=(...roles:string[])=>roles.map(role=>rows.find(r=>r.role===role)).find(Boolean);
   const shared=pick("workshop-architect","assistant","default");
   const choice=pick("corpus-excavator") ?? shared ?? pick("character");
   const {workspace,model:target}=providers;
-  const active=choice ?? (target && (await c.sql`SELECT id,revision,${target.modelId}::text AS model
-    FROM rpe_v5.rpe_connection WHERE id=${target.provider} AND profile->>'kind'<>'antigravity_acp' LIMIT 1`)[0]);
+  const active=choice ?? (target && (await c.sql`SELECT id,revision,${target.modelId}::text AS model,profile->>'effort' AS effort
+    FROM rpe_v5.rpe_connection WHERE id=${target.provider} LIMIT 1`)[0]);
   if (!active && target) {
     const resolved=await providers.hostModels.resolve({...target,sessionId:(await readBranch(c.sql,ref(c))).rphSessionId,
       scope:ref(c)},BACKGROUND_CONTEXT);
@@ -52,14 +55,36 @@ async function resolveModels(c:Context,epochOnly=false):Promise<Bindings|undefin
       return {workspace,character,excavator:epochOnly ? undefined:character};
     }
   }
-  const fallback=active ?? (await c.sql`SELECT id,revision,profile->>'modelId' AS model FROM rpe_v5.rpe_connection
-    WHERE profile->>'kind'<>'antigravity_acp' AND profile->>'modelId' IS NOT NULL ORDER BY id LIMIT 1`)[0];
+  const fallback=active ?? (await c.sql`SELECT id,revision,profile->>'modelId' AS model,profile->>'effort' AS effort
+    FROM rpe_v5.rpe_connection WHERE profile->>'modelId' IS NOT NULL ORDER BY id LIMIT 1`)[0];
   if (!fallback) return;
   const person=pick("character") ?? shared ?? fallback;
-  const bind=async (r:typeof fallback)=>({revision:r.revision,resolved:await resolveConnectionModel(c,r.id,r.model)});
+  const bind=async (r:typeof fallback)=>{
+    const resolved=await resolveConnectionModel(c,r.id,r.model);
+    return {revision:r.revision,resolved:resolved.acp && r.effort ? {...resolved,thinkingLevel:r.effort} : resolved};
+  };
   const character=await bind(person);
-  const excavator=epochOnly ? undefined:person.id===fallback.id && person.model===fallback.model ? character:await bind(fallback);
+  const same=person.id===fallback.id && person.model===fallback.model && person.effort===fallback.effort;
+  const excavator=epochOnly ? undefined:same ? character:await bind(fallback);
   return {workspace,character,excavator};
+}
+// Keep the owner's live grant through dispatch. Only its exact fingerprint
+// crosses IPC, and a CLI revocation cancels even a detached cast job.
+async function withModelConsent<T>(c:Context,models:Bindings|undefined,signal:AbortSignal|undefined,
+  dispatch:(signal?:AbortSignal)=>Promise<T>) {
+  using grants=new DisposableStack();
+  const signals=signal ? [signal] : [];
+  for (const seat of new Set([models?.character,models?.excavator])) {
+    const acp=seat?.resolved.acp;
+    if (!seat || !acp) continue;
+    const profile=await connection(c,acp.connectionId),dir=c.owner!.dataDir;
+    if (profile.revision!==seat.revision || acp.rootDir!==dir) conflict();
+    const config=acpConfig(profile,dir);
+    const grant=grants.use(await consent(dir,"acp-local-app",config));
+    signals.push(grant.gate.require(config));
+    seat.acpFingerprint=grant.fingerprint;
+  }
+  return await dispatch(signals.length ? AbortSignal.any(signals) : undefined);
 }
 async function bound(c:Context,jobId:string) {
   const j=await new Review(c.w,jobId).get(c.sql);
@@ -69,7 +94,8 @@ async function bound(c:Context,jobId:string) {
 async function run(c:Context,request:Static<typeof ingestionOp.inputSchema>["request"]) {
   const models=request.action==="create" ? request.useDeterministicOnly ? undefined:await resolveModels(c):
     await bound(c,request.jobId);
-  return c.supervisor.dispatch(ingestionOp,{...worker(c),models,request},options(c));
+  return withModelConsent(c,models,c.signal,signal=>
+    c.supervisor.dispatch(ingestionOp,{...worker(c),models,request},{actorKey:c.b,signal}));
 }
 async function preview(c:Context,config:Static<typeof epochConfig>) {
   const models=config.useDeterministicOnly ? undefined:await resolveModels(c,true);
@@ -358,13 +384,13 @@ async function crystallizeAll(c: Context, ask: CrystalAsk) {
   if (jobId && generation != null) {
     // The request may close immediately after admission. Continue under the
     // supervisor, checking the persisted generation between paid calls.
-    async function processCast() {
+    async function processCast(signal?:AbortSignal) {
       for (;;) {
-        const step = await c.supervisor.dispatch(crystallizeCastOp,{ ...args, jobId, generation },{actorKey:c.b});
+        const step = await c.supervisor.dispatch(crystallizeCastOp,{ ...args, jobId, generation },{actorKey:c.b,signal});
         if (!("more" in step) || !step.more) return;
       }
     }
-    void processCast().catch(async () => {
+    void withModelConsent(c,args.models,c.owner!.lifetimeSignal,processCast).catch(async () => {
       await c.sql`UPDATE rpe_v5.rpe_ingestion_job SET status='paused',pause_reason='interrupted',updated_at=${Date.now()}
         WHERE job_id=${jobId} AND generation=${generation} AND status='running'`;
     }).catch(() => console.error("Could not record the interrupted cast job."));

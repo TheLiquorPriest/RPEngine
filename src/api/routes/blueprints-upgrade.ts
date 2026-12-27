@@ -11,7 +11,8 @@ import { ALL_FIRST_PARTY_BLUEPRINTS, FIRST_PARTY_BLUEPRINT_MAP, STARTER_WORLD_MA
   mountBlueprintOp, mountFirstPartyOp, firstPartyUpgradeAvailable, firstPartyOrder, upgradeFirstParty, mountFirstParty,
   executeBlueprintGuestOp, validateBlueprintOp, blueprintSandboxOp, previewBlueprintEvolutionOp,
   commitBlueprintEvolutionOp, draftBlueprintChangeOp, seedBlueprintFromFrictionOp, type BlueprintBundle, type BlueprintMount,
-  type BlueprintConfig } from "../../blueprints";
+  type BlueprintConfig, type PackStudioBindings } from "../../blueprints";
+import { resolveWorkspaceTitles } from "../../pipeline/blueprints";
 import { declarationsAt } from "../../blueprints/sdk/store";
 import { overlayPage } from "../../blueprints/sdk/overlays";
 import { VIEWS_V3_BY_BLUEPRINT } from "../../blueprints/packs/views-v3-registry";
@@ -46,7 +47,7 @@ function card(b:BlueprintBundle,m?:BlueprintMount,archetypes=b.archetypes,favori
   const approvalPolicy=Object.fromEntries(b.verbs.map(v=>[v.name,m?.verbApprovalPolicies[v.name] ?? v.approvalPolicy]));
   return {blueprintId:b.id,semver:b.semver,title:b.title,summary:b.description,description:b.description,
     upgradeAvailable:firstPartyUpgradeAvailable(m),latestSemver:FIRST_PARTY_BLUEPRINT_MAP.get(b.id)?.semver ?? b.semver,
-    ...workspaceIdentity(b.id,b),mapOverlayProjections:b.mapOverlayProjections,
+    ...workspaceIdentity(b.id,b),mapOverlayProjections:b.mapOverlayProjections,v54:b.v54,
     favoritePinned,dependencies:b.dependencies,extendsWorkspace:b.extendsWorkspace,source:JSON.stringify(b),mounted:!!m?.bundle,enabled:m?.enabled ?? false,
     granularity:m?.granularity ?? b.defaultGranularity,ruleBindingPolicy:m?.ruleBindingPolicy ?? b.defaultRuleBindingPolicy,
     approvalPolicy,verbApprovalPolicies:approvalPolicy,pausedHooks,pausedVerbs,hookHealth:pausedHooks.length ? "paused" : "healthy",
@@ -170,6 +171,7 @@ function membrane(c:Context,entityId?:string):ViewerMembrane {
     : {veilState:"open",audiences:["pov_actor","gm_steward","author_horizon","workshop_architect"],povEntityId:entityId};
 }
 type Summary={suiteId?:string;workspaceAppId?:string;blueprintId:string;specId:string;title:string;slot:ViewSpecV2HostSlot;
+  quickDockTile?:PackStudioBindings["quickDockTile"];
   archetype?:string;favoritePinned:boolean;extension:boolean;named:boolean;target?:string;
   readOnlyMode?:"strip_with_fallback"|"omit_panel";readOnlyCopy?:string};
 async function viewEntity(c:Context,cut:Cut,requested?:string) {
@@ -182,15 +184,19 @@ async function panels(c:Context,cut:Cut,viewer:ViewerMembrane,specId?:string,blu
   const {sql}=c;
   const audience=viewer.audiences;
   // Never transfer guest code, full bundles or panel bodies for rail discovery.
-  const rows=await sql<Summary[]>`with mounts as materialized (
-    select blueprint_id,m.bundle_jsonb->>'suiteId' suite,m.bundle_jsonb->>'workspaceAppId' app, p."viewSpecs" specs,p."extendsWorkspace" ext
+  type Override={blueprintId:string;studioBindings:Pick<PackStudioBindings,"workspaceTitleOverride">};
+  const [{rows,overrides}]=await sql<{rows:Summary[];overrides:Override[]|null}[]>`with mounts as materialized (
+    select blueprint_id,m.bundle_jsonb->>'suiteId' suite,m.bundle_jsonb->>'workspaceAppId' app,
+      m.bundle_jsonb->'v54'->'studioBindings' studio,p."viewSpecs" specs,p."extendsWorkspace" ext
     from (${blueprintRows(sql,cut,"mount",{blueprintId})}) m
     cross join lateral jsonb_to_record(m.bundle_jsonb) p("viewSpecs" jsonb,"extendsWorkspace" jsonb)
     where enabled and granularity<>'off' and bundle_jsonb is not null
-  ) select m.suite as "suiteId",m.app as "workspaceAppId",m.blueprint_id as "blueprintId",v->>'specId' as "specId",v->>'hostSlot' as slot,
+  ), visible as (
+    select m.suite as "suiteId",m.app as "workspaceAppId",m.blueprint_id as "blueprintId",v->>'specId' as "specId",v->>'hostSlot' as slot,
     v->>'title' as title,v#>>'{workspace,archetype}' as archetype,v ? 'queries' as named,
     coalesce(v#>>'{extendsWorkspace,target}',m.ext->>'target') as target,coalesce(s.value='true'::jsonb,false) as "favoritePinned",
-    ${specId ? sql`v->>'readOnlyMode' as "readOnlyMode",v->>'readOnlyCopy' as "readOnlyCopy",` : sql``}
+    ${specId ? sql`v->>'readOnlyMode' as "readOnlyMode",v->>'readOnlyCopy' as "readOnlyCopy",` :
+      sql`m.studio->'quickDockTile' as "quickDockTile",`}
     case when v ? 'partialAudienceStrip' then v ? 'extendsWorkspace' and v#>>'{extendsWorkspace,target}'<>'kernel:atlas'
     else (m.ext is not null and (not starts_with(m.ext->>'target','kernel:') or exists (
       select from jsonb_array_elements(coalesce(m.ext->'subTabs','[]') || coalesce(m.ext->'detailSections','[]')) t
@@ -203,19 +209,25 @@ async function panels(c:Context,cut:Cut,viewer:ViewerMembrane,specId?:string,blu
     where v->'audiences' ?| ${[...audience]}::text[]
       ${viewer.veilState==="down" ? sql`and v->>'hostSlot'<>'gm.desk.panel'` : sql``}
       ${specId ? sql`and v->>'specId'=${specId}` : sql``}
-    order by "favoritePinned" desc,array_position(array(select jsonb_array_elements_text(preset.value->'recommendedStarterWorkspaceOrder')),m.app),m.blueprint_id,i limit ${specId ? 2 : 201}`;
-  return rows.map(row=>({...row,...workspaceIdentity(row.blueprintId,row)}));
+    order by "favoritePinned" desc,array_position(array(select jsonb_array_elements_text(preset.value->'recommendedStarterWorkspaceOrder')),m.app),m.blueprint_id,i limit ${specId ? 2 : 201}
+  ) select coalesce(jsonb_agg(v),'[]') as rows,${specId ? sql`null` : sql`(
+    select jsonb_agg(o) from (select blueprint_id as "blueprintId",
+      jsonb_build_object('workspaceTitleOverride',studio->'workspaceTitleOverride') as "studioBindings"
+      from mounts where studio ? 'workspaceTitleOverride' limit 201) o)`} as overrides from visible v limit 1`;
+  if (overrides && overrides.length>200) invalid("Choose fewer active Blueprints.");
+  return {rows:rows.map(row=>({...row,...workspaceIdentity(row.blueprintId,row)})),titles:resolveWorkspaceTitles(overrides ?? [])};
 }
 
 async function manifest(c:Context,q:Static<typeof manifestAsk>) {
   const h=await head(c,q),{cut}=h,{sql}=c,s=scope(c,h);
   const viewer=membrane(c,restricted(c) ? await viewEntity(c,cut) : undefined);
-  const [rows,counts]=await Promise.all([panels(c,cut,viewer),!restricted(c) ?
+  const [{rows,titles},counts]=await Promise.all([panels(c,cut,viewer),!restricted(c) ?
     sql`with ${lineage(sql,s,requireOwner(s),h.at)}
       select coalesce(sum(n),0)::int n from (${reviewCounts(sql,s)}) reviewed` : undefined]);
   const slot="world.systems.workspace";
   type Rail=Pick<Summary,"blueprintId"|"title"|"specId"|"archetype"|"favoritePinned"|"suiteId"|"workspaceAppId"> &
-    {specIds:string[];specs:{specId:string;title:string}[];extensions?:string[]};
+    {specIds:string[];specs:{specId:string;title:string}[];extensions?:string[];
+      quickDockTile?:{coreRoute?:string;order:number;title:string}};
   const rail=new Map<string,Rail>();
   const hostSlotSpecs:Record<string,{specId:string;blueprintId?:string}[]>=
     Object.fromEntries(VIEW_SPEC_V2_HOST_SLOTS.map(key=>[key,[]]));
@@ -246,26 +258,46 @@ async function manifest(c:Context,q:Static<typeof manifestAsk>) {
   const start=q.cursor ? rows.findIndex(r=>key(r)===q.cursor)+1 : 0;
   if (q.cursor && !start) invalid("Refresh the list of views.");
   const clocks={asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq,realityId:cut.realityId};
-  const result=(nextCursor?:string)=>({...clocks,...counts && {needsPublicReviewCount:Number(counts[0].n)},worldSystemsRail:[...rail.values()],hostSlotSpecs,nextCursor});
+  const allTitles=Object.fromEntries(titles);
+  let workspaceTitles:Record<string,string>=allTitles;
+  const result=(nextCursor?:string)=>({...clocks,...counts && {needsPublicReviewCount:Number(counts[0].n)},
+    worldSystemsRail:[...rail.values()],workspaceTitles,hostSlotSpecs,nextCursor});
   const bytes=(v:unknown)=>Buffer.byteLength(JSON.stringify(v));
   let used=bytes(result())+24;
+  let lastKey:string|undefined;
   for (let i=start;i<rows.length;i++) {
-    const {slot:keyName,blueprintId,specId,title,archetype,favoritePinned,extension}=rows[i];
+    const {slot:keyName,blueprintId,specId,title,archetype,favoritePinned,extension,quickDockTile:tile}=rows[i];
     if (keyName===slot && extension) continue;
     const summary={specId,...(duplicate.has(specId) && {blueprintId})};
+    const workspaceAppId=rows[i].workspaceAppId ?? tile?.workspaceAppId ?? (tile ? blueprintId : undefined);
+    const override=workspaceAppId && titles.get(workspaceAppId);
     const old=rail.get(blueprintId),guests=new Set([...contributors.get(blueprintId) ?? [],...contributors.get(rows[i].workspaceAppId ?? "") ?? []]);
     const item=keyName!==slot ? undefined : old ?
       {...old,specIds:[...old.specIds,specId],specs:[...old.specs,{specId,title}]} :
-      {blueprintId,suiteId:rows[i].suiteId,workspaceAppId:rows[i].workspaceAppId,specId,title,specIds:[specId],specs:[{specId,title}],archetype,favoritePinned,...(guests.size>0 && {extensions:[...guests]})};
-    const size=bytes(summary)+1+(item ? bytes(item)-(old ? bytes(old) : 0)+1 : 0);
-    if (used+size+bytes(key(rows[i]))>=3072) {
-      if (i===start) invalid("Shorten this view’s title in Blueprint Forge.");
-      return result(key(rows[i-1]));
+      {blueprintId,suiteId:rows[i].suiteId,workspaceAppId,specId,title,specIds:[specId],specs:[{specId,title}],archetype,favoritePinned,
+        ...tile && {quickDockTile:{coreRoute:tile.coreRoute,order:tile.order,title:titles.get(tile.workspaceAppId ?? workspaceAppId!) ?? tile.title}},
+        ...(guests.size>0 && {extensions:[...guests]})};
+    // Normally send all titles. If they crowd out the first record, include
+    // just the resolved titles for each rail page at the same cut.
+    const rowSize=bytes(summary)+1+(item ? bytes(item)-(old ? bytes(old) : 0)+1 : 0);
+    if (!lastKey && workspaceTitles===allTitles && used+rowSize+bytes(key(rows[i]))>=3072) {
+      workspaceTitles=Object.create(null);
+      used=bytes(result())+24;
     }
+    const addition=item && workspaceAppId && override && !Object.hasOwn(workspaceTitles,workspaceAppId) ?
+      {[workspaceAppId]:override} : undefined;
+    const size=rowSize+(addition ? bytes(addition) : 0);
+    if (used+size+bytes(key(rows[i]))>=3072) {
+      if (!lastKey) invalid("Shorten this view’s title in Blueprint Forge.");
+      return result(lastKey);
+    }
+    if (addition) Object.assign(workspaceTitles,addition);
     if (item) rail.set(blueprintId,item);
     hostSlotSpecs[keyName].push(summary);
+    lastKey=key(rows[i]);
     used+=size;
   }
+  if (bytes(result())>=3072) invalid("Shorten the workspace titles in Blueprint Forge.");
   return result();
 }
 const manifestAsk=obj({cursor:page.cursor,asOfStateSeq:page.asOfStateSeq,asOfTurnSeq:page.asOfTurnSeq,realityId:page.realityId});
@@ -299,7 +331,7 @@ async function hydrate(c:Context,q:Static<typeof viewAsk>,specId:string) {
   const acting=q.actingAsOfficeId && offices.find(o=>o.id===q.actingAsOfficeId);
   if (q.actingAsOfficeId && !acting) denied();
   const context={povEntityId:target,offices,wholeWorld:!personal,actingAsOfficeId:q.actingAsOfficeId};
-  const [match,other]=await panels(c,cut,viewerMembrane,specId,q.blueprintId);
+  const {rows:[match,other]}=await panels(c,cut,viewerMembrane,specId,q.blueprintId);
   if (!match) missing();
   if (other) invalid("Select the Blueprint for this view.");
   if (q.currencyAccountId) {

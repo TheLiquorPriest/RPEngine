@@ -2,12 +2,17 @@
 // worker sees credentials and only the addressed evidence enters a mind call.
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { arr, int, map, num, obj, oneOf, opt, str, union, unknown, type Schema, type Static } from "@earendil-works/pi-schema";
-import { tokens, builtinProviders, createCredentialStore, createRphModels, OPENAI_COMPATIBLE_PROVIDER } from "rp-harness";
+import { arr, compile, int, map, num, obj, oneOf, opt, str, union, unknown, type Schema, type Static } from "@earendil-works/pi-schema";
+import { tokens, builtinProviders, createCredentialStore, createRphModels, OPENAI_COMPATIBLE_PROVIDER,
+  configOption, McpActionRegistry, McpDispatcher, mcpResult } from "rp-harness";
+import { acpModelCatalog, AcpPromptSemaphore, AcpSeatDriver, configFingerprint, createAgyAcpConfig,
+  ensureAcpIsolatedDirs, OwnerGate, type AcpSeatFault } from "rp-harness/acp";
+import { McpError } from "rp-harness/mcp";
 import { HostModelResolvedSchema, type HostModelResolved } from "rp-harness/contracts";
 import type { Row, Sql } from "postgres";
 import { mapParallel } from "pi-multiplex";
 import { json } from "../kernel/cow/read";
+import { flightLog } from "../kernel/log";
 import { cognitiveProvenanceSchema, eraAliasSchema } from "../kernel/types";
 import { IntakeError, type Chunk, type Evidence, type Extraction, type Mind } from "./stage1/model";
 
@@ -35,7 +40,7 @@ const crystallization:Schema<Mind>=obj({
       summary:str(),updatedAtTurnSeq:int({minimum:0})}))}),
 });
 
-const seat=obj({revision:str(),resolved:HostModelResolvedSchema});
+const seat=obj({revision:str(),resolved:HostModelResolvedSchema,acpFingerprint:opt(str())});
 export const bindings=obj({workspace:str(),excavator:opt(seat),character:seat});
 export type Bindings=Static<typeof bindings>;
 export class SpendLimit extends IntakeError {
@@ -45,7 +50,16 @@ const digest=(s:string)=>new Bun.CryptoHasher("sha256").update(s).digest("hex");
 const file=(dir:string,name:string)=>Bun.file(join(dir,name)).text();
 const encoded=(value:object)=>JSON.stringify(value);
 
-async function provider(info:HostModelResolved) {
+async function provider(info:HostModelResolved,approved?:string) {
+  if (info.transport==="acp" || info.acp) {
+    const acp=info.acp;
+    if (!acp?.rootDir) return IntakeError.invalid("Check the connected app’s profile.");
+    // Discovery uses zero token rates for the subscription. Pre-flight must
+    // never start the app, create a session or read the CLI's credentials.
+    return {acp:{...acp,rootDir:acp.rootDir},approved,effort:info.thinkingLevel ?? info.defaultEffort,
+      model:{id:info.modelId,api:"acp",maxTokens:info.maxTokens || 4096,
+        cost:info.cost ?? {input:0,output:0,cacheRead:0,cacheWrite:0}}};
+  }
   const target=info.targetProvider ?? info.provider, auth=info.auth;
   if (!info.api || !info.baseUrl || !info.cost || !auth) return IntakeError.invalid("Check this model connection.");
   const credentials=createCredentialStore();
@@ -68,13 +82,123 @@ async function provider(info:HostModelResolved) {
 }
 
 type Provider=Awaited<ReturnType<typeof provider>>;
+type AppProvider=Extract<Provider,{acp:object}>;
+const prompts=new AcpPromptSemaphore();
+const submit="submit_structured_output";
+function forbidden():never { throw new McpError(-32601,"method_missing"); }
+
+// An extraction has no conversation tools or resources. The sole operation
+// accepts a typed result for this invocation and cannot access other evidence.
+class ExtractionResult<T> extends McpActionRegistry {
+  readonly validator;
+  value?:T;
+  constructor(readonly seatId:string,readonly schema:Schema<T>) {
+    super({bootstrap:forbidden,guidance:forbidden,resume:forbidden,approvalStatus:forbidden,
+      listResources:forbidden,readResource:forbidden});
+    this.validator=compile(schema);
+  }
+  override inputSchema(name:string) { return name===submit ? this.schema as {type:"object"} : undefined; }
+  override listTools(cursor?:string) {
+    if (cursor!==undefined) throw new McpError(-32602,"invalid_cursor");
+    return {tools:[{name:submit,inputSchema:this.inputSchema(submit)!}]};
+  }
+  override async callTool(...[name,args,call]:Parameters<McpActionRegistry["callTool"]>) {
+    call.signal.throwIfAborted();
+    if (name!==submit || call.principal!==this.seatId) forbidden();
+    if (!this.validator.check(args)) throw new McpError(-32602,"schema_invalid");
+    this.value=args;
+    return mcpResult({accepted:true});
+  }
+  read(text:string) {
+    if (this.value!==undefined) return this.value;
+    let value:unknown;
+    try { value=JSON.parse(text); } catch { return undefined; }
+    return this.validator.check(value) ? value : undefined;
+  }
+}
+
+async function selectModel(driver:AcpSeatDriver,{acp,model:{id},effort}:AppProvider) {
+  const info=driver.sessionInfo,catalog=acpModelCatalog(info,{connectionId:acp.connectionId});
+  const model=catalog.find(m=>m.id===id || Object.values(m.variantModelIds).includes(id));
+  const variant=model && Object.entries(model.variantModelIds).find(([level])=>level===effort)?.[1];
+  const invalidEffort=()=>IntakeError.invalid("Choose an effort offered by the connected model.");
+  if (effort && model && Object.keys(model.variantModelIds).length && !variant) invalidEffort();
+  const selector=configOption(info,"model");
+  if (variant || !selector || model?.id!==id) await driver.setModel(variant ?? id);
+  else {
+    try { await driver.setConfigOption(selector.id,id); }
+    catch (error) {
+      if (!(error instanceof McpError) || error.code!==-32601) throw error;
+      await driver.setModel(id);
+    }
+  }
+  if (!effort || variant) return;
+  const thought=configOption(driver.sessionInfo,"thought_level");
+  if (!thought) {
+    if (!model?.supportedThinkingLevels.some(level=>level===effort) && effort!=="off") invalidEffort();
+    return;
+  }
+  const choices=thought.options.map(o=>o.value);
+  const value=effort==="off" && choices.includes("none") ? "none" : effort;
+  if (thought.currentValue===value) return;
+  if (!choices.includes(value)) invalidEffort();
+  await driver.setConfigOption(thought.id,value);
+}
+
+async function completeApp<T>(p:AppProvider,seat:Role<T>,content:string,signal:AbortSignal,jobId:string):Promise<T> {
+  const {connectionId,rootDir,binaryPath,extraArgs,maxConcurrentPrompts}=p.acp;
+  if (!p.approved) throw new IntakeError("owner_consent_required","Approve this connected app before importing.");
+  await using cleanup=new AsyncDisposableStack();
+  cleanup.defer(await prompts.acquire(connectionId,signal,maxConcurrentPrompts));
+  const isolatedDirs=await ensureAcpIsolatedDirs(rootDir,connectionId);
+  const config=createAgyAcpConfig({isolatedDirs,binaryPath,extraArgs}),gate=new OwnerGate();
+  if (configFingerprint(config)!==p.approved)
+    throw new IntakeError("owner_consent_required","The connected app’s configuration changed. Check its approval.");
+  signal.throwIfAborted();
+  gate.enable(config);
+  cleanup.defer(()=>gate.revoke(config.name,p.approved));
+  const startup=new AbortController(),cancel=()=>startup.abort(signal.reason);
+  signal.addEventListener("abort",cancel,{once:true});
+  cleanup.defer(()=>signal.removeEventListener("abort",cancel));
+  const result=new ExtractionResult(seat.seatId,seat.schema);
+  const trace={jobId,seatId:seat.seatId,connectionId,modelId:p.model.id,effort:p.effort};
+  let output="",fault:AcpSeatFault|undefined;
+  // RPH owns AcpClient, the empty jail, SeatMcp, permission denial and reaping.
+  const driver=await AcpSeatDriver.mountSeat({seatId:seat.seatId,config,gate,runDir:isolatedDirs.baseDir,
+    signal:startup.signal,dispatcher:new McpDispatcher(result),onFault(event) {
+      fault=event;
+      flightLog.warn({...trace,area:"seat",event:"ingestion.acp.fault",message:"Extraction interrupted",status:event.code});
+    },callbacks:{onUpdate({update},replay) {
+      const {content}=update;
+      if (!replay && update.sessionUpdate==="agent_message_chunk" && content && typeof content==="object" &&
+          "text" in content && typeof content.text==="string") output+=content.text;
+    }}});
+  cleanup.defer(()=>driver.close());
+  await selectModel(driver,p);
+  signal.removeEventListener("abort",cancel);
+  flightLog.info({...trace,area:"seat",event:"ingestion.acp.ready",message:"Extraction model selected"});
+  // CONTRACT §11.4. Allow one schema repair on the same private session.
+  let prompt=[seat.systemPrompt,content];
+  for (let attempt=0;attempt<2;attempt++) {
+    output="";
+    const stop=await driver.prompt(prompt.map(text=>({type:"text",text})),signal);
+    signal.throwIfAborted();
+    if (fault) throw fault;
+    if (stop.stopReason!=="end_turn") throw new IntakeError("seat_fault","The connected app stopped before finishing the extraction.");
+    const value=result.read(output);
+    if (value!==undefined) return value;
+    prompt=[encoded({code:"schema_invalid",tool:submit,inputSchema:seat.schema})];
+  }
+  return IntakeError.invalid("The connected app’s extraction did not match the required schema.");
+}
+
 async function role<T>(info:Bindings["character"],schema:Schema<T>,files:Promise<string>[],name:string) {
-  const [p,texts]=await Promise.all([provider(info.resolved),Promise.all(files)]);
+  const [p,texts]=await Promise.all([provider(info.resolved,info.acpFingerprint),Promise.all(files)]);
   const systemPrompt=texts.join("\n\n");
   const response_format={type:"json_schema",json_schema:{name,schema}};
   const identity=digest(encoded([info.revision,info.resolved.provider,p.model.id,p.model.cost.input,p.model.cost.output,
-    p.model.cost.cacheRead,p.model.cost.cacheWrite,systemPrompt]));
-  return {p,schema,systemPrompt,response_format,identity};
+    p.model.cost.cacheRead,p.model.cost.cacheWrite,systemPrompt,...p.acp ? ["acp",p.effort] : []]));
+  return {p,schema,systemPrompt,response_format,identity,seatId:name==="excavate" ? "corpus-excavator" : "character"};
 }
 async function roles(b:Bindings) {
   const load=(name:string)=>file(b.workspace,name);
@@ -85,8 +209,8 @@ async function roles(b:Bindings) {
   return {character,excavator};
 }
 type Roles=Awaited<ReturnType<typeof roles>>;
-type Role<T>={p:Provider;schema:Schema<T>;systemPrompt:string;response_format:object;identity:string};
-function price({cost}:Model<Api>,input:number,output:number) {
+type Role<T>=Awaited<ReturnType<typeof role<T>>>;
+function price({cost}:Pick<Model<Api>,"cost">,input:number,output:number) {
   return (Math.max(cost.input,cost.cacheRead,cost.cacheWrite)*input+cost.output*output)/1e6;
 }
 
@@ -159,15 +283,20 @@ export class ModelExtractor {
         VALUES(${j.job_id},${requestId},${reservation},${json(tx,{fingerprint})})`;
     });
     if (cached) return cached;
-    const {models,model,...options}=p;
-    let answer,status:number|undefined;
+    let output:T,cost=reservation,status:number|undefined;
     try {
-      answer=await models.classify(model,{schema,context:{systemPrompt,messages:[{role:"user",content,timestamp:Date.now()}]}},
-        {...options,signal,maxTokens:model.maxTokens,
-          onPayload:payload=>native && payload && typeof payload==="object" ? {...payload,response_format}:undefined,
-          onResponse:reply=>{ status=reply.status; },
-          headers:{...options.headers,"Idempotency-Key":digest(j.job_id+":"+requestId)}});
-    } catch {
+      if (p.acp) output=await completeApp(p,seat,content,signal,j.job_id);
+      else {
+        const {models,model,...options}=p;
+        const answer=await models.classify(model,{schema,context:{systemPrompt,messages:[{role:"user",content,timestamp:Date.now()}]}},
+          {...options,signal,maxTokens:model.maxTokens,
+            onPayload:payload=>native && payload && typeof payload==="object" ? {...payload,response_format}:undefined,
+            onResponse:reply=>{ status=reply.status; },
+            headers:{...options.headers,"Idempotency-Key":digest(j.job_id+":"+requestId)}});
+        output=answer.output;
+        if (answer.usage.cost.totalFromProvider || answer.usage.totalTokens) cost=answer.usage.cost.total;
+      }
+    } catch (error) {
       // A rejected HTTP request consumed no completion. Keep an ambiguous
       // debit, and never reuse a relive key when the reply may have been lost.
       if (status && status>=400) {
@@ -180,10 +309,9 @@ export class ModelExtractor {
           WHERE job_id=${j.job_id} AND request_id=${requestId}`;
       }
       signal.throwIfAborted();
+      if (error instanceof IntakeError) throw error;
       throw new IntakeError("seat_fault","The connection did not return a valid extraction. Check the model and its settings.");
     }
-    const {usage,output}=answer;
-    const cost=usage.cost.totalFromProvider || usage.totalTokens ? usage.cost.total:reservation;
     await sql.begin(async tx=>{
       await tx`UPDATE rpe_v5.rpe_ingestion_job SET spent_usd=spent_usd-${reservation}::numeric+${cost}::numeric
         WHERE job_id=${j.job_id}`;

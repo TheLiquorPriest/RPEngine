@@ -1,6 +1,5 @@
 // API ch. 7 & 12.2, CORE §7.2. Resolve authority once for the UI, host and outside tools.
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { resolveArtifact, shipped } from "../../guidance/artifacts";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { openSessionClient, type SessionClient } from "rp-harness";
 import { compile } from "@earendil-works/pi-schema";
@@ -10,7 +9,7 @@ import { packV54, isInspection, revealedRow, BlueprintBundleSchema, changedField
 import { flightLog } from "../../kernel/log";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { relationsAt } from "../../kernel/entities/relations";
-import { canDelegatePov } from "../../pipeline/seats";
+import { canDelegatePov, SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 import type { SeatRole } from "../../kernel/types";
 import { readState, realityAt, effective, type Cut } from "../../kernel/cow/read";
 import { ApiFault, denied, head, invalid, missing, ref, conflict, type Context } from "./wire";
@@ -56,28 +55,46 @@ async function answer(client:SessionClient,text:string,requestId:string,signal:A
 
 export async function architectProposal(c:Context,cut:Cut,bundle:BlueprintBundle,instruction:string) {
   const {daemon,providers}=c.owner!;
-  const model=providers.model,sessionId=cut.rphSessionId;
-  if (!model || /^(?:default|offline|faux|test|mock)$/i.test(model.provider)) return;
-  const scope=ref(c);
+  const sessionId=cut.rphSessionId,scope=ref(c),role="workshop-architect";
   const session=await daemon.catalog.getSession(sessionId);
   if (session?.scope.worldId!==c.w || session.scope.branchId!==c.b || session.archived) denied();
+  const [binding]=await c.sql`select a.config,coalesce(a.config->>'modelId',p.profile->>'modelId') as model,
+      coalesce(a.config->>'effort',a.config->>'thinkingLevel',p.profile->>'effort') as effort
+    from rpe_v5.rpe_seat_model_override a left join rpe_v5.rpe_connection p on p.id=a.config->>'connectionId'
+    where a.role=${role} limit 1`;
+  if (binding?.config.enabled===false) invalid("Enable the Workshop Architect to draft a change.");
+  const model=binding?.config.connectionId && binding.model ?
+    {provider:binding.config.connectionId,modelId:binding.model} : providers.model;
+  if (!model || /^(?:default|offline|faux|test|mock)$/i.test(model.provider)) return;
+  const guidance=async (path:string)=>{
+    const doc=await resolveArtifact(c.sql,c.w,cut,path,await shipped(providers.workspace,path));
+    if (!doc?.content.trim() || doc.off) invalid("Enable the Workshop Architect’s instructions and tools.");
+    return doc.content;
+  };
   try {
     const available=await providers.hostModels.resolve({...model,sessionId,scope},withAbortSignal(c.signal,BACKGROUND_CONTEXT));
     if (!available || available.api==="faux") return;
-    const systemPrompt=await readFile(join(providers.workspace,".agents/workshop-architect/system-prompt.md"),{encoding:"utf8",signal:c.signal});
+    const [systemPrompt,manifest]=await Promise.all([guidance(".agents/workshop-architect/system-prompt.md"),
+      guidance(".agents/workshop-architect/tools.yml")]);
+    let spec:{tools?:unknown};
+    try { spec=Bun.YAML.parse(manifest) as typeof spec; }
+    catch { invalid("Check the Workshop Architect’s tools.yml syntax."); }
+    if (!Array.isArray(spec?.tools) || spec.tools.some(t=>typeof t!=="string")) invalid("Check the Workshop Architect’s tool list.");
+    const tools=spec.tools.filter(t=>SEAT_EPISTEMIC_MATRIX["Workshop Architect"].tools.includes(t));
     await using open=new AsyncDisposableStack();
     const parent=await openSessionClient(daemon.hostInstance,sessionId,BACKGROUND_CONTEXT,()=>scope);
     open.defer(()=>parent.close());
-    const seat=await parent.ensureActor({id:"workshop-architect",name:"Workshop Architect",standing:true,model,systemPrompt});
+    const seat=await parent.ensureActor({id:role,role,name:"Workshop Architect",standing:true,model,systemPrompt,tools});
     const client=await parent.openChild(seat.conversationId);
     open.defer(()=>client.close());
-    await client.configure({model});
+    await client.configure({model,thinkingLevel:binding?.effort ?? undefined});
     const requestId=crypto.randomUUID();
     const text=JSON.stringify({requestId,instruction,bundle,response_format:{type:"json_schema",
       json_schema:{name:"BlueprintBundle",schema:BlueprintBundleSchema}}});
     return await answer(client,text,requestId,c.signal);
-  } catch {
+  } catch (error) {
     c.signal.throwIfAborted();
+    if (error instanceof ApiFault) throw error;
     throw new ApiFault("seat_fault","The Workshop Architect couldn’t finish this draft. Check the connection and try again.");
   }
 }

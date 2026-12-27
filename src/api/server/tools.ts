@@ -39,8 +39,12 @@ import type { Providers } from "./providers";
 type ProjectionInput = { readonly description?: string; readonly inputSchema: Record<string, unknown> };
 type RoleProjection = { readonly description?: string; readonly inputSchema: JsonObject };
 
-function projectedSpec(spec:Omit<HostToolSpec,"inputSchema">,projections:Record<string,ProjectionInput>):HostToolSpec {
-  const roleProjections:Record<string,RoleProjection>=Object.fromEntries(Object.entries(projections).map(([role,p])=>
+function projectedSpec(spec:Omit<HostToolSpec,"inputSchema">,projections:Record<string,ProjectionInput>,system:boolean):HostToolSpec {
+  // The root conversation is called lead in both kinds of session. Keep the
+  // Assistant's registration single-arm even before Pi selects the actor.
+  const scoped=system && projections.assistant ? {assistant:projections.assistant,lead:projections.assistant} :
+    !system && projections.author ? {...projections,lead:projections.author} : projections;
+  const roleProjections:Record<string,RoleProjection>=Object.fromEntries(Object.entries(scoped).map(([role,p])=>
     [role,{...p,inputSchema:JSON.parse(JSON.stringify(p.inputSchema)) as JsonObject}]));
   const inputSchema=sessionSchema(Object.values(roleProjections).map(p=>p.inputSchema));
   return {...spec,inputSchema:JSON.parse(JSON.stringify(inputSchema)),roleProjections};
@@ -199,7 +203,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     return routes.find(r=>r.path===(suffix.startsWith(world) ? suffix : branch+suffix) && r.method===method) ?? missing();
   }
   const briefs=new WeakMap<object,Map<string,{revision:number;beats:string[];brief:unknown;attach:unknown}>>();
-  const definitions:HostToolSpec[]=[];
+  const definitions:HostToolSpec[]=[],systemDefinitions:HostToolSpec[]=[];
   for (const name of [...Object.keys(paths),...Object.keys(custom)]) {
     const text=await Bun.file(join(providers.workspace,".tools",name+".md")).text();
     const doc=Bun.YAML.parse(text.split("---")[1]) as { description:string;arguments?:Record<string,string> };
@@ -218,6 +222,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     const spec:HostToolSpec={name,description:doc.description,inputSchema,replay:"unsafe"};
     if (!Object.hasOwn(castInline,name) && name!=="bp_invoke") {
       definitions.push(spec);
+      systemDefinitions.push(spec);
       continue;
     }
     const projections:Record<string,ProjectionInput>={};
@@ -233,7 +238,8 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
         projections[slug]={description:doc.description,inputSchema:schema};
       }
     }
-    definitions.push(projectedSpec(spec,projections));
+    definitions.push(projectedSpec(spec,projections,false));
+    systemDefinitions.push(projectedSpec(spec,projections,true));
   }
   const pending=new WeakMap<object,Map<string,ReturnType<typeof activeBlueprints>>>();
   function catalog(worldId:string,branchId:string,loadMounts=true) {
@@ -266,7 +272,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     if (!session || session.archived) denied();
     const {worldId,branchId}=session.scope;
     const system=session.kind==="assistant" || session.kind==="job";
-    const specs=[...definitions];
+    const specs=(system ? systemDefinitions : definitions).slice();
     if (worldId && branchId && branchId.startsWith(worldId+":") && (!system || session.scope.spoilerScope!=="down")) {
       const project=await catalog(worldId,branchId,!only || only.startsWith("bp."));
       const combined=new Map<string,{spec:Omit<HostToolSpec,"inputSchema">;projections:Record<string,ProjectionInput>}>();
@@ -283,7 +289,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
           entry.projections[slug]={description:a.description,inputSchema:a.inputSchema};
         }
       }
-      for (const {spec,projections} of combined.values()) specs.push(projectedSpec(spec,projections));
+      for (const {spec,projections} of combined.values()) specs.push(projectedSpec(spec,projections,system));
       if (!only) {
         const assistant=combined.get("wiki.upsert_article")?.projections.assistant ?? denied();
         const index=specs.findIndex(s=>s.name==="wiki_edit");
@@ -292,7 +298,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
           if (role!=="Assistant" && SEAT_EPISTEMIC_MATRIX[role].tools.includes(wiki.name))
             projections[slug]={description:wiki.description,inputSchema:wiki.inputSchema};
         }
-        specs[index]=projectedSpec(wiki,projections);
+        specs[index]=projectedSpec(wiki,projections,system);
       }
     }
     return systemToolDefinitions(d.catalog,sessionId,specs);
@@ -301,7 +307,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     const d=daemon(),summary=await d.catalog.getSession(call.sessionId);
     if (call.tool.includes(".") || call.tool==="bp_invoke") protectEffort(call.args);
     const systemAccess=summary?.kind==="assistant" || summary?.kind==="job" ?
-      await systemToolAccess(d.pg.sql,d.catalog,call,(call.tool.includes(".") ? await available(call.sessionId,call.tool) : definitions).find(spec=>spec.name===call.tool) ?? denied()) : undefined;
+      await systemToolAccess(d.pg.sql,d.catalog,call,(call.tool.includes(".") ? await available(call.sessionId,call.tool) : systemDefinitions).find(spec=>spec.name===call.tool) ?? denied()) : undefined;
     const {worldId:w,branchId:b}=systemAccess ?? summary?.scope ?? {};
     if (!w || !b || summary?.archived || !b.startsWith(w+":")) denied();
     const active=turnsFor(d).active.get(b);

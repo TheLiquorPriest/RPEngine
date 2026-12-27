@@ -2,7 +2,7 @@
 import { initialSeat, mindWrites, selfFields } from "./mind";
 import { graphWrites } from "./graph";
 import { briefSlots } from "../../blueprints/sdk/schema";
-import { declarationsAt } from "../../blueprints/sdk/store";
+import { declarationsAt, type MountedDeclarations } from "../../blueprints/sdk/store";
 import { bindHostSlotViewSpecs, pinnedScope } from "../../blueprints";
 import { arr, lit, bool, int, num, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 import { entityKindSchema, entityStandingSchema, physicalParentEdgeSchema, poseSchema } from "../../kernel/types";
@@ -28,7 +28,7 @@ import { storedBeats } from "../../pipeline/phase-a/store";
 import { assertGrowthAuthority, roster } from "../../pipeline/company/workflows";
 import { sharedBeliefs } from "./shared-beliefs";
 import { contributions } from "./belongings";
-import { recordPicker, perceivedRecord } from "./records";
+import { recordPicker, perceivedRecord, recordAudience } from "./records";
 import { knownName, knownPortals, liveOccupancy, observedRows, perceptible, playContext, sensoryField, visibleEntities } from "./perception";
 import { allowed, viewer as wikiViewer, lineage as wikiLineage } from "../../wiki/search/scope";
 import { names as wikiNames, revisions, visibleDoc } from "../../wiki/compiler/articles";
@@ -352,6 +352,14 @@ async function pick(c:Context,q:Static<typeof picker>) {
   return slice(rows.map(wire),limit,row=>row.entityId,h.at,h.r,h.cut.asOfTurnSeq);
 }
 
+function inspectorTarget(mounts:MountedDeclarations[],kind:string) {
+  const match=mounts.flatMap(({blueprintId,v54})=>v54?.studioBindings?.entityInspectorTargets
+    ?.filter(target=>target.entityKind===kind).map(target=>({blueprintId,...target})) ?? [])
+    .sort((a,b)=>(b.priority ?? 0)-(a.priority ?? 0))[0];
+  if (!match) return;
+  const {blueprintId,workspaceAppId,targetSpecId,label}=match;
+  return {blueprintId,workspaceAppId,targetSpecId,label};
+}
 async function inspector(c:Context,q:Static<typeof seatRead>) {
   const {sql}=c,h=await head(c,q),entityId=c.params.entityId;
   c=await playContext(c,h);
@@ -362,11 +370,12 @@ async function inspector(c:Context,q:Static<typeof seatRead>) {
     ...scopeAt,hostSlot,viewerMembrane:{veilState:c.viewer.veilPolicy,povEntityId:seat,
       visibleEntityIds:[entityId],audiences:open ? ["gm_steward","author_horizon","pov_actor"] : ["pov_actor"]},
   });
-  const [relations,cast,wiki,beliefs]=await Promise.all([
+  const [relations,cast,wiki,beliefs,mounts]=await Promise.all([
     relationsAt(sql,h.cut,{rootEntityIds:[entityId],clockMs:h.clock,publicOnly:!open,
       types:["legal_owner","presumed_owner","home_place","borrowed_from","holds_office_in"]}),
     facets("cast.dossier.tab"),facets("wiki.entity.infobox"),
     seat ? listCastBeliefs(sql,{...access(c),...scopeAt,actorId:seat,subjectId:entityId,limit:8}) : undefined,
+    declarationsAt(sql,h.cut),
   ]);
   const ids=relations.map(r=>r.fromEntityId===entityId ? r.toEntityId : r.fromEntityId);
   if (row.place_id && (open || entityId===seat)) ids.push(row.place_id);
@@ -376,7 +385,7 @@ async function inspector(c:Context,q:Static<typeof seatRead>) {
     return names.has(id) ? [{type:r.type,entityId:id,displayName:names.get(id),
       ...(r.type==="holds_office_in" && {officeTitle:r.attributes.officeTitle,authorityGrants:r.attributes.authorityGrants})}] : [];
   });
-  return {entityId,displayName:row.display_name,kind:row.kind,asOfStateSeq:h.at,asOfTurnSeq:h.cut.asOfTurnSeq,realityId:h.r,
+  return {entityId,displayName:row.display_name,kind:row.kind,...clocks(h),inspectorTarget:inspectorTarget(mounts,row.kind),
     location:names.has(row.place_id) ? {entityId:row.place_id,displayName:names.get(row.place_id)} : null,
     ownership:edges.filter(e=>e.type!=="holds_office_in"),roles:edges.filter(e=>e.type==="holds_office_in"),
     perceivedStance:beliefs?.items.filter(b=>b.claimFacet!=="custody").map(b=>({claimFacet:b.claimFacet,stance:b.stance,claimMd:b.claimMd})),
@@ -403,9 +412,9 @@ async function belongingsView(c:Context,q:Static<typeof packPage>) {
   const result=await inventory(c,{...input,limit}) as Contents | Index;
   if (!("rollups" in result)) {
     const h=await head(c,{...q,asOfStateSeq:result.asOfStateSeq});
-    const [ownedVehicles,{cells,...extension}]=await Promise.all([
-      vehicles(c,h,limit,after),contributions(c,h,result.items.map(i=>i.entityId))]);
-    return {...result,nextCursor:result.nextCursor,ownedVehicles,...extension,items:result.items.map(i=>({...i,joinedColumns:cells.get(i.entityId)}))};
+    const [ownedVehicles,bindings,{cells,...extension}]=await Promise.all([
+      vehicles(c,h,limit,after),loadouts(c,h),contributions(c,h,result.items.map(i=>i.entityId))]);
+    return {...result,nextCursor:result.nextCursor,ownedVehicles,...bindings,...extension,items:result.items.map(i=>({...i,joinedColumns:cells.get(i.entityId)}))};
   }
   const {entityId,viewerLens,legalRelations,items,breadcrumb,asOfStateSeq,realityId}=result;
   const down=viewerLens==="veil_down", seat=result.viewerActorId;
@@ -426,9 +435,9 @@ async function belongingsView(c:Context,q:Static<typeof packPage>) {
       {lastCheckedTurnSeq:item.lastCheckedTurnSeq};
   }
   const rights=legalRelations.filter(r=>!down || names.has(r.fromEntityId) && names.has(r.toEntityId));
-  const [ownedVehicles,outfits,{cells,...extension}]=await Promise.all([vehicles(view,h,limit,after,entityId),
+  const [ownedVehicles,bindings,{cells,...extension}]=await Promise.all([vehicles(view,h,limit,after,entityId),
     loadouts(view,h,entityId,outfitCursor),contributions(view,h,items.map(i=>i.entityId),entityId)]);
-  return {...result,nextCursor:result.nextCursor,...check(result),ownedVehicles,outfits,...extension,canonicalName:names.get(entityId),
+  return {...result,nextCursor:result.nextCursor,...check(result),ownedVehicles,...bindings,...extension,canonicalName:names.get(entityId),
     breadcrumb:breadcrumb.map(b=>({...b,name:names.get(b.entityId) ?? (down ? undefined : b.name)})),
     legalRelations:rights.map(r=>({...r,displayName:names.get(r.fromEntityId===entityId ? r.toEntityId : r.fromEntityId)})),
     items:items.map(i=>({...i,...check(i),joinedColumns:cells.get(i.entityId),canonicalName:names.get(i.entityId) ?? (down ? "Stored item" : i.canonicalName)}))};
@@ -448,16 +457,32 @@ async function vehicles(c:Context,h:Head,limit:number,cursor?:string,owner?:stri
     where kind='vehicle' and entity_id>${cursor ?? ""} ${rights} order by entity_id limit ${limit+1}`;
   return slice(rows.map(wire),limit,r=>r.entityId,h.at,h.r,h.cut.asOfTurnSeq);
 }
-async function loadouts(c:Context,h:Head,entityId:string,cursor?:string) {
-  if (c.viewer.veilPolicy!=="open" && entityId!==c.viewer.seatId) return;
-  const {sql}=c,blueprintId=(await declarationsAt(sql,h.cut)).find(m=>m.tables.some(t=>t.tableId==="edc_loadouts" &&
-    (t.pov || c.viewer.veilPolicy==="open")))?.blueprintId;
-  if (!blueprintId) return;
-  const rows=await sql`select record_id as id,data_jsonb->>'title' title,status_key as selection
-    from (${blueprintRows(sql,h.cut,"record",{blueprintId,componentId:"edc_loadouts"})}) r
-    where owner_entity_id=${entityId} and record_id>${cursor ?? ""} and exists(select 1 from (${blueprintRows(sql,h.cut,"mount",{blueprintId})}) m
-      where enabled and granularity<>'off') order by record_id limit 51`;
-  return slice(rows.map(wire),50,x=>x.id,h.at,h.r,h.cut.asOfTurnSeq);
+async function loadouts(c:Context,h:Head,entityId?:string,cursor?:string) {
+  const {sql}=c,open=recordAudience(c).veilState==="open";
+  const [mounts,groups]=await Promise.all([declarationsAt(sql,h.cut),sql`
+    select m.blueprint_id,jsonb_agg(a.action || jsonb_build_object('blueprintId',m.blueprint_id,
+      'audience',v->>'audience','argKey',coalesce(a.action->>'argKey','recordId')) order by a.ord) actions
+    from (${blueprintRows(sql,h.cut,"mount")}) m
+    cross join lateral jsonb_array_elements(m.bundle_jsonb#>'{v54,studioBindings,conservationSlotActions}') with ordinality a(action,ord)
+    join lateral jsonb_array_elements(m.bundle_jsonb->'verbs') v on v->>'name'=a.action->>'verb'
+    where m.enabled and m.granularity<>'off' and (${open} or v->>'audience'='pov_actor')
+    group by m.blueprint_id order by m.blueprint_id limit 201`]);
+  const slotActions=groups.flatMap(g=>g.actions);
+  const bindings={slotActions,vehicleInspectorTarget:inspectorTarget(mounts,"vehicle")};
+  if (!entityId || !open && entityId!==c.viewer.seatId) return bindings;
+  const [bp,table,...record]=(cursor ?? "").split(":");
+  const sources=mounts.flatMap(({blueprintId,tables,v54})=>tables.filter(t=>(open || t.pov) &&
+    (v54?.studioBindings?.conservationSlotActions?.length
+      ? slotActions.some(a=>a.blueprintId===blueprintId && a.recordTableId===t.tableId) : t.tableId==="edc_loadouts"))
+    .map(({tableId})=>sql`(select blueprint_id,table_id as record_table_id,record_id as id,
+      coalesce(data_jsonb->>'title',data_jsonb->>'label',data_jsonb->>'name') title,status_key as selection
+      from (${blueprintRows(sql,h.cut,"record",{blueprintId,componentId:tableId})}) r
+      where owner_entity_id=${entityId} ${open ? sql`` : sql`and ${perceivedRecord(sql,entityId)}`}
+      and (blueprint_id,table_id,record_id)>(${bp},${table ?? ""},${record.join(":")}) order by record_id limit 51)`));
+  if (!sources.length) return bindings;
+  const rows=await sql`select * from (${sources.reduce((a,b)=>sql`${a} union all ${b}`)}) u
+    order by blueprint_id,record_table_id,id limit 51`;
+  return {...bindings,outfits:slice(rows.map(wire),50,x=>[x.blueprintId,x.recordTableId,x.id].join(":"),h.at,h.r,h.cut.asOfTurnSeq)};
 }
 
 const clocks=(h:Head)=>({asOfStateSeq:h.at,asOfTurnSeq:h.cut.asOfTurnSeq,realityId:h.r});

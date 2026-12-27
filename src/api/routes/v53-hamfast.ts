@@ -78,7 +78,8 @@ async function quickDock(c:Context) {
     durationMs:performance.now()-started,data:{mounted:badges.length}});
   return {...pov,location:placeName,weather,clockEpochMs:clock,spendableCash,cardAlert,vehicle:vehicle ?? null,
     unreadComms,conditions,urgentVows,workspaceBadges:badges,storyDate:data.storyDate,
-    workspaceTitles:data.workspaceTitles,customPressures:data.customPressures};
+    workspaceTitles:data.workspaceTitles,customPressures:data.customPressures,
+    quickDockTiles:data.quickDockTiles,sceneHeaderSlots:data.sceneHeaderSlots};
 }
 
 // API §§1.3, 13.1. A seat grant or Keyhole stays pinned to that person.
