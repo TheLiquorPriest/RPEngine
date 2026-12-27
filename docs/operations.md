@@ -10,7 +10,7 @@ Each tool acts in the caller’s session and branch. Availability depends on the
 
 Take a practical action or check a standing record within your authority.
 
-Inputs — `blueprintId`, `asActorId?`, `actingAsOfficeId?`, `realityId?`, `verb`, `args`, `dryRun?`, `audience?`, `expectedHeadSeq?`
+Inputs — `expectedHeadSeq?`, `realityId?`, `asActorId?`, `actingAsOfficeId?`, `blueprintId`, `verb`, `args`, `dryRun?`, `audience?`
 
 ### `canon_check`
 
@@ -78,9 +78,9 @@ Inputs — `fromTurnSeq`, `toTurnSeq`, `includeReceipts?`, `includeDiffs?`
 
 Advance the relevant reality to the next causal change.
 
-Inputs — `elapsedMs`, `expectedHeadSeq?`, `realityId?`, `dryRun?`
+Inputs — `realityId`, `expectedHeadSeq?`, `deltaMs?`, `targetClockMs?`, `dryRun?`
 
-Shared route `POST /api/v1/worlds/:worldId/branches/:branchId/gm/advance-clock`
+Shared route `POST /api/v1/worlds/:worldId/branches/:branchId/realities/:realityId/advance-clock`
 
 ### `curate_activated_canon`
 
@@ -302,7 +302,7 @@ Shared route `POST /api/v1/worlds/:worldId/branches/:branchId/wiki/articles`
 
 Inspect identities, relationships, positions and rule state at a chosen turn.
 
-Inputs — `rootEntityIds`, `types?`, `hops?`, `asOfTurnSeq?`, `realityId?`, `limit?`
+Inputs — `rootEntityIds?`, `types?`, `hops?`, `asOfStateSeq?`, `asOfTurnSeq?`, `realityId?`, `limit?`, `cursor?`
 
 | Field | Meaning |
 | --- | --- |
