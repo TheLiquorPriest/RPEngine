@@ -111,7 +111,7 @@ export type ViewSpecV3Field =
       readonly maxPct?: number;
       readonly stepPct?: number;
     })
-  | (BaseFieldV3 & { readonly kind: "date_story"; readonly includeTime?: boolean })
+  | (BaseFieldV3 & { readonly kind: "date_story"; readonly includeTime?: boolean; readonly format?: "date" | "clock_ms" | "story" })
   | (BaseFieldV3 & { readonly kind: "duration"; readonly unit: "minutes" | "hours" | "days"; readonly min?: number; readonly max?: number })
   | (BaseFieldV3 & { readonly kind: "toggle_pill"; readonly options: readonly { readonly id: string; readonly label: string }[] });
 
@@ -551,6 +551,7 @@ export interface ViewSpecV3Document {
   readonly workspaceAppId: WorkspaceAppId;
   readonly extendsWorkspace?: {
     readonly target: string;
+    readonly titleOverride?: string;
     readonly tabId?: string;
     readonly priority?: number;
   };

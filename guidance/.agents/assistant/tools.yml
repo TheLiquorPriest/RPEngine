@@ -17,5 +17,5 @@ tools:
   - file_read
   - file_write
 restrictions:
-  bp_invoke: { scope: read_only }
+  bp_invoke: { approval: owner_confirm }
   file_write: { scope: drafts }

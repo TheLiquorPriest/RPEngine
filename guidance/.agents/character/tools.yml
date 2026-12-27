@@ -8,6 +8,7 @@ tools:
   - cast_objection
   - write_reply
   - bp_invoke
+  - tool_search
 restrictions:
   write_reply: { mode: line, trusted: true }
   bp_invoke: { audience: pov_actor }

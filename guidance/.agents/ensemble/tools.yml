@@ -7,5 +7,6 @@ tools:
   - desk_write
   - cast_objection
   - bp_invoke
+  - tool_search
 restrictions:
   bp_invoke: { audience: pov_actor }

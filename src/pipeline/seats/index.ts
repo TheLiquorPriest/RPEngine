@@ -21,7 +21,7 @@ const studio = ["window", "tool_search", "file_read", "file_write"];
 const gm = ["world_graph_query", "canon_check", "canon_read", "epistemic_query", "reality_link", "reality_shift",
   "pose_move", "item_transfer", "portal_set", "trial_roll", "clock_advance", "promise_file", "delegate",
   "bp_invoke", "picture_draw", "friction", ...company];
-const cast = ["say", "listen", "recall", "canon_read", "desk_read", "desk_write", "cast_objection", "bp_invoke"];
+const cast = ["say", "listen", "recall", "canon_read", "desk_read", "desk_write", "cast_objection", "bp_invoke", "tool_search"];
 const lineCast = [...cast, "write_reply"];
 function seat(layers: readonly OntologicalLayer[], rooms: Room[], tools: string[], desk: Desk,
   knots: "all" | "scene" | "own" | "none" = "none", outboundMcp = false, tier: Tier = "tier_b_diegetic", phase:"phase_a"|"post_reply"="phase_a") {
@@ -43,7 +43,7 @@ export const SEAT_EPISTEMIC_MATRIX = Object.freeze({
     "growth_propose", "delegate", "friction", ...company], "all_rw","none",false,"tier_b_diegetic","post_reply"),
   Clerk: seat([1, 2], ["company"], ["world_graph_query", "canon_check", "bp_invoke", "wiki_edit", "friction", ...company], "all_read","none",false,"tier_b_diegetic","post_reply"),
   "Stage Director": seat(all, ["company", "play", "knot"], ["epistemic_query", "pose_move", "portal_set",
-    "promise_file", "delegate", "friction", ...company], "all_read", "all"),
+    "promise_file", "delegate", "bp_invoke", "friction", ...company], "all_read", "all"),
   Referee: seat([1, 2, 3], ["table", "play", "knot"], ["trial_roll", "canon_check",
     "friction", ...company], "scene", "scene"),
   "Principal Character": seat([1, 3], ["play", "knot"], lineCast, "self", "own"),
