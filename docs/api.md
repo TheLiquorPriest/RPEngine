@@ -486,7 +486,7 @@ For MCP, send the bearer token to `/mcp` over Streamable HTTP. POST sends reques
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/live/hand-back` | play | `worker-actor` |
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/live/holds` | owner | `control-main` |
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/live/hotswap` | owner | `control-main` |
-| `POST` | `/api/v1/worlds/:worldId/branches/:branchId/live/offscreen/:promiseId/stop` | owner | `control-main` |
+| `POST` | `/api/v1/worlds/:worldId/branches/:branchId/live/offscreen/:promiseId/stop` | owner_any_veil | `control-main` |
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/live/outline-amend` | owner | `control-main` |
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/live/outline-hold` | owner | `control-main` |
 | `GET` | `/api/v1/worlds/:worldId/branches/:branchId/live/panes/:windowId` | owner | `control-main` |
