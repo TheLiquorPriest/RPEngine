@@ -1,9 +1,14 @@
 ---
 name: lumirpengine
-description: Use RPEngine v53 through a scoped MCP grant to read or curate World Books, cast minds, world graph records, Blueprint workspaces, guidance layers, and live story turns with owner consent or steward direct writes.
+description: Use LumiRPEngine v54 through a scoped MCP grant to read or curate World Books, Blueprints, places, cast minds, promises, realities, artifacts, guidance, and story turns.
 ---
 
-# LumiRPEngine v53
+# LumiRPEngine v54
+
+Internal RPE seats, the built-in Studio **Assistant**, and external `/mcp` clients share one **Unified Action & Blueprint Registry**. Each action has one ID and one schema. The seat determines which actions and fields you see. Connecting through MCP adds no privileges. Owner-approved writes in Assistant and External Tools show identical **Before / After** receipts with one-click **Undo**.
+
+- **`steward_company`** gives Company seats, Assistant, and steward grants the tools their role permits for managing the story and its Blueprints.
+- **`diegetic_cast`** binds `$povEntityId` to the character for Cast and `pov_actor` grants. It omits steward actions, backstage fields, and fourth-wall language. Cast uses `tool_search` to discover mounted Blueprint verbs marked `deferred: true`.
 
 ## Connect one client to one story
 
@@ -56,9 +61,9 @@ Requires the `lumirpengine` CLI on your PATH. The bridge forwards MCP to the sam
 | `confirm_writes` · Confirm Writes | The owner reviews the named client, plain-language summary, and before/after values in **System → External Tools (MCP) → Pending External Requests**, approving individually or in batches (**Approve Selected (N)** / **Approve All on Page (N)**). |
 | `allow_writes` · Allow Direct Writes | Steward roles only (`Assistant`, `Workshop Architect`, `GM`, `Co-GM`, `Author`, `Clerk`; rejected on character seats). Applies steward changes directly with full CoW receipts and **Undo**. Blueprint verbs marked `owner_confirm` still park for review unless overridden in mount policies. |
 
-A pending request has a `requestId`. Report it as waiting. Approval checks the current grant and verifies that the target's reviewed before-state still matches (rebasing safely across disjoint changes when `expectedHeadSeq` was not pinned). Per-savepoint batch approval commits every valid request with its own receipt and **Undo** while leaving any conflicted item pending with a plain-language explanation. Use `rph_approval_status` to check decisions and receipts. Never resubmit a denied change automatically.
+A pending request has a `requestId`. Report it as waiting. Approval rechecks the grant and the reviewed target. Unrelated edits can pass when `expectedHeadSeq` was unpinned and the target and prior values still match. Each request in a batch of 1–50 gets its own savepoint. Valid changes commit with individual **Undo** receipts. Conflicts stay pending with an explanation. If the connection drops, check the decision and receipt with `rph_approval_status` to avoid duplicate writes. Never resubmit a denied change automatically.
 
-**Effort and player agency are immutable.** Any write targeting `.agents/*/config.yml`, `thinkingLevel`, or effort settings fails with HTTP 403 `effort_locked`, including previews, nested arguments, and grants with `allow_writes`. Merging a player character into a non-player character or overwriting human-PC Tier-3 growth fails with HTTP 403 `player_agency_violation`.
+**Effort and player agency are immutable.** Any write targeting `.agents/*/config.yml`, `thinkingLevel`, or effort settings fails with HTTP `403 effort_locked`, including previews, nested arguments, and grants with `allow_writes`. Merging a human player character (PC) into a non-player character (NPC) or overwriting the human PC's Tier-3 self fails with HTTP `403 player_agency_violation`. Direct writes still require `confirmProtectedUnlock` where applicable.
 
 ## Domain catalogs
 
@@ -76,66 +81,130 @@ The grant's seat and mounted packs determine which entries appear. A missing too
 | `wiki.triage_books` | Assign imported book categories across multiple World Books. |
 | `wiki.list_articles` | Browse by collection, tier, review state, lens, or search text. |
 | `wiki.read_article` | Read a `slug` through an authorized lens, optionally comparing an earlier turn. |
-| `wiki.upsert_article` | Create with `slug`, `title`, and `markdownTemplate`, or update selected fields of an existing article. |
+| `wiki.upsert_article` | Create with `slug`, `title`, and `markdownTemplate`, or update selected fields such as `salienceRank`. |
 | `wiki.delete_article` | Delete an article by `slug`. |
 | `wiki.toggle_article` | Set `enabled` for a slug. Disabling makes the article reference-only. Select a presence policy when enabling it. |
-| `wiki.batch_triage_articles` | Update `1..100` slugs in one CoW revision (`collectionId`, `epistemicTier`, `tier2Subfacet`, `tier3Scope`, `presencePolicy`, `boundEntityIds`, `needsPublicReview`, `retireLegacyTriggers`). Fails closed if unretired legacy trigger directives remain. |
+| `wiki.batch_triage_articles` | Update `1..100` slugs in one CoW revision (`salienceRank`, `collectionId`, `epistemicTier`, `tier2Subfacet`, `tier3Scope`, `presencePolicy`, `boundEntityIds`, `needsPublicReview`, `retireLegacyTriggers`). Clearing review or retiring triggers fails if legacy directives remain. |
 | `wiki.preview_bind_wizard` | Preview entity bindings and trigger retirements for legacy World Book entries. |
 | `wiki.apply_bind_wizard` | Apply reviewed Bind Wizard entity bindings and optional legacy trigger retirement. |
 | `wiki.retire_legacy_triggers` | Retire legacy trigger facets on a named article slug. |
 | `wiki.simulate_activation` | Supply `sampleText` and optional prior turns, place, or present entities to preview activation. |
+| `wiki.read_settings` | Inspect the branch's `inlineTokenBudget`, `scanDepthTurns`, and `maxRecursionPasses`. |
+| `wiki.update_settings` | Change the branch's token budget, turn scan depth, or recursion passes. |
 | `wiki.propose_canon` | Supply a slug or entity and `expectedCanonRev` for separate canon review. |
 | `wiki.manage_retcon_fence` | Set or retract the continuity fence for an objective article. |
 
-### 2. Blueprints, Atlas, Caseboard and Economy (`blueprints.*` & `bp.*`)
+Both article upsert and batch triage accept an optional `salienceRank` (`1..1000`, default `100`). Depth-0 keyword ties sort by lowest rank first, then entity kind (person, collective, item, place, general), then `slug` in ascending order.
+
+### 2. Blueprints, Atlas, Caseboard, Governance and Economy (`blueprints.*` & `bp.*`)
 
 | Tool | Use |
 | --- | --- |
 | `blueprints.list_catalog` | Inspect mounted and available first-party Blueprint packs, current vs. latest versions, and `upgradeAvailable` status. |
 | `blueprints.configure_mount` | Mount a built-in Blueprint pack or update its granularity, enabled flag, paused hooks/verbs, or approval policies. |
-| `blueprints.upgrade_first_party_mounts` | Upgrade eligible mounted first-party Blueprints (`2.0.0 -> 2.1.x`, etc.) in topological dependency order and refresh tool discovery. |
+| `blueprints.upgrade_first_party_mounts` | Upgrade eligible mounted first-party Blueprints in dependency order and refresh tool discovery. |
 | `blueprints.list_workspaces` | Inspect mounted workspace panels and available views. |
+| `blueprints.describe_pack` | Read live table schemas, verb JSON schemas, `verbAuthority`, and `PackV54Declarations` for a first-party or user-authored pack. |
 | `blueprints.read_pov_quick_dock` | Read the current point-of-view summary and relevant workspace badges. |
-| `blueprints.query_records` | Select `blueprintId`, `tableId`, and a lens (`$povEntityId` or `gm_steward`). |
+| `blueprints.query_records` | Select `blueprintId`, `tableId`, and a lens (`$povEntityId` or `gm_steward`). An unknown table returns `400 schema_invalid` with the pack's valid `tableId` values. |
 | `blueprints.invoke_verb` | Supply `blueprintId`, `verb`, and `args` for a discovered verb. Observe the pack's approval policy as well as grant consent. |
-| `bp.<packId>.<verbId>` | Each enabled, unpaused verb available to the seat also accepts its own arguments directly (including `bp.economy-core.update_account` for steward account edits/freeze/zero-balance close and `bp.economy-modern-banking.retire_payroll_profile`, which retires payroll profiles and stops their linked scheduled payment by default unless `retireLinkedRecurringFlow: false` is passed). |
+| `bp.<packId>.<verbId>` | Call an enabled, unpaused verb directly with its own arguments under the same authority and approval rules. |
+| `bp.collectives-governance.upsert_collective` | Create or edit an organization as a steward. |
+| `bp.collectives-governance.issue_office_directive` | Issue a directive under an authorized office. |
+| `bp.economy-core.upsertRecurringFlow` | Schedule or amend a recurring payment. |
+| `bp.economy-core.update_account` | Edit or freeze an account. Closing requires zero balance and zero holds. |
+| `bp.economy-modern-banking.retire_payroll_profile` | Retire a payroll profile. This also stops its linked scheduled payment unless you pass `retireLinkedRecurringFlow: false`. |
 | `blueprints.list_atlas_layers` | Find mounted map layers, geometry fields, and fog policies. |
 | `blueprints.upsert_map_pin` | Place or move an `entityId` with a world `pose` in the selected reality. |
 | `blueprints.pin_to_caseboard` | Pin a chronicle beat, diegetic artifact, article, entity, or manual note with its source and title. |
 
-### 3. Guidance (`guidance.*`, effort-locked)
+**Acting for a character.** On verbs with `audience: "pov_actor"`, the GM, Co-GM, Clerk, Stage Director, Workshop Architect, and Assistant can pass `asActorId`. RPE checks that character's authority, including ownership or office grants, and records the acting seat on the receipt.
+
+**Activation windows.** Recurring flows and `collectives-governance` directives accept optional `startAtClockMs` and `endAtClockMs`. Live ticks and multi-month **Skip** honor both bounds.
+
+### 3. World Graph (`world_graph.*`)
+
+| Tool | Use |
+| --- | --- |
+| `world_graph.list_entities` | Use keyset paging (`limit <= 200`, pass `nextCursor` as `cursor`). Filter by `kind`, `placeId`, `parentEntityId`, `standing`, `concealed`, `realityId`, `q`, or `asOfStateSeq`. Veil DOWN and `$povEntityId` exclude unrevealed concealed entities even when filtering by `concealed`. |
+| `world_graph.upsert_entity` | Create or edit a `place` (compound, building, room), `container` (safe, stash), `item`, `person`, `collective`, or `vehicle`. Optional fields include `concealed`, `eraAliases`, `realityId`, and `expectedHeadSeq`. |
+| `world_graph.upsert_portal` | Connect rooms with `fromPlaceId`, `toPlaceId`, and `kind`. Optionally set `locked`, `concealed`, `acousticAttenuationDb`, and `visibleToEntityIds`. |
+| `world_graph.upsert_relation` | Create or update ownership, custody, kinship, membership, or `holds_office_in` with `authorityGrants[]`. |
+| `world_graph.retire_relation` | End a relationship while keeping its history. |
+| `world_graph.update_entity` | Update an entity's canonical name, aliases, attributes, or standing. |
+| `world_graph.transfer_entity` | Transfer a physical entity to a new parent container, place, or portal. |
+| `world_graph.world_graph_query` | Traverse entity relationships from root entities with optional type filters and hop limits. |
+| `world_graph.canon_check` | Check a proposed name or claim against protected unknowns. |
+
+### 4. Cast and Minds (`cast_mind.*`)
+
+| Tool | Use |
+| --- | --- |
+| `cast_mind.list_cast_roster` | Find an actor on compact pages (`limit: 50..200`). The roster omits `attributes.legacyV4` to keep large pages within payload limits. |
+| `cast_mind.read_mind_dossier` | Read the permitted identity, trajectory, relationships, knowledge, and memories for `actorId`, including structured `geologicalSelf`, `competenceEnvelope`, `tier1`, and `livedElapsedMs`. |
+| `cast_mind.read_waking_context_preview` | Inspect that actor's next-turn context, zone totals, and membrane audit. |
+| `cast_mind.who_knows` | Trace a receipt, artifact, article slug, or claim across witnesses, beliefs, and blind spots. |
+| `cast_mind.epistemic_query` | Give `factOrReceiptId` and a mode of `who_knows`, `earshot_of`, `witness_divergence`, or `rumor_path`. |
+| `cast_mind.recall` | Search the character's own lived memories across all realities they inhabited on this branch with `query` and optional `entityRefs`. Blueprint records stay scoped to each reality. |
+| `cast_mind.set_speaker_color` | Set `speakerColorOklch` for `actorId`. |
+| `cast_mind.configure_seat` | Set `seatTier`, `ensembleGroupId`, `castLineTrusted`, `understudyMode`, `livedElapsedMs`, `geologicalSelf`, or `competenceEnvelope` under the rules below. Effort stays locked (`EffortLocked`). |
+| `cast_mind.upsert_persona` | Update a character's identity, voice, outlets, or persona while preserving NPC private-backstory boundaries. |
+| `cast_mind.curate_mind` | Select a `section` to edit `tier1`, `relationships`, `beliefs`, `memories` (`strike`, `hide_secret`, `edit`), `desk` (`write`, `delete`), or `growth`/`tier3` proposals. |
+| `cast_mind.upsert_desk_note` | Save `contentMd` at an authorized `docPath` on the character's private desk (`Assistant` unlocked when `veilPolicy` is open). |
+| `cast_mind.merge_duplicate_actor` | Preview merging `sourceActorId` into `targetActorId` with `dryRun: true` and review `collisionNotes`. The merge commits one append-only `cast.merge` revision with one-click **Undo**. |
+
+**Seat settings**
+
+- Choose `principal`, `supporting`, `extra`, or `parked` for `seatTier`. Existing `ensemble_member` seats migrate to `supporting`. Both Principal and Supporting default to their own persistent static session (`character:<actorId>`). The optional `ensembleGroupId` can be `null`. Fast **Line** replies require `castLineTrusted: true` (default `false`).
+- AI seats with `understudyMode` set to `mind`, `spirit`, or `free` remain editable as NPCs. Human player bindings and `human_only` seats retain player protection. Stewards can calibrate a baseline with `livedElapsedMs >= 0`. A `pov_actor` caller gets `403` for this field.
+- `geologicalSelf` holds six Tier-3 pillars (`ideal`, `voiceFingerprint`, `coreConvictions`, `scarsAndTraumas`, `instinctiveReflexes`, `originLensIds`) plus `standingGraph`. Use `competenceEnvelope` for `domains`, `hardLimitations`, and `backgroundLensIds`.
+
+**Mind edits.** For `section: "tier1"`, patch by `slotId`, `upsert` by `slotIndex` (`1..12`), or `clear` / `delete` a slot. For `section: "relationships"`, a change updates both the actor's asymmetric `standingGraph` and their subjective beliefs about the other person.
+
+**Merge direction matters.** A duplicate can merge into a human PC without overwriting the player's Tier-3 self. A human PC cannot merge into an NPC. The merge updates aliases, carried items, relations, minds, desks, World Book bindings, Blueprint records, and active POV. It also rewrites ownership and visibility in `rpe_diegetic_artifact` (`container_entity_id`, `sender_entity_id`, `visible_to_entity_ids`) and keeps `Math.max(target.livedElapsedMs, source.livedElapsedMs)`.
+
+### 5. Promises and Off-Screen Horizons (`promises.*`)
+
+| Tool | Use |
+| --- | --- |
+| `promises.list_promises` | Browse the Promise Ledger with keyset paging. Filter by `status`, `horizonTier`, `kind`, or `realityId`. |
+| `promises.upsert_promise` / `promise_file` | Supply `kind`, `title`, `summary`, and `horizonTier` (`turn`, `short`, `medium`, or `long`). Optional fields include `dueClockMs`, `triggerConditionMd`, `offscreenSpec`, and `realityId`. |
+| `promises.transition_promise` | Set `status` to `settled`, `landed_otherwise`, `superseded`, or `dropped` with an optional `resolutionNote`. |
+
+To schedule a Stage 3 scene after reply release, use `kind: "offscreen_character_beat"` and supply `offscreenSpec` with `actorIds`, `stakesSummary`, and optional `placeId` and `maxExchanges`. The Stage Director runs the scene in the characters' persistent sessions. Follow its progress in **Stage → Live** and its outcome in **Stage → GM Desk & Triage → Promise Ledger**.
+
+### 6. Parallel Realities and Clocks (`realities.*`)
+
+| Tool | Use |
+| --- | --- |
+| `realities.list_realities` | Find the branch's realities and their clocks. |
+| `realities.create_reality` | Supply `label`, `clockMs`, `clockRateRatio`, and optionally `realityId`. Use `clockRateRatio: 0` for a paused clock. |
+| `realities.update_reality` | Change `label`, `clockRateRatio`, or `activeScene`. |
+| `realities.advance_clock` | Supply `deltaMs` or `targetClockMs`. Use `dryRun: true` to preview the first stopping hinge. A committed advance adds actual elapsed time to `lived_elapsed_ms` only for actors present in that reality during the span. |
+| `realities.upsert_cross_reality_portal` | Create or update a passage between realities. |
+| `realities.transit_portal` | Move `actorIds[]` through `portalId`. Each actor keeps their Mind, session, and memories across realities. Clocks, inventories, and ledgers stay local to each reality. |
+
+### 7. Standalone and Concealed Diegetic Artifacts (`artifacts.*`)
+
+| Tool | Use |
+| --- | --- |
+| `artifacts.list_artifacts` | Browse keyset pages. Veil DOWN and `$povEntityId` exclude concealed artifacts until revealed to the viewer. |
+| `artifacts.upsert_artifact` | Create or edit a standalone exhibit with `archetype`, `title`, `medium`, and `payload`. Optionally set `placeId`, `containerEntityId`, `visibleToEntityIds`, and `concealed`. |
+| `artifacts.reveal_artifact` | Supply `artifactId` and `witnessEntityIds[]` to record who saw it. Include `concealed: false` to clear concealment. |
+
+### 8. Guidance (`guidance.*`, effort-locked)
 
 | Tool | Use |
 | --- | --- |
 | `guidance.list_overrides` | Search overrides across `branch`, `world`, or `user_global` (`global`) layers and inspect composition modes. |
-| `guidance.read_effective_guidance` | Read a resolved `path`. Continue at `nextOffset` using `offset` until complete. |
-| `guidance.upsert_supplement` | Save Markdown (`> 64 KiB` supported) at `branch`, `world`, or `user_global` (`global`) layer with `path`, `content`, `mode` (`append` or `replace`), and optional `expectedRevision`. Large diffs summarize via bounded unified-diff hunks. |
-| `guidance.list_quarantined` | Inspect guidance archived during an upgrade across global, world, and branch layers; pass `includeContent: true` to read archived and shipped text. |
+| `guidance.read_effective_guidance` | Read a `path`. To compare versions, read it once with `layer: "shipped"` and again with `layer: "effective"`. Add `includeLayers: true` to see each contribution. Pass `nextOffset` as `offset` until complete. |
+| `guidance.upsert_supplement` | Save Markdown (`> 64 KiB` supported) at branch, world, or global scope with `layer`, `path`, `content`, `mode` (`append` or `replace`), and optional `expectedRevision`. Large diffs use bounded unified-diff hunks. |
+| `guidance.delete_override` | Remove a branch, world, or global override to inherit the next layer down to the shipped base. **Undo** restores the override. Attempts to change `.agents/*/config.yml` or `thinkingLevel` return `403 effort_locked`. |
+| `guidance.list_quarantined` | Inspect guidance archived during an upgrade across global, world, and branch layers. Pass `includeContent: true` to read archived and shipped text. |
 | `guidance.restore_quarantined` | Restore a quarantined artifact across global, world, or branch scope by `artifactId` with an explicit `append` or `replace` mode (preserving original layer on Undo). |
 | `guidance.list_workflows` | Find available workflows and their requirements. |
 
-### 4. Cast, minds and world graph (`cast_mind.*` & `world_graph.*`)
-
-| Tool | Use |
-| --- | --- |
-| `cast_mind.list_cast_roster` | Find the right character before selecting an actor. |
-| `cast_mind.read_mind_dossier` | Read the allowed identity, trajectory, relationships, knowledge, and memories for `actorId`. |
-| `cast_mind.read_waking_context_preview` | Inspect that actor's next-turn context, zone totals, and membrane audit. |
-| `cast_mind.who_knows` | Trace a receipt, artifact, article slug, or claim across witnesses, beliefs, and blind spots. |
-| `cast_mind.epistemic_query` | Give `factOrReceiptId` and a mode of `who_knows`, `earshot_of`, `witness_divergence`, or `rumor_path`. |
-| `cast_mind.recall` | Search the authenticated character's own memory with `query` and optional `entityRefs`. |
-| `cast_mind.set_speaker_color` | Set `speakerColorOklch` for `actorId`. |
-| `cast_mind.configure_seat` | Update a character's seat tier, understudy mode, or seat settings (effort/config fields are locked). |
-| `cast_mind.upsert_persona` | Update a character's identity, voice, outlets, or persona while preserving NPC private-backstory boundaries. |
-| `cast_mind.curate_mind` | Curate a character's `tier1` working slots, `beliefs`, `memories` (`strike`, `hide_secret`, `edit`), `desk` (`write`, `delete`), or `growth`/`tier3` proposals. |
-| `cast_mind.upsert_desk_note` | Save `contentMd` at an authorized `docPath` on the character's private desk (`Assistant` unlocked when `veilPolicy` is open). |
-| `cast_mind.merge_duplicate_actor` | Preview (`dryRun: true`) or atomically merge a duplicate character into a target character in one append-only CoW revision (`op_kind = "cast.merge"`, 1-click Undo, refusing human-PC-into-NPC merge) across entities/aliases, carried items/relations, minds/desk, World Book bindings, mounted Blueprint records, and active POV. |
-| `world_graph.world_graph_query` | Traverse entity relationships from root entities with optional type filters and hop limits. |
-| `world_graph.canon_check` | Check a proposed name or claim against protected unknowns. |
-| `world_graph.update_entity` | Update a kernel entity's canonical name, aliases, attributes, or standing. |
-| `world_graph.transfer_entity` | Transfer a physical entity to a new parent container, place, or portal. |
-
-### 5. Chronicle and turns (`chronicle.*` & `turns.*`)
+### 9. Chronicle and Turns (`chronicle.*` & `turns.*`)
 
 | Tool | Use |
 | --- | --- |
@@ -148,3 +217,7 @@ The grant's seat and mounted packs determine which entries appear. A missing too
 | `turns.send_turn` | Supply the observed `expectedHeadSeq` and input, channels, or attachments. |
 | `turns.list_rehearsals` | Page the rehearsal branches forked from this story. |
 | `turns.read_turn_forensics` | Inspect timing, token, and cache totals for `turnSeq` and page recorded engine friction. |
+
+**Preview a multi-month Skip.** Studio's **Test Preview** calls `POST /turns/skip-preview` under `/api/v1/worlds/:w/branches/:b` with `deltaMs` or `targetClockMs` and optional `realityId`. The dry run shows crossed cycles and the first stopping hinge, such as a due Promise or insufficient funds. Choose **Run to First Stop**, **Advance Time** if uninterrupted, or **Cancel**. RPE settles every active cycle up to and including `throughClockMs`. Nothing posts past the stop.
+
+**After release.** Play unlocks immediately. Veil DOWN shows only **World updating…**. In Showrunner, **Stage → Live → Character Settling** tracks Ensemble and Direct beats as each character takes in what they did and witnessed. Use **Retry** if needed. **Off-Screen Simulations** moves from **Waiting for reply release** to **Running live** to **Settled ✓**, with **Follow Live** and **Stop**. Released prose stays intact. Unrelated turns can proceed while overlapping work waits or preempts the simulation.
