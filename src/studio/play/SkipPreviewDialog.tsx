@@ -8,7 +8,7 @@ import type { PlayClient } from "./client";
 
 export interface Preview {
   startClockMs:number; requestedTargetClockMs:number; throughClockMs:number; stoppedEarly:boolean;
-  stoppingHinge?:{formattedDate:string;title:string;summary:string};
+  stoppingHinge?:{atClockMs?:number;formattedDate:string;title:string;summary:string};
   crossedCycles:{label:string;count:number;summary:string}[]; wordedSummary:string; paused:boolean;
 }
 interface Trial extends Preview {
@@ -32,7 +32,7 @@ export function StopSummary({preview:p,open}:{preview:Preview;open:boolean}) {
     </div> : open && <p>No scheduled cycles crossed.</p>}
     {p.paused ? <p data-tone="info">Clock paused. Resume this clock in Realities to advance time.</p> :
       p.stoppedEarly || stop ? <aside class="callout" data-tone="warn">
-        <strong>Stops early on {stop?.formattedDate || storyTime(p.throughClockMs)} for: </strong>
+        <strong>Stops early on {storyTime(stop?.atClockMs ?? p.throughClockMs)} for: </strong>
         {words(stop?.summary || stop?.title || p.wordedSummary,"A development needs your attention.")}
       </aside> : <p>{words(p.wordedSummary,"Time can advance without interruption.")}</p>}
   </section>;

@@ -2,6 +2,8 @@
 import type { Sql } from "postgres";
 import { compile, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { kernelValidators, type TurnSituation, type TurnWorkflowKind } from "../../kernel/types";
+import { readCut } from "../../kernel/cow/read";
+import { accrueLivedTime } from "../../kernel/realities";
 import { listPendingGrowthProposals, resolveGrowthProposal } from "../../minds/growth";
 import { selfRow } from "../../minds/tiers";
 import { drainSettlement, runPhaseA1Turn, type TurnInput, type TurnHost } from "../phase-a";
@@ -71,6 +73,10 @@ async function joinReply(sql: Sql, host: TurnHost, action: Extract<Editorial,{ s
     await storeBeat(tx,ref,{ ...beat, prose: clean.proseLiteral },index,clock,head.realityId,beat.speakerSpans ?? clean.speakerSpans,"joined");
     await commitRetellFilings(tx,ref,[beat]);
     await setClock(tx,ref,head.realityId,clock);
+    if (clock > head.clock) {
+      const cut = await readCut(tx, { ...ref, realityId: head.realityId });
+      await accrueLivedTime(tx, cut, Math.round(clock - head.clock));
+    }
     await tx`UPDATE rpe_v5.rpe_chronicle_take SET
       beat_actor_entry_points=beat_actor_entry_points || ${json(tx,{[index]:beat.entryPoints ?? {}})}::jsonb,
       provenance=provenance || jsonb_build_object('endClock',${clock}::float8,

@@ -325,13 +325,32 @@ function cycle(blueprintId:string,scheduleId:string,periodKey:string,clockMs:num
 }
 interface Span {
   ticks:number; centDrift:number; changed:Set<string>; cycles:Cycle[]; stop?:Hinge;
+  bySchedule:Map<string,{cycle:Cycle;firstClockMs:number}>;
+}
+// Keep the public period key and clock together at the latest tick. Only
+// the span needs the first timestamp to extend the range across sources.
+function collectCycle(span:Span,blueprintId:string,scheduleId:string,periodKey:string,clock:number) {
+  const key=JSON.stringify([blueprintId,scheduleId]);
+  const entry=span.bySchedule.get(key);
+  if (!entry) {
+    const item=cycle(blueprintId,scheduleId,periodKey,clock);
+    span.cycles.push(item);
+    span.bySchedule.set(key,{cycle:item,firstClockMs:clock});
+    return;
+  }
+  const existing=entry.cycle;
+  existing.count++;
+  entry.firstClockMs=Math.min(entry.firstClockMs,clock);
+  if (clock>existing.clockMs) existing.periodKey=periodKey;
+  existing.clockMs=Math.max(existing.clockMs,clock);
+  existing.summary=existing.label+" · "+dateLabel(entry.firstClockMs)+" → "+dateLabel(existing.clockMs);
 }
 function collect(span:Span,result:BlueprintSuccess,clock:number) {
   for (const d of result.beforeAfterDiff.after.blueprints ?? []) {
     if (d.kind==="tick") {
       span.ticks++;
       span.changed.add(d.key.entity_id);
-      span.cycles.push(cycle(d.key.blueprint_id,d.key.schedule_id,d.key.period_key,clock));
+      collectCycle(span,d.key.blueprint_id,d.key.schedule_id,d.key.period_key,clock);
     } else if (d.kind==="component") span.changed.add(d.key.entity_id);
     else if (d.kind==="record" && d.value) {
       for (const id of [d.value.owner_entity_id,d.value.target_entity_id,d.value.place_id]) if (id) span.changed.add(id);
@@ -396,7 +415,7 @@ async function runSpan(tx:TransactionSql,c:Cut,start:number,target:number,o:Opti
   o.signal?.throwIfAborted();
   const reality=await realityAt(tx,c);
   if (!reality) throw problem("not_found",404);
-  const span:Span={ticks:0,centDrift:0,changed:new Set(),cycles:[]};
+  const span:Span={ticks:0,centDrift:0,changed:new Set(),cycles:[],bySchedule:new Map()};
   if (reality.clockRateRatio===0 || start===target) return {span,through:start};
   const due=o.fixedSpan ? undefined : await firstPromise(tx,c,start,target);
   const end=due?.clockMs ?? target;
@@ -450,7 +469,7 @@ function report(c:Cut,start:number,target:number,through:number,span:Span,trial:
     message:trial ? "Previewed scheduled periods" : "Settled scheduled periods",
     data:{realityId:c.realityId,startClockMs:start,requestedTargetClockMs:target,throughClockMs:through,
       stoppingHinge:span.stop?.kind,ticks:span.ticks,centDrift:span.centDrift,
-      crossedCycles:span.cycles.map(({blueprintId,scheduleId,periodKey,clockMs})=>({blueprintId,scheduleId,periodKey,clockMs}))}});
+      crossedCycles:span.cycles.map(({blueprintId,scheduleId,periodKey,clockMs,count})=>({blueprintId,scheduleId,periodKey,clockMs,count}))}});
 }
 
 export async function previewTimeSkip(tx:TransactionSql,c:Cut,start:number,target:number,o:Options={}):Promise<SkipPreview> {

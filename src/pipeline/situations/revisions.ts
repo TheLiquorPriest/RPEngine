@@ -5,6 +5,7 @@ import { deriveDeterministicSeed, Xoshiro128StarStar } from "../../kernel/sovere
 import { advance } from "../../kernel/cow/write";
 import { clearBranch } from "../../kernel/cow";
 import { readCut, slicesAt } from "../../kernel/cow/read";
+import { accrueLivedTime } from "../../kernel/realities";
 import { branchTables } from "../../kernel/ddl/registry";
 import { lineage, transition } from "../../minds/tiers/access";
 import { mergedBeatPoints } from "../company/checkpoints";
@@ -485,6 +486,10 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
         WHERE world_id=${worldId} AND branch_id IN (${branchId},${undo.undoBranchId})
           AND literary_turn_seq=${turnSeq} AND take_id=${target.takeId}`;
       await setClock(tx,target,previous.provenance.realityId,endClock);
+      if (endClock > previous.provenance.startClock) {
+        const replayCut = await readCut(tx, { ...target, realityId: previous.provenance.realityId });
+        await accrueLivedTime(tx, replayCut, Math.round(endClock - previous.provenance.startClock));
+      }
     }
     const causalTake = carry ? previous.provenance.causalTake ?? previous.take_id : target.takeId;
     await insertTake(tx,target,carry ? "another_telling" : "afresh",seed,

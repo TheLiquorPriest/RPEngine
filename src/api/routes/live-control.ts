@@ -701,7 +701,7 @@ async function events(c:Context,q:{afterEventSeq:number;limit?:number}) {
 const amend=obj({action:oneOf(["begin","save_relock","cancel"]),expectedRevision:seq,
   outlineDraft:opt(obj({beats:arr(obj({...movementFields,id,content:requiredText,placeId:opt(id),acousticZoneId:opt(id),members:opt(arr(id))}))}))});
 export const liveControlRoutes:Route[]=[
-  route("GET",live,"owner_any_veil",obj({peek}),(c,q)=>board(sheet(c,q.peek),open(c))),
+  route("GET",live,"owner_any_veil",obj({peek}),(c,q)=>{const s=sheet(c,q.peek);return board(s,open(s));}),
   route("GET",live+"/events","owner_any_veil",obj({afterEventSeq:seq,limit:page.limit,peek}),
     (c,q)=>events(sheet(c,q.peek),q)),
   route("POST",live+"/steers","owner_any_veil",steer,steerSeat,"main"),
