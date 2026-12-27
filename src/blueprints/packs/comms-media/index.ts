@@ -16,17 +16,20 @@ const threadAuthority = {
   authorityTargetResolvers: [{ arg: "threadId", blueprintId: id, tableId: "channel_threads", lookupMode: "record_id" }],
 } as const;
 
+const v54 = {
+  actorBriefProjectors: [{
+    slot: "unread_comms", tableId: "channel_threads", matchMode: "owner", excludeStatuses: ["muted", "archived", "closed"],
+    countField: "unreadCount", textFields: ["title"],
+  }],
+  artifactArchetypeBindings: [{
+    archetypes: ["MessageThread", "TransmissionLog", "BroadcastClip"], deliveryMode: "advisory_hook",
+    fallbackTableId: "message_records", threadTableId: "channel_threads",
+  }],
+} as const;
+
 export const v53Meta = {
-  declarations: {
-    actorBriefProjectors: [{
-      slot: "unread_comms", tableId: "channel_threads", matchMode: "owner", excludeStatuses: ["muted", "archived", "closed"],
-      countField: "unreadCount", textFields: ["title"],
-    }],
-    artifactArchetypeBindings: [{
-      archetypes: ["MessageThread", "TransmissionLog", "BroadcastClip"], deliveryMode: "advisory_hook",
-      fallbackTableId: "message_records", threadTableId: "channel_threads",
-    }],
-  },
+  v54,
+  declarations: v54,
   verbAuthority: {
     draft_and_queue_message: {
       authorityTargets: [{ arg: "threadId", tableId: "channel_threads" }, { arg: "deviceId", tableId: "comm_devices" }],

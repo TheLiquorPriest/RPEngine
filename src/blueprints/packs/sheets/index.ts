@@ -85,17 +85,29 @@ const traitAuthority = {
   authorityTargetResolvers: [{ arg: "traitId", blueprintId: "sheets", tableId: "sheet_traits", lookupMode: "record_id" }],
 } as const;
 
+const sheetsV54 = {
+  competenceContributors: [{
+    tableId: "sheet_traits", mode: "trait_row", activeStatusKey: "active", idField: "id", titleField: "title", summaryField: "summary",
+  }],
+} as const;
+
 export const sheetsV53Meta: PackV53Meta = {
   workspaceAppId: "character-vitality-endeavors", suiteId: "character_rules",
-  declarations: {
-    competenceContributors: [{
-      tableId: "sheet_traits", mode: "trait_row", activeStatusKey: "active", idField: "id", titleField: "title", summaryField: "summary",
-    }],
-  },
+  v54: sheetsV54,
+  declarations: sheetsV54,
   verbAuthority: {
     tickClock: clockAuthority,
     advance_personal_clock: clockAuthority,
-    annotate_trait_or_note: traitAuthority,
+    annotate_trait_or_note: {
+      authorityTargets: [
+        { arg: "traitId", tableId: "sheet_traits" },
+        { arg: "actorId", tableId: "character_sheets" },
+      ],
+      authorityTargetResolvers: [
+        { arg: "traitId", blueprintId: "sheets", tableId: "sheet_traits", lookupMode: "record_id" },
+        { arg: "actorId", blueprintId: "sheets", tableId: "character_sheets", lookupMode: "record_id" },
+      ],
+    },
     invoke_signature_capability: traitAuthority,
   },
   epistemicLenses: ["personal"], povAuthorityGrants: [],

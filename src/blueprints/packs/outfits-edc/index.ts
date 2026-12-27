@@ -33,9 +33,12 @@ const itemAuthority = {
   authorityTargetResolvers: [{ arg: "itemEntityId" }],
 } as const;
 
+const outfitsEdcV54 = {} as const;
+
 export const outfitsEdcV53Meta: PackV53Meta = {
   workspaceAppId: "belongings-wardrobe", suiteId: "material_economy",
-  declarations: {},
+  v54: outfitsEdcV54,
+  declarations: outfitsEdcV54,
   verbAuthority: {
     swap_outfit_preset: {
       authorityTargets: [{ arg: "loadoutId", tableId: "edc_loadouts" }],

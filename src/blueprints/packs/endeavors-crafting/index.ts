@@ -14,17 +14,20 @@ const projectAuthority = {
   authorityTargetResolvers: [{ arg: "projectId", blueprintId: id, tableId: "endeavor_projects", lookupMode: "record_id" }],
 } as const;
 
+const v54 = {
+  periodSchedules: [{
+    scheduleId: "endeavor_progress", event: "onPeriodTick", cadence: "interval_elapsed", minGranularity: "narrative",
+    sourceTableId: "endeavor_projects", activeStatuses: ["active"],
+    excludedStatuses: ["ready", "completed", "cancelled", "closed", "archived"], entitySelector: "all_active_owners",
+  }],
+  promiseBindings: [{
+    promiseKinds: ["clock_obligation", "entity_detail"], tableId: "endeavor_projects", hookId: "endeavor_progress",
+  }],
+} as const;
+
 export const v53Meta = {
-  declarations: {
-    periodSchedules: [{
-      scheduleId: "endeavor_progress", event: "onPeriodTick", cadence: "interval_elapsed", minGranularity: "narrative",
-      sourceTableId: "endeavor_projects", activeStatuses: ["active"],
-      excludedStatuses: ["ready", "completed", "cancelled", "closed", "archived"], entitySelector: "all_active_owners",
-    }],
-    promiseBindings: [{
-      promiseKinds: ["clock_obligation", "entity_detail"], tableId: "endeavor_projects", hookId: "endeavor_progress", linkField: "projectId",
-    }],
-  },
+  v54,
+  declarations: v54,
   verbAuthority: {
     start_endeavor: { authorityTargets: [{ arg: "actorEntityId" }], authorityTargetResolvers: [{ arg: "actorEntityId" }] },
     allocate_materials_or_budget: { ...projectAuthority, authorityGrant: "treasury_spend" },

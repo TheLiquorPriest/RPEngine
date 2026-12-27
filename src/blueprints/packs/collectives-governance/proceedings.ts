@@ -53,7 +53,7 @@ async function adoptCharter(args) {
   const attributes=Object.fromEntries(Object.entries({
     orgKind,charterId,governanceStructure,summary,tags,headquartersPlaceId,parentCollectiveEntityId,primaryStoreId,
   }).filter(([,value])=>value!==undefined));
-  return {...saved,entityPatches:[{entityId:collectiveEntityId,attributes}]};
+  return bp.entity(collectiveEntityId) ? {...saved,entityPatches:[{entityId:collectiveEntityId,attributes}]} : saved;
 }
 async function upsert_collective({officers,...args}) {
   const saved=await adoptCharter(args);
@@ -134,6 +134,7 @@ async function issue_office_directive({actorId,...fields}) {
       !await holdsOfficeIn(actorId,group,"policy_directive",office.officeId))
     throw Error("This office cannot issue directives.");
   await activeCharter(group);
+  if (fields.endAtClockMs!=null && fields.endAtClockMs<=input.clockMs) throw Error("Choose an upcoming end date.");
   const status=directiveWindow(fields,input.clockMs);
   if (fields.dueClockMs!=null && fields.dueClockMs<input.clockMs) throw Error("Choose an upcoming deadline.");
   const directiveId=key("directive");
@@ -144,6 +145,8 @@ async function upsertDirective(args) {
   const directiveId=args.directiveId ?? key("directive");
   const old=(await bp.get("directives",directiveId))?.data;
   const next={issuedClockMs:Math.floor(input.clockMs),...old,...args,directiveId};
+  if (args.startAtClockMs===null) delete next.startAtClockMs;
+  if (args.endAtClockMs===null) delete next.endAtClockMs;
   if (!next.officeId || !next.title || !next.instruction) throw Error("Choose an office and enter a title and instructions.");
   const office=await find("offices",next.officeId);
   if (next.collectiveEntityId && next.collectiveEntityId!==office.collectiveEntityId)

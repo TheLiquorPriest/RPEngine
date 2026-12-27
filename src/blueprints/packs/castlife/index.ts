@@ -111,18 +111,24 @@ const retinueAuthority = {
   authorityTargetResolvers: [{ arg: "retinueId", blueprintId: "castlife", tableId: "retinue_members", lookupMode: "record_id" }],
 } as const;
 
+const castlifeV54 = {
+  periodSchedules: [
+    { scheduleId: "castlife_hourly", event: "onPeriodTick", cadence: "hourly", minGranularity: "narrative",
+      sourceTableId: "routines", activeStatuses: ["active", "held"], excludedStatuses: ["retired", "cancelled", "archived"],
+      entitySelector: "owner", expiryField: "nextClockMs" },
+    { scheduleId: "castlife_hourly", event: "onPeriodTick", cadence: "scheduled_timestamps", minGranularity: "narrative",
+      sourceTableId: "obligations", activeStatuses: ["scheduled"], excludedStatuses: ["arrived", "missed", "fulfilled", "cancelled", "archived"],
+      entitySelector: "owner", startAtField: "nextSignalClockMs", expiryField: "dueClockMs" },
+  ],
+  promiseBindings: [{
+    promiseKinds: ["offscreen_character_beat"], tableId: "offscreen_beats", hookId: "castlife_intersection_settle",
+  }],
+} as const;
+
 export const castlifeV53Meta: PackV53Meta = {
   workspaceAppId: "orgs-governance-people", suiteId: "social_institutions",
-  declarations: {
-    periodSchedules: [
-      { scheduleId: "castlife_hourly", event: "onPeriodTick", cadence: "hourly", minGranularity: "narrative",
-        sourceTableId: "routines", activeStatuses: ["active", "held"], excludedStatuses: ["retired", "cancelled", "archived"],
-        entitySelector: "owner", timestampArrayField: "nextClockMs" },
-      { scheduleId: "castlife_hourly", event: "onPeriodTick", cadence: "scheduled_timestamps", minGranularity: "narrative",
-        sourceTableId: "obligations", activeStatuses: ["scheduled"], excludedStatuses: ["arrived", "missed", "fulfilled", "cancelled", "archived"],
-        entitySelector: "owner", timestampArrayField: "dueClockMs" },
-    ],
-  },
+  v54: castlifeV54,
+  declarations: castlifeV54,
   verbAuthority: {
     assign_retinue_task: retinueAuthority,
     adjust_wages_or_provisions: retinueAuthority,

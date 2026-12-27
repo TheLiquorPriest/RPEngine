@@ -73,22 +73,25 @@ const category = oneOf(["etiquette","honorific","taboo","dress_code","faith","id
 const custom = {normId:text,placeId:text,collectiveEntityId:opt(text),category,title:text,guidanceText:text,publicVisibility:bool()};
 const normEntry = obj({...custom,...privacy,...publicationFields,publication:opt(oneOf(["public","private"]))});
 
+const calendarCultureV54 = {
+  clockBoundaryDriver: {
+    calendarTableId: "calendars", localStatusKey: "local", configField: "config", scheduleId: "calendar_day",
+    participantListFields: ["paydayEntityIds", "observerEntityIds"], periodKind: "calendar_day",
+  },
+  periodSchedules: [{
+    scheduleId: "calendar_day", event: "onPeriodTick", cadence: "daily", minGranularity: "narrative",
+    sourceTableId: "calendars", activeStatuses: ["local"], entitySelector: "place",
+  }],
+  actorBriefProjectors: [{
+    slot: "story_date", tableId: "calendars", matchMode: "owner", includeStatuses: ["observed", "local"],
+    textFields: ["date.localDate", "localTime", "date.season"],
+  }],
+} as const;
+
 export const calendarCultureV53Meta: PackV53Meta = {
   workspaceAppId: "caseboard-vows-calendar", suiteId: "spatial_world",
-  declarations: {
-    clockBoundaryDriver: {
-      calendarTableId: "calendars", localStatusKey: "local", configField: "config", scheduleId: "calendar_day",
-      participantListFields: ["paydayEntityIds", "observerEntityIds"], periodKind: "calendar_day",
-    },
-    periodSchedules: [{
-      scheduleId: "calendar_day", event: "onPeriodTick", cadence: "daily", minGranularity: "narrative",
-      sourceTableId: "calendars", activeStatuses: ["local"], entitySelector: "place",
-    }],
-    actorBriefProjectors: [{
-      slot: "story_date", tableId: "calendars", matchMode: "owner", includeStatuses: ["observed", "local"],
-      textFields: ["date.localDate", "localTime", "date.season"],
-    }],
-  },
+  v54: calendarCultureV54,
+  declarations: calendarCultureV54,
   verbAuthority: {
     schedule_appointment_or_reminder: {
       authorityTargets: [{ arg: "actorId" }],

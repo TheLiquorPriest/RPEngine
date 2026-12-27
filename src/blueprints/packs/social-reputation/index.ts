@@ -9,13 +9,16 @@ import { recipientBatchGuestHelper, type PackV53Meta } from "../v53-domain";
 import { socialSource } from "./domain";
 
 const id = "social-reputation";
+const v54 = {
+  actorBriefProjectors: [{
+    slot: "custom_pressure", customSlotKey: "social_standing", label: "Reputation & standing", tableId: "standing_tracks",
+    matchMode: "owner", textFields: ["label", "reputationLabel"],
+  }],
+} as const;
+
 export const v53Meta = {
-  declarations: {
-    actorBriefProjectors: [{
-      slot: "custom_pressure", customSlotKey: "social_standing", label: "Reputation & standing", tableId: "standing_tracks",
-      matchMode: "owner", textFields: ["label", "reputationLabel"],
-    }],
-  },
+  v54,
+  declarations: v54,
   verbAuthority: {
     record_personal_impression: {
       authorityTargets: [{ arg: "actorEntityId" }],

@@ -14,23 +14,26 @@ const commitmentAuthority = {
   authorityTargetResolvers: [{ arg: "commitmentId", blueprintId: id, tableId: "commitment_records", lookupMode: "record_id" }],
 } as const;
 
+const v54 = {
+  periodSchedules: [{
+    scheduleId: "commitment_deadline", event: "onPeriodTick", cadence: "interval_elapsed", minGranularity: "narrative",
+    sourceTableId: "commitment_records", activeStatuses: ["active"], entitySelector: "all_active_owners",
+    excludedStatuses: ["fulfilled", "broken", "waived", "cancelled", "expired", "completed", "closed", "archived"],
+  }],
+  actorBriefProjectors: [{
+    slot: "urgent_vows", tableId: "commitment_records", matchMode: "owner",
+    includeStatuses: ["active"], excludeStatuses: ["fulfilled", "broken", "waived", "closed", "archived"],
+    textFields: ["title", "label", "promise", "summary", "termsSummary"],
+  }],
+  promiseBindings: [{
+    promiseKinds: ["clock_obligation", "consequence_ruling"], tableId: "commitment_records",
+    hookId: "commitment_deadline", linkField: "storyPromiseId",
+  }],
+} as const;
+
 export const v53Meta = {
-  declarations: {
-    periodSchedules: [{
-      scheduleId: "commitment_deadline", event: "onPeriodTick", cadence: "interval_elapsed", minGranularity: "narrative",
-      sourceTableId: "commitment_records", activeStatuses: ["active"], entitySelector: "all_active_owners",
-      excludedStatuses: ["fulfilled", "broken", "waived", "cancelled", "expired", "completed", "closed", "archived"],
-    }],
-    actorBriefProjectors: [{
-      slot: "urgent_vows", tableId: "commitment_records", matchMode: "field_equals_actor", matchField: "holderEntityId",
-      includeStatuses: ["active"], excludeStatuses: ["fulfilled", "broken", "waived", "closed", "archived"],
-      textFields: ["title", "label", "promise", "summary", "termsSummary"],
-    }],
-    promiseBindings: [{
-      promiseKinds: ["clock_obligation", "consequence_ruling"], tableId: "commitment_records",
-      hookId: "commitment_deadline", linkField: "storyPromiseId",
-    }],
-  },
+  v54,
+  declarations: v54,
   verbAuthority: {
     record_promise_or_vow: {
       authorityTargets: [{ arg: "actorEntityId" }],

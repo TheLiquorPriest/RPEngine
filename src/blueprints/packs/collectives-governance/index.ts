@@ -1,6 +1,6 @@
 // CORE §§3.3, 9.3, 16.4, 16.7 and API §14.1. Charters own voting rules.
 // Appointments project their powers into the kernel's office relations.
-import { arr, bool, int, num, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
+import { arr, bool, int, nullable, num, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
 import { authorityGrantKindSchema, authorityGrantSchema } from "../../../kernel/types";
 import { definePackV53 } from "../../sdk/declarations";
 import { defineBlueprintTable, text } from "../../sdk/schema";
@@ -61,28 +61,31 @@ const motion = obj({
   graphNodes:arr(point),graphEdges:arr(edge),voteLabel:text,
 });
 
+const collectivesGovernanceV54 = {
+  authorityProvider: {
+    officeTableId: "offices", holderField: "holderEntityId", collectiveField: "collectiveEntityId",
+    grantsField: "authorityGrants", validUntilField: "validUntilClockMs", activeStatuses: ["filled", "active"],
+    relationType: "holds_office_in", relationIdPrefix: "office:",
+  },
+  periodSchedules: [{
+    scheduleId: "directive_window", event: "onPeriodTick", cadence: "interval_elapsed", minGranularity: "narrative",
+    sourceTableId: "directives", activeStatuses: ["scheduled", "active"], excludedStatuses: ["expired", "fulfilled", "revoked"],
+    entitySelector: "owner", startAtField: "startAtClockMs", endAtField: "endAtClockMs",
+  }],
+  actorBriefProjectors: [{
+    slot: "offices", tableId: "offices", matchMode: "owner",
+    includeStatuses: ["filled", "active"], excludeStatuses: ["vacant", "suspended", "closed", "archived", "revoked", "expired"],
+    textFields: ["obligation", "officeTitle", "title", "label"],
+  }],
+  competenceContributors: [{
+    tableId: "offices", mode: "office_authority", activeStatusKey: "filled", validUntilField: "validUntilClockMs", idField: "officeId", titleField: "title",
+  }],
+} as const;
+
 export const collectivesGovernanceV53Meta: PackV53Meta = {
   workspaceAppId: "orgs-governance-people", suiteId: "social_institutions",
-  declarations: {
-    authorityProvider: {
-      officeTableId: "offices", holderField: "holderEntityId", collectiveField: "collectiveEntityId",
-      grantsField: "authorityGrants", validUntilField: "validUntilClockMs", activeStatuses: ["filled", "active"],
-      relationType: "holds_office_in", relationIdPrefix: "office:",
-    },
-    periodSchedules: [{
-      scheduleId: "directive_window", event: "onPeriodTick", cadence: "interval_elapsed", minGranularity: "narrative",
-      sourceTableId: "directives", activeStatuses: ["scheduled", "active"], excludedStatuses: ["expired", "fulfilled", "revoked"],
-      entitySelector: "owner", startAtField: "startAtClockMs", endAtField: "endAtClockMs",
-    }],
-    actorBriefProjectors: [{
-      slot: "offices", tableId: "offices", matchMode: "field_equals_actor", matchField: "holderEntityId",
-      includeStatuses: ["filled", "active"], excludeStatuses: ["vacant", "suspended", "closed", "archived", "revoked", "expired"],
-      textFields: ["obligation", "officeTitle", "title", "label"],
-    }],
-    competenceContributors: [{
-      tableId: "offices", mode: "office_authority", activeStatusKey: "filled", validUntilField: "validUntilClockMs", titleField: "title",
-    }],
-  },
+  v54: collectivesGovernanceV54,
+  declarations: collectivesGovernanceV54,
   verbAuthority: {
     issue_office_directive: {
       authorityGrant: "policy_directive",
@@ -90,10 +93,10 @@ export const collectivesGovernanceV53Meta: PackV53Meta = {
       authorityTargetResolvers: [{ arg: "officeId", blueprintId: "collectives-governance", tableId: "offices", lookupMode: "record_id" }],
     },
     propose_or_vote_motion: {
-      authorityTargets: [{ arg: "collectiveEntityId" }, { arg: "motionId", tableId: "motions" }],
+      authorityTargets: [{ arg: "actorId" }, { arg: "motionId", tableId: "pending_votes" }],
       authorityTargetResolvers: [
-        { arg: "collectiveEntityId" },
-        { arg: "motionId", blueprintId: "collectives-governance", tableId: "motions", lookupMode: "record_id" },
+        { arg: "actorId" },
+        { arg: "motionId", blueprintId: "collectives-governance", tableId: "pending_votes", lookupMode: "actor_pair" },
       ],
     },
     inspect_charter_and_laws: {
@@ -156,7 +159,8 @@ export const collectivesGovernanceBlueprint = definePackV53({
     povVerb("issue_office_directive","Issue a directive","Give instructions under your current office.",
       directiveFields,directive),
     verb("upsertDirective","Manage a directive","Set instructions, their effective dates and the status of a directive.",
-      obj({...directiveFields,directiveId:opt(text),officeId:opt(text),title:opt(text),instruction:opt(text),
+      obj({...directiveFields,startAtClockMs:opt(nullable(integer)),endAtClockMs:opt(nullable(integer)),
+        directiveId:opt(text),officeId:opt(text),title:opt(text),instruction:opt(text),
         collectiveEntityId:opt(text),issuerEntityId:opt(text),issuedClockMs:opt(integer),status:directiveStatus}),directive),
     povVerb("propose_or_vote_motion","Propose or vote","Bring a question to your group or cast your own vote.",
       {collectiveEntityId:text,motionId:opt(text),vote:opt(oneOf(["for","against"])),

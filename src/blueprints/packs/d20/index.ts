@@ -72,13 +72,16 @@ const profileAuthority = {
   authorityTargetResolvers: [{ arg: "entityId", blueprintId: "d20", tableId: "ability_profiles", lookupMode: "record_id" }],
 } as const;
 
+const d20V54 = {
+  competenceContributors: [{
+    tableId: "ability_profiles", mode: "ranked_skills_map", activeStatusKey: "active", skillsField: "skills",
+  }],
+} as const;
+
 export const d20V53Meta: PackV53Meta = {
   workspaceAppId: "character-vitality-endeavors", suiteId: "character_rules",
-  declarations: {
-    competenceContributors: [{
-      tableId: "ability_profiles", mode: "ranked_skills_map", activeStatusKey: "active", skillsField: "skills",
-    }],
-  },
+  v54: d20V54,
+  declarations: d20V54,
   verbAuthority: {
     rollCheck: profileAuthority,
     rollSavingThrow: profileAuthority,

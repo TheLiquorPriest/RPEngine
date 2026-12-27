@@ -79,6 +79,7 @@ export type ArtifactContract = {
 });
 
 export interface PackV53Meta {
+  readonly v54?: PackV54Declarations;
   readonly declarations: PackV54Declarations;
   readonly workspaceAppId: V53WorkspaceAppId;
   readonly secondaryWorkspaceAppIds?: readonly V53WorkspaceAppId[];

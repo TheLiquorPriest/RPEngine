@@ -14,18 +14,21 @@ const conditionAuthority = {
   authorityTargetResolvers: [{ arg: "conditionId", blueprintId: id, tableId: "condition_entries", lookupMode: "record_id" }],
 } as const;
 
+const v54 = {
+  actorBriefProjectors: [{
+    slot: "conditions", tableId: "condition_entries", matchMode: "owner", includeStatuses: ["active", "recovering"],
+    excludeStatuses: ["resolved", "recovered", "closed", "archived"],
+    textFields: ["subjectiveSensation", "sensation", "sensorySummary", "symptom", "condition", "label", "title", "kind"],
+  }],
+  competenceContributors: [{
+    tableId: "condition_entries", mode: "condition_limitation", activeStatusKey: "active",
+    idField: "conditionId", titleField: "label", summaryField: "subjectiveSensation",
+  }],
+} as const;
+
 export const v53Meta = {
-  declarations: {
-    actorBriefProjectors: [{
-      slot: "conditions", tableId: "condition_entries", matchMode: "owner", includeStatuses: ["active", "recovering"],
-      excludeStatuses: ["resolved", "recovered", "closed", "archived"],
-      textFields: ["subjectiveSensation", "sensation", "sensorySummary", "symptom", "condition", "label", "title", "kind"],
-    }],
-    competenceContributors: [{
-      tableId: "condition_entries", mode: "condition_limitation", activeStatusKey: "active",
-      idField: "conditionId", titleField: "label", summaryField: "subjectiveSensation",
-    }],
-  },
+  v54,
+  declarations: v54,
   verbAuthority: {
     log_rest_or_recovery: conditionAuthority,
     apply_treatment_or_medication: conditionAuthority,

@@ -50,14 +50,17 @@ const cardAuthority = {
   authorityTargetResolvers: [{ arg: "cardId", blueprintId: "economy-modern-banking", tableId: "payment_cards", lookupMode: "record_id" }],
 } as const;
 
+const economyModernBankingV54 = {
+  actorBriefProjectors: [{
+    slot: "card_alert", tableId: "payment_cards", matchMode: "owner", includeStatuses: ["lost", "frozen"],
+    excludeStatuses: ["active", "replaced", "cancelled", "closed", "archived"], textFields: ["label", "statusLabel"],
+  }],
+} as const;
+
 export const economyModernBankingV53Meta: PackV53Meta = {
   workspaceAppId: "finances-holdings", suiteId: "material_economy",
-  declarations: {
-    actorBriefProjectors: [{
-      slot: "card_alert", tableId: "payment_cards", matchMode: "owner", includeStatuses: ["lost", "frozen"],
-      excludeStatuses: ["active", "replaced", "cancelled", "closed", "archived"], textFields: ["label", "statusLabel", "status"],
-    }],
-  },
+  v54: economyModernBankingV54,
+  declarations: economyModernBankingV54,
   verbAuthority: {
     freeze_or_unfreeze_card: { ...cardAuthority, authorityGrant: "treasury_spend" },
     adjust_card_limit: { ...cardAuthority, authorityGrant: "treasury_spend" },

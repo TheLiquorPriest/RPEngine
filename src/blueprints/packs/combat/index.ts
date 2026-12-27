@@ -97,15 +97,18 @@ const encounterAuthority = {
   authorityTargetResolvers: [{ arg: "encounterId", blueprintId: "combat", tableId: "encounters", lookupMode: "record_id" }],
 } as const;
 
+const combatV54 = {
+  actorBriefProjectors: [{
+    slot: "custom_pressure", customSlotKey: "active_encounter", label: "Active encounter", tableId: "encounters",
+    matchMode: "owner", includeStatuses: ["open", "active"], excludeStatuses: ["ended", "closed", "archived"],
+    textFields: ["name", "acting"],
+  }],
+} as const;
+
 export const combatV53Meta: PackV53Meta = {
   workspaceAppId: "character-vitality-endeavors", suiteId: "character_rules",
-  declarations: {
-    actorBriefProjectors: [{
-      slot: "custom_pressure", customSlotKey: "active_encounter", label: "Active encounter", tableId: "encounters",
-      matchMode: "owner", includeStatuses: ["open", "active"], excludeStatuses: ["ended", "closed", "archived"],
-      textFields: ["name", "acting"],
-    }],
-  },
+  v54: combatV54,
+  declarations: combatV54,
   verbAuthority: {
     declare_tactical_stance: encounterAuthority,
     commit_stakes_resource: encounterAuthority,

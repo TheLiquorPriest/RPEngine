@@ -116,25 +116,35 @@ const accountAuthority = {
   authorityTargetResolvers: [{ arg: "accountId", blueprintId: "economy-core", tableId: "accounts", lookupMode: "record_id" }],
 } as const;
 
-export const economyCoreV53Meta: PackV53Meta = {
-  workspaceAppId: "finances-holdings", suiteId: "material_economy",
-  declarations: {
-    periodSchedules: [{
-      scheduleId: "payday_1_15", event: "onPeriodTick", cadence: "payday_1_15", minGranularity: "narrative",
-      sourceTableId: "recurring_flows", activeStatuses: ["active"], excludedStatuses: ["suspended", "disputed", "estate_claim", "closed"],
-      entitySelector: "owner", startAtField: "startAtClockMs", endAtField: "endAtClockMs",
-      participantClosure: { linkFields: ["sourceAccountId", "destAccountId"], targetTableId: "accounts", parentFilterValue: "payday_1_15" },
-    }],
-    actorBriefProjectors: [{
+const economyCoreV54 = {
+  periodSchedules: [{
+    scheduleId: "payday_1_15", event: "onPeriodTick", cadence: "payday_1_15", minGranularity: "narrative",
+    sourceTableId: "recurring_flows", activeStatuses: ["active"], excludedStatuses: ["suspended", "disputed", "estate_claim", "closed"],
+    entitySelector: "owner", startAtField: "startAtClockMs", endAtField: "endAtClockMs",
+    participantClosure: { linkFields: ["sourceAccountId", "destAccountId"], targetTableId: "accounts", parentFilterValue: "payday_1_15" },
+  }],
+  actorBriefProjectors: [
+    {
+      slot: "spendable_cash", tableId: "accounts", matchMode: "owner",
+      includeStatuses: ["active"], excludeStatuses: ["closed", "frozen", "estate_frozen", "frozen_estate", "archived"],
+      currencyFields: ["currency", "minorUnits", "availableMinor", "balanceMinor", "holdsMinor"],
+    },
+    {
       slot: "spendable_cash", tableId: "accounts", matchMode: "field_equals_actor", matchField: "presumedHolderEntityId",
       includeStatuses: ["active"], excludeStatuses: ["closed", "frozen", "estate_frozen", "frozen_estate", "archived"],
       currencyFields: ["currency", "minorUnits", "availableMinor", "balanceMinor", "holdsMinor"],
-    }],
-    promiseBindings: [{
-      promiseKinds: ["inventory_currency", "clock_obligation"], tableId: "recurring_flows", hookId: "settleFlows", linkField: "flowId",
-    }],
-    artifactArchetypeBindings: [{ archetypes: ["ReceiptLedger"], deliveryMode: "advisory_hook", fallbackTableId: "receipt_evidence" }],
-  },
+    },
+  ],
+  promiseBindings: [{
+    promiseKinds: ["inventory_currency", "clock_obligation"], tableId: "recurring_flows", hookId: "settleFlows",
+  }],
+  artifactArchetypeBindings: [{ archetypes: ["ReceiptLedger"], deliveryMode: "advisory_hook", fallbackTableId: "receipt_evidence" }],
+} as const;
+
+export const economyCoreV53Meta: PackV53Meta = {
+  workspaceAppId: "finances-holdings", suiteId: "material_economy",
+  v54: economyCoreV54,
+  declarations: economyCoreV54,
   verbAuthority: {
     transfer_funds: {
       authorityGrant: "treasury_spend",
@@ -145,8 +155,9 @@ export const economyCoreV53Meta: PackV53Meta = {
     log_purchase_expense: accountAuthority,
     sign_or_amend_contract: {
       authorityGrant: "treasury_spend",
-      authorityTargets: [{ arg: "partyEntityId" }, { arg: "contractId", tableId: "contracts" }],
+      authorityTargets: [{ arg: "actorId" }, { arg: "partyEntityId" }, { arg: "contractId", tableId: "contracts" }],
       authorityTargetResolvers: [
+        { arg: "actorId" },
         { arg: "partyEntityId" },
         { arg: "contractId", blueprintId: "economy-core", tableId: "contracts", lookupMode: "record_id" },
       ],
@@ -251,7 +262,7 @@ export const economyCoreBlueprint = definePackV53({
     verb("recordIncomeOrExpense","Record income or an expense","Balance an outside payment against the currency reserve.",
       obj({ ...payment, accountId: text, direction: oneOf(["income","expense"]),...signatures }),result,true),
     verb("upsertRecurringFlow","Schedule a payment","Set or amend a salary, rent, allowance or other regular payment.",
-      obj({ ...flowFields, flowId: opt(text), ...signatures }),flow,true),
+      obj({ ...flowFields, startAtClockMs: opt(nullable(integer)), endAtClockMs: opt(nullable(integer)), flowId: opt(text), ...signatures }),flow,true),
     verb("upsertHolding","Record property","Update a share, lease, trust interest or debt.",
       obj({ ...holdingFields, holdingKind:union([holdingFields.holdingKind,oneOf(["trust beneficiary","debt note","royalty right","mineral interest"])]),
         holdingId: opt(text) }),holding),

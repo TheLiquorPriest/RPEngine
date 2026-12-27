@@ -95,19 +95,21 @@ const skyMap: NodeOf<"ParcelMap"> = {
     { id: "visibility", label: "Visibility", metricKey: "visibility" },
     { id: "wind", label: "Wind", metricKey: "wind" }, { id: "sound", label: "Background noise", metricKey: "sound" }],
 };
+const weatherV54 = {
+  periodSchedules: [{
+    scheduleId: "weather_step", event: "onPeriodTick", cadence: "scheduled_timestamps", minGranularity: "narrative",
+    sourceTableId: "region_weather", entitySelector: "place", timestampArrayField: "stagedCourse",
+    expiryField: "abnormalOverride.expiresAtClockMs",
+  }],
+  actorBriefProjectors: [
+    { slot: "weather", tableId: "sensory_conditions", matchMode: "owner", textFields: ["sensorySummary", "condition", "label"] },
+    { slot: "weather", tableId: "region_weather", matchMode: "place", textFields: ["sensorySummary", "condition", "label"] },
+  ],
+} as const;
 export const weatherV53Meta: PackV53Meta = {
   workspaceAppId: "atlas-maps", secondaryWorkspaceAppIds: ["caseboard-vows-calendar"], suiteId: "spatial_world",
-  declarations: {
-    periodSchedules: [{
-      scheduleId: "weather_step", event: "onPeriodTick", cadence: "scheduled_timestamps", minGranularity: "narrative",
-      sourceTableId: "region_weather", entitySelector: "place", timestampArrayField: "stagedCourse[].atClockMs",
-      expiryField: "abnormalOverride.expiresAtClockMs",
-    }],
-    actorBriefProjectors: [
-      { slot: "weather", tableId: "sensory_conditions", matchMode: "owner", textFields: ["sensorySummary", "condition", "label"] },
-      { slot: "weather", tableId: "region_weather", matchMode: "place", textFields: ["sensorySummary", "condition", "label"] },
-    ],
-  },
+  v54: weatherV54,
+  declarations: weatherV54,
   verbAuthority: {
     check_local_forecast: { readOnlyInspection: true, authorityTargetResolvers: [{ arg: "actorId" }] },
     read_sky: {

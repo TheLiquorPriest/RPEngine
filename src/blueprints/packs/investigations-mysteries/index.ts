@@ -14,15 +14,17 @@ const boardAuthority = {
   authorityTargetResolvers: [{ arg: "boardId", blueprintId: id, tableId: "case_boards", lookupMode: "record_id" }],
 } as const;
 
+const v54 = {
+  actorBriefProjectors: [{
+    slot: "custom_pressure", customSlotKey: "open_contradiction", label: "Open contradiction", tableId: "working_hypotheses",
+    matchMode: "owner", includeStatuses: ["hunch", "working_theory"], excludeStatuses: ["confirmed", "refuted", "archived"],
+    textFields: ["contradictionNote", "statement"],
+  }],
+} as const;
+
 export const v53Meta = {
-  declarations: {
-    artifactArchetypeBindings: [{ archetypes: ["CaseExhibit"], deliveryMode: "advisory_hook", fallbackTableId: "clue_pins" }],
-    actorBriefProjectors: [{
-      slot: "custom_pressure", customSlotKey: "open_contradiction", label: "Open contradiction", tableId: "working_hypotheses",
-      matchMode: "owner", includeStatuses: ["hunch", "working_theory"], excludeStatuses: ["confirmed", "refuted", "archived"],
-      textFields: ["contradictionNote", "statement"],
-    }],
-  },
+  v54,
+  declarations: v54,
   verbAuthority: {
     pin_clue_to_caseboard: boardAuthority,
     link_evidence_nodes: boardAuthority,

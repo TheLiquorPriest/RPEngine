@@ -353,7 +353,8 @@ async function upsertRecurringFlow({actorEntityId,signatoryEntityIds,...args}) {
     // A frozen split account or a change of management must not prevent cancellation.
     return save("recurring_flows",flowId,{...old,status:"closed",statusLabel:"Closed"},"Stopped scheduled payment · "+old.label);
   }
-  const start=args.startAtClockMs ?? old?.startAtClockMs,end=args.endAtClockMs ?? old?.endAtClockMs;
+  const start=args.startAtClockMs===null ? undefined : (args.startAtClockMs ?? old?.startAtClockMs);
+  const end=args.endAtClockMs===null ? undefined : (args.endAtClockMs ?? old?.endAtClockMs);
   if (start!=null && end!=null && end<=start) throw Error("Choose an end date after the start date.");
   const source=await find("accounts",args.sourceAccountId),dest=await find("accounts",args.destAccountId);
   if (source.accountId===dest.accountId || system(source) || system(dest) ||
@@ -366,6 +367,8 @@ async function upsertRecurringFlow({actorEntityId,signatoryEntityIds,...args}) {
     throw Error("The next installment has already been paid. Wait for its due date before changing the schedule.");
   const data={paidMinor:0,arrearsMinor:0,cadence:"recurring",...old,...args,flowId,status,minorUnits:source.minorUnits,
     statusLabel:status==="active" && old?.paidAhead ? "Paid ahead" : labelFor(status)};
+  if (args.startAtClockMs===null) delete data.startAtClockMs;
+  if (args.endAtClockMs===null) delete data.endAtClockMs;
   if (old && (status==="disputed" || old.status==="disputed")) {
     data.daysLate=old.daysLate;
     data.lateFeeMinorUnits=old.lateFeeMinorUnits;
@@ -407,6 +410,8 @@ async function upsertHolding(args) {
 async function payFlow({flowId,...signers}) {
   const f=await find("recurring_flows",flowId);
   if (f.status!=="active" || f.paidAhead) throw Error("Choose an unpaid, active bill.");
+  if (!f.arrearsMinor && f.endAtClockMs!=null && input.clockMs>=f.endAtClockMs)
+    throw Error("This scheduled payment has ended.");
   const source=active(await find("accounts",f.sourceAccountId)),dest=active(await find("accounts",f.destAccountId));
   const amount=f.arrearsMinor || f.amountMinor;
   await checkSigners(source,{...signers,amountMinor:amount},await spendingRoom(source));

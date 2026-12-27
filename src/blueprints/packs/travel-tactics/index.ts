@@ -62,15 +62,18 @@ const actorAuthority = {
   authorityTargetResolvers: [{ arg: "actorId" }],
 } as const;
 
+const travelTacticsV54 = {
+  actorBriefProjectors: [{
+    slot: "custom_pressure", customSlotKey: "active_route", label: "Active journey", tableId: "routes",
+    matchMode: "owner", includeStatuses: ["Planned", "Traveling"], excludeStatuses: ["Arrived", "closed", "archived"],
+    textFields: ["label", "nextStop"],
+  }],
+} as const;
+
 export const travelTacticsV53Meta: PackV53Meta = {
   workspaceAppId: "atlas-maps", suiteId: "spatial_world",
-  declarations: {
-    actorBriefProjectors: [{
-      slot: "custom_pressure", customSlotKey: "active_route", label: "Active journey", tableId: "routes",
-      matchMode: "owner", includeStatuses: ["Planned", "Traveling"], excludeStatuses: ["Arrived", "closed", "archived"],
-      textFields: ["label", "nextStop"],
-    }],
-  },
+  v54: travelTacticsV54,
+  declarations: travelTacticsV54,
   verbAuthority: {
     drop_waypoint: actorAuthority,
     measure_route_eta: {

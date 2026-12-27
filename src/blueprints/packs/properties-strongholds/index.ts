@@ -15,22 +15,25 @@ const propertyAuthority = {
   authorityTargetResolvers: [{ arg: "propertyId", blueprintId: id, tableId: "property_records", lookupMode: "record_id" }],
 } as const;
 
+const v54 = {
+  periodSchedules: [{
+    scheduleId: "property_upkeep", event: "onPeriodTick", cadence: "interval_elapsed", minGranularity: "narrative",
+    sourceTableId: "upkeep_schedules", activeStatuses: ["active"], excludedStatuses: ["paused", "closed", "cancelled", "expired", "archived"],
+    entitySelector: "all_active_owners",
+  }],
+  promiseBindings: [{
+    promiseKinds: ["clock_obligation", "inventory_currency"], tableId: "upkeep_schedules", hookId: "property_upkeep",
+  }],
+  actorBriefProjectors: [{
+    slot: "custom_pressure", customSlotKey: "property_security", label: "Property security", tableId: "property_records",
+    matchMode: "owner", includeStatuses: ["active", "under_repair"], excludeStatuses: ["retired", "closed", "archived"],
+    textFields: ["label", "securityPosture"],
+  }],
+} as const;
+
 export const v53Meta = {
-  declarations: {
-    periodSchedules: [{
-      scheduleId: "property_upkeep", event: "onPeriodTick", cadence: "interval_elapsed", minGranularity: "narrative",
-      sourceTableId: "upkeep_schedules", activeStatuses: ["active"], excludedStatuses: ["paused", "closed", "cancelled", "expired", "archived"],
-      entitySelector: "all_active_owners",
-    }],
-    promiseBindings: [{
-      promiseKinds: ["clock_obligation", "inventory_currency"], tableId: "upkeep_schedules", hookId: "property_upkeep", linkField: "scheduleId",
-    }],
-    actorBriefProjectors: [{
-      slot: "custom_pressure", customSlotKey: "property_security", label: "Property security", tableId: "property_records",
-      matchMode: "owner", includeStatuses: ["active", "under_repair"], excludeStatuses: ["retired", "closed", "archived"],
-      textFields: ["label", "securityPosture"],
-    }],
-  },
+  v54,
+  declarations: v54,
   verbAuthority: {
     manage_access_key: propertyAuthority,
     update_security_posture: propertyAuthority,
