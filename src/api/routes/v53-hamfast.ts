@@ -1,6 +1,6 @@
 // API §13.1, CORE §§15.1–3. Branch controls and bounded projections.
 // Reading an actor's context never opens a standing conversation or a guest.
-import { arr, bool, nullable, obj, opt, oneOf, str } from "@earendil-works/pi-schema";
+import { arr, bool, int, nullable, obj, opt, oneOf, str } from "@earendil-works/pi-schema";
 import { guidanceRevision } from "../../guidance/revision";
 import { resolveArtifact, shipped } from "../../guidance/artifacts";
 import { castColorDistance } from "../../kernel/ddl/colors-v53";
@@ -75,7 +75,8 @@ async function quickDock(c:Context) {
   c.owner?.flightLog?.info({...ref(c),area:"turn",event:"pov.quick_dock",message:"Read the active point of view.",
     durationMs:performance.now()-started,data:{mounted:badges.length}});
   return {...pov,location:placeName,weather,clockEpochMs:clock,spendableCash,cardAlert,vehicle:vehicle ?? null,
-    unreadComms,conditions,urgentVows,workspaceBadges:badges};
+    unreadComms,conditions,urgentVows,workspaceBadges:badges,storyDate:data.storyDate,
+    workspaceTitles:data.workspaceTitles,customPressures:data.customPressures};
 }
 
 // API §§1.3, 13.1. A seat grant or Keyhole stays pinned to that person.
@@ -134,6 +135,7 @@ async function dossier(c:Context,q:{peek?:string;cursor?:string;limit?:number;kn
   const {privateDesk,...activeMind}=sheet.rightNow,identity=config?.geologicalSelf ?? missing();
   return {actorId,asOfStateSeq:h.at,identity:{displayName:one(person).canonical_name,voiceFingerprint:identity.voiceFingerprint,
       persona:config?.playerPersona,speakerColor:config?.speakerColorOklch,presence:sheet.inTheWorld},
+    geologicalSelf:identity,competenceEnvelope:config!.competenceEnvelope,tier1:config!.workingSlots,livedElapsedMs:config!.livedElapsedMs,
     activeMind,subjectiveRelationships:identity.standingGraph,knowledge:sheet.whatTheyKnow,
     livedMemories:{...sheet.whatTheyRemember,privateDesk}};
 }
@@ -150,7 +152,7 @@ async function preview(c:Context,q:{peek?:string}) {
   };
   const spec=Bun.YAML.parse(await guidance(".agents/"+role+"/tools.yml")) as {tools:string[]};
   const allowed=SEAT_EPISTEMIC_MATRIX[roles[role]].tools;
-  const tools=spec.tools.filter(t=>allowed.includes(t) && (role!=="understudy" || person.mode!=="off" &&
+  const tools=spec.tools.filter(t=>t!=="bp_invoke" && t!=="write_reply" && allowed.includes(t) && (role!=="understudy" || person.mode!=="off" &&
     (person.mode!=="mind" || ["canon_read","recall","desk_read","cast_objection"].includes(t))));
   const {prompt,castStakes,arrival}=await materialize(c.sql,{...ref(c),guidance},"character:"+actorId,role,"",false,
     tools,JSON.stringify({...spec,tools}),undefined,person,person.placeId);
@@ -279,7 +281,7 @@ export const hamfastRoutes:Route[]=[
       {...ref(c),realityId:request.realityId!,principal:inspection(c),veilState:"open"});
   },"actor"),
   route("POST",branch+"/wiki/articles/batch-triage","owner_any_veil",obj({
-    slugs:arr(id,{minItems:1,maxItems:100,uniqueItems:true}),collectionId:opt(nullable(id)),
+    salienceRank:opt(int({minimum:1,maximum:1000})),slugs:arr(id,{minItems:1,maxItems:100,uniqueItems:true}),collectionId:opt(nullable(id)),
     epistemicTier:opt(oneOf(["objective_truth","behind_the_curtain","character_perspective","retcon_fence","meta_secret","shared_belief"])),
     tier2Subfacet:opt(oneOf(["atmosphere_voice","locked_mystery_twist"])),
     tier3Scope:opt(obj({holderActorIds:opt(arr(id)),mode:opt(str())})),

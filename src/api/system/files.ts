@@ -12,7 +12,9 @@ import { compositionMode, appendContent, artifactCut, layers, logicalPath, overr
 import { stripWorldGuidanceMembraneOp, type ImportedReference } from "../../guidance";
 import { advanceSettingsRevision, guidanceRevision } from "../../guidance/revision";
 import { filePins, pinnedText, normalizeSlots, parseStudio, studioPath } from "../../guidance/studio";
-import { advance, lockBranch } from "../../kernel/cow/write";
+import type { Delta } from "../../kernel/cow/projections";
+import { ApiFault, head, write as request, shortId } from "../server/wire";
+import { advance, lockBranch, mutate } from "../../kernel/cow/write";
 import { branch as branchPath, branchKey, conflict, empty, id, invalid, missing, one, page, route, slice, wire, world as worldPath, type Context, type Route } from "../server/wire";
 import { opsRoute } from "./schema";
 import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
@@ -26,7 +28,7 @@ const list = obj({...scope,layer:opt(layer),q:opt(str()),cursor:page.cursor,limi
 const mode = oneOf(["replace","append"]);
 const read = obj({...path,asOfStateSeq:page.asOfStateSeq,asOfTurnSeq:page.asOfTurnSeq,actorRole:opt(str()),offset:opt(union([int({minimum:0}),str({pattern:"^[0-9]+$"})])),full:opt(union([bool(),oneOf(["true","false"])]))});
 const undoRestore = obj({artifactId:id,quarantinedAt:int(),restoredAt:int(),restoredMode:mode});
-const write = obj({...path,layer,content:opt(str()),mode:opt(mode),off:opt(bool()),expectedRevision:opt(id),
+const write = obj({...path,expectedAbsent:opt(bool()),layer,content:opt(str()),mode:opt(mode),off:opt(bool()),expectedRevision:opt(id),
   undoRestore:opt(undoRestore)});
 const merge = obj({...path,layer,action:oneOf(["auto_merge","take_shipped","keep_mine","apply_merged"]),
   content:opt(str()),expectedRevision:opt(id)});
@@ -141,7 +143,7 @@ export async function writeBranchArtifact(tx:TransactionSql,w:string,b:string,pa
     values(gen_random_uuid(),'branch',${w},${b},${path},${seq},${content},${off},${base},${deleted},${mode},${Date.now()})`;
   return seq;
 }
-async function getFile(tx:TransactionSql,q:FileAsk,current:string|null,context?:Context) {
+async function getFile(tx:TransactionSql,q:FileAsk,current:string|null,context?:Context,windowBytes=65536) {
   const {w,b}=location(q),path=logicalPath(q.path);
   const offset=Number(q.offset ?? 0),full=String(q.full)==="true";
   if (!Number.isSafeInteger(offset) || offset<0 || (!b && (q.asOfStateSeq!=null || q.asOfTurnSeq!=null))) invalid();
@@ -154,7 +156,7 @@ async function getFile(tx:TransactionSql,q:FileAsk,current:string|null,context?:
     // of the document into JS. Leave room to detect a split UTF-8 scalar.
     [row]=await tx`select layer,off,mode,md5(content) revision,octet_length(content) bytes,
       ${full ? tx`convert_to(content,'UTF8')` :
-        tx`substring(convert_to(content,'UTF8') from ${offset+1} for 65537)`} data
+        tx`substring(convert_to(content,'UTF8') from ${offset+1} for ${windowBytes+1})`} data
       from (${q.layer==="shipped" ?
         tx`select 'shipped' layer,false as off,'replace' mode,${current}::text as content where ${current!=null}` :
         overrides(tx,w,cut,path)}) f where layer=${q.layer} limit 1`;
@@ -168,11 +170,11 @@ async function getFile(tx:TransactionSql,q:FileAsk,current:string|null,context?:
       {actorRole:q.actorRole,content:part.off ? "" : part.content}) : part.content;
     const data=Buffer.from(body);
     row={layer:part.layer,mode:part.mode,off:part.off,bytes:data.length,
-      revision:new Bun.CryptoHasher("md5").update(data).digest("hex"),data:full ? data : data.subarray(offset,offset+65537)};
+      revision:new Bun.CryptoHasher("md5").update(data).digest("hex"),data:full ? data : data.subarray(offset,offset+windowBytes+1)};
   }
   const bytes=Buffer.from(row.data);
   if (offset>row.bytes || (bytes[full?offset:0]&192)===128) invalid();
-  let end=full ? bytes.length : Math.min(bytes.length,65536);
+  let end=full ? bytes.length : Math.min(bytes.length,windowBytes);
   while (end>0 && (bytes[end]&192)===128) end--;
   return {path:q.path,compositionMode:compositionMode({layer:row.layer,mode:row.mode,off:row.off}),layer:row.layer,mode:row.mode,revision:row.revision,off:row.off,
     content:bytes.toString("utf8",full?offset:0,end),byteSize:row.bytes,offset,
@@ -214,6 +216,7 @@ async function update(tx:TransactionSql,q:Static<typeof write>|Static<typeof mer
     from (${overrides(tx,world,cut,q.path)}) f left join rpe_v5.rpe_system_setting s
       on s.scope='global' and s.world_id='' and s.branch_id='' and s.key='guidance-base:'||f.base_shipped_sha256
     where f.layer=${layer} limit 1`;
+  if ("expectedAbsent" in q && q.expectedAbsent && old) conflict();
   if (q.expectedRevision) {
     // The Notes reader exposes the resolved document, even on the first
     // branch edit. The file editor compares its individual layer instead.
@@ -334,6 +337,29 @@ async function listFiles(c:Context,q:Static<typeof list>,updates=false) {
     }
   }
   return slice(rows,limit,r=>r.path+":"+r.layer,files.cut?.seq ?? 0,files.cut?.realityId ?? "r1",files.cut?.asOfTurnSeq);
+}
+// Read the effective file and individual overrides under the same document
+// lock. Every layer has its own UTF-8 offset for a subsequent full read.
+export async function readScopedLayers(c:Context,q:FileAsk) {
+  if (!safePath(q.path)) invalid();
+  const current=await shipped(await realpath(c.owner?.providers.workspace ?? c.workspace ?? missing()),q.path);
+  return c.sql.begin(async tx=>{
+    c.signal.throwIfAborted();
+    await tx`select pg_advisory_xact_lock_shared(7245013)`;
+    await tx`select pg_advisory_xact_lock(11,hashtext(${logicalPath(q.path)}))`;
+    const file=await getFile(tx,q,current,c,16384);
+    const layers=[];
+    for (const layer of ["shipped","user_global","world","branch"] as const) {
+      try {
+        const part=await getFile(tx,{...q,offset:0,layer},current,c,16384);
+        layers.push(part);
+      } catch (e) {
+        if (!(e instanceof ApiFault) || e.code!=="not_found") throw e;
+        layers.push({layer,inherited:true});
+      }
+    }
+    return {...file,layers};
+  });
 }
 export async function readScopedFile(c:Context,q:FileAsk,editor=false) {
   if (!safePath(q.path)) invalid();
@@ -462,6 +488,34 @@ async function storyFile(c:Context,path:string) {
 }
 const references=worldPath+"/imported-references",archive=branchPath+"/imported-reference";
 const notes=branchPath+"/showrunner-notes";
+async function deleteOverride(c:Context,q:Static<ReturnType<typeof deleteAsk>>) {
+  if (!safePath(q.path) || !q.path.endsWith(".md") || q.layer==="shipped") invalid();
+  const prior=await readScopedFile(c,{...q,full:true},true);
+  if (q.expectedRevision && q.expectedRevision!==prior.revision) conflict();
+  const target={...q,expectedRevision:prior.revision},path="/guidance/artifacts/content";
+  const body={worldId:q.worldId,branchId:q.branchId,path:q.path,layer:q.layer,mode:prior.mode,
+    content:prior.content,off:prior.off,expectedAbsent:true};
+  const undo={path,method:"PUT",body};
+  // A global editor with no branch has no branch journal. Return the same
+  // absence-guarded inverse directly in that case.
+  if (!q.worldId) return {...await run(c,"delete",target),undo};
+  const h=await head(c,{}),name="guidance.delete_override";
+  const image=(undo?:object):Delta & {name:string;undo?:object}=>({name,undo});
+  const root=await realpath(c.owner?.providers.workspace ?? c.workspace ?? missing());
+  let guidanceRevision:string|undefined;
+  const result=await mutate(c.sql,await request(c,{expectedHeadSeq:h.n}),"mcp.change",async(tx,cut)=>{
+    await tx`select pg_advisory_xact_lock_shared(7245013)`;
+    await tx`select pg_advisory_xact_lock(11,hashtext(${logicalPath(q.path)}))`;
+    const deleted=await update(tx,target,await shipped(root,q.path),"delete",cut.seq);
+    if (!("guidanceRevision" in deleted)) conflict();
+    guidanceRevision=deleted.guidanceRevision;
+    return {before:image(undo),after:image(),wordedSummary:"Removed the override for "+q.path};
+  });
+  if (guidanceRevision && !("savepoint" in c.sql)) await c.owner?.providers.invalidateGuidance(guidanceRevision);
+  return {...result,deleted:q.path,layer:q.layer,guidanceRevision,undo:{
+    path:"/worlds/"+c.w+"/branches/"+shortId(c.b)+"/receipts/"+result.receiptId+"/undo",
+    method:"POST",body:{expectedHeadSeq:result.headSeq,realityId:h.r}}};
+}
 const documentRoutes=(base:string)=>[
   opsRoute("GET",base,list,(c,q)=>listFiles(c,q)),
   opsRoute("GET",base+"/content",read,async(c,q)=>{
@@ -469,7 +523,7 @@ const documentRoutes=(base:string)=>[
     return String(q.full)==="true" ? Response.json(result) : result;
   }),
   opsRoute("PUT",base+"/content",write,(c,q)=>run(c,"write",q)),
-  opsRoute("DELETE",base+"/content",deleteAsk(),(c,q)=>run(c,"delete",q)),
+  opsRoute("DELETE",base+"/content",deleteAsk(),(c,q)=>base==="/guidance/artifacts" ? deleteOverride(c,q) : run(c,"delete",q)),
 ];
 const pins = { ...scope,path:file };
 const pinRoles = Object.keys(SEAT_EPISTEMIC_MATRIX).map(name=>

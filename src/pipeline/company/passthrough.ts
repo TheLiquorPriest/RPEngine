@@ -16,7 +16,7 @@ export async function trustedSpeaker(sql:Sql,plan:Deliberation,target:string) {
   const person=plan.cast.find(p=>p.entityId===id);
   if (!person?.placeId || !plan.places.includes(person.placeId)) throw problem("membrane_forbidden",403);
   const self=await getTier3Self(sql,{worldId:plan.worldId,branchId:plan.branchId,actorId:id,asOfStateSeq:plan.stateSeq});
-  if (!self?.castLineTrusted || self.seatTier!=="principal") throw problem("line_review_required",409);
+  if (self?.castLineTrusted!==true || (self.seatTier!=="principal" && self.seatTier!=="supporting")) throw problem("line_review_required",409);
   if (person.human && (person.mode==="off" || person.mode==="mind")) violation();
   return person;
 }

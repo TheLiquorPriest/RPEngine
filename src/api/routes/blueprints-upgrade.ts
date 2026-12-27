@@ -12,6 +12,7 @@ import { ALL_FIRST_PARTY_BLUEPRINTS, FIRST_PARTY_BLUEPRINT_MAP, STARTER_WORLD_MA
   executeBlueprintGuestOp, validateBlueprintOp, blueprintSandboxOp, previewBlueprintEvolutionOp,
   commitBlueprintEvolutionOp, draftBlueprintChangeOp, seedBlueprintFromFrictionOp, type BlueprintBundle, type BlueprintMount,
   type BlueprintConfig } from "../../blueprints";
+import { declarationsAt } from "../../blueprints/sdk/store";
 import { overlayPage } from "../../blueprints/sdk/overlays";
 import { VIEWS_V3_BY_BLUEPRINT } from "../../blueprints/packs/views-v3-registry";
 import { blueprintRows } from "../../kernel/cow/projections";
@@ -302,11 +303,11 @@ async function hydrate(c:Context,q:Static<typeof viewAsk>,specId:string) {
   if (!match) missing();
   if (other) invalid("Select the Blueprint for this view.");
   if (q.currencyAccountId) {
-    const [account]=await c.sql`select 1 from (${blueprintRows(c.sql,cut,"mount",{blueprintId:"economy-core"})}) m
-      cross join lateral jsonb_array_elements(m.bundle_jsonb->'tables') t where enabled and granularity<>'off'
-      and t->>'tableId'='accounts' and (not t ? 'audiences' or t->'audiences' ?| ${[...viewerMembrane.audiences]}::text[]) limit 1`;
-    if (!account) missing();
-    const page=await queryRecordsAt(c.sql,cut,{blueprintId:"economy-core",tableId:"accounts",filters:{recordId:q.currencyAccountId},limit:1,viewerMembrane});
+    const matches=(await declarationsAt(c.sql,cut)).flatMap(m=>m.v54?.actorBriefProjectors?.flatMap(p=>
+      p.slot==="spendable_cash" && m.tables.some(t=>t.tableId===p.tableId && t.fields.includes("currency") && t.fields.includes("minorUnits") &&
+        (t.pov || !restricted(c))) ? [{blueprintId:m.blueprintId,tableId:p.tableId}] : []) ?? []);
+    const source=matches.find(m=>m.blueprintId===match.blueprintId) ?? (matches.length===1 ? matches[0] : missing());
+    const page=await queryRecordsAt(c.sql,cut,{...source,filters:{recordId:q.currencyAccountId},limit:1,viewerMembrane});
     const data=page.items[0]?.data as {currency?:string;minorUnits?:number}|undefined;
     if (!data?.currency || !Number.isInteger(data.minorUnits)) missing();
     return {currency:data.currency,minorUnits:data.minorUnits,asOfStateSeq:cut.seq};
@@ -658,7 +659,7 @@ export const blueprints:Route[]=[
     return {...slice(cards.slice(offset),q.limit ?? 50,key,cut.seq,cut.realityId),
       asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq};
   }),
-  route("POST",bp+"/verbs/:verb/invoke","play",obj({...revision,args:map(unknown()),actingAsOfficeId:opt(id),dryRun:opt(bool()),testPreview:opt(bool()),
+  route("POST",bp+"/verbs/:verb/invoke","play",obj({...revision,args:map(unknown()),asActorId:opt(id),actingAsOfficeId:opt(id),dryRun:opt(bool()),testPreview:opt(bool()),
     audience:opt(BlueprintAudienceSchema),approvalRequestId:opt(id),noteForNextTurn:opt(bool())}),async(c,{testPreview,noteForNextTurn=true,...q})=>{
     // Either preview request wins, even when the other flag defaults to false.
     const dryRun=testPreview===true || q.dryRun===true ? true : q.dryRun ?? testPreview;

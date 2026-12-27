@@ -1,5 +1,5 @@
 // API §4, CORE §3. Resolve branch deltas by ancestry, then apply the seat membrane to the winning revision.
-import { arr, bool, map, num, oneOf, obj, opt, str, unknown, type Static } from "@earendil-works/pi-schema";
+import { arr, bool, map, num, oneOf, obj, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 import { entityKindSchema, entityStandingSchema, physicalParentEdgeSchema, poseSchema, physicalScalarsSchema, eraAliasSchema, competenceEnvelopeSchema } from "../../kernel/types";
 import { effective, readState, type EntityState } from "../../kernel/cow/read";
 import { getEntityHead, listEntitiesHead, triageProvisionalEntity, upsertEntity } from "../../kernel/entities";
@@ -13,7 +13,10 @@ import { denied, conflict, head, id, invalid, key, label, missing, page, ref, re
   type Context, type Head } from "./wire";
 const data = map(unknown());
 const fields = { ...revision, confirmProtectedUnlock:opt(bool()),
-  aliases:opt(arr(eraAliasSchema)), physical:opt(physicalScalarsSchema),competence:opt(competenceEnvelopeSchema),
+  aliases:opt(arr(union([label,eraAliasSchema]))),eraAliases:opt(arr(eraAliasSchema)),
+  attributes:opt(data),concealed:opt(bool()),place:opt(obj({
+    level:oneOf(["region","settlement","property","building","floor","room","zone"]),
+    parentPlaceIds:opt(arr(id)),mobileFrameEntityId:opt(id) })), physical:opt(physicalScalarsSchema),competence:opt(competenceEnvelopeSchema),
   capacity:opt(obj({ massKg:opt(num()),volumeL:opt(num()) })),pronouns:opt(obj({ subj:id,obj:id,poss:id,refl:id })),
   level:opt(oneOf(["region","settlement","property","building","floor","room","zone"])),parentPlaceIds:opt(arr(id)),
   mobileFrameEntityId:opt(id), canonicalName: opt(label), humanHandle: opt(id), standing: opt(entityStandingSchema),
@@ -22,7 +25,7 @@ const fields = { ...revision, confirmProtectedUnlock:opt(bool()),
 export const createEntity = obj({ ...fields, kind: entityKindSchema, entityId: opt(id), canonicalName: label });
 export const createPlace = obj({ ...fields, placeId: opt(id), canonicalName: label });
 export const patchEntity = obj({ ...fields, mergeIntoEntityId: opt(id), retract: opt(bool()) });
-export const ask = obj({ ...page, kind: opt(entityKindSchema), standing: opt(entityStandingSchema), q: opt(label), placeId: opt(id) });
+export const ask = obj({ ...page, parentEntityId:opt(id),concealed:opt(union([bool(),oneOf(["true","false"])])), kind: opt(entityKindSchema), standing: opt(entityStandingSchema), q: opt(label), placeId: opt(id) });
 
 
 export async function entity(c: Context, h: Head, entityId: string, kind?: string) {
@@ -35,11 +38,15 @@ export async function list(c: Context, q: Static<typeof ask>, cast = false) {
   c=await playContext(c,h);
   const seat=c.viewer.seatId ?? "",open=c.viewer.veilPolicy==="open";
   const live=!open && q.placeId ? await liveOccupancy(c,h,q.placeId) : undefined;
-  const result = open ? await listEntitiesHead(sql,{ ...ref(c),...q,asOfStateSeq:h.at,realityId:h.r }) :
+  const result = open && q.parentEntityId==null && q.concealed==null ? await listEntitiesHead(sql,{ ...ref(c),...q,asOfStateSeq:h.at,realityId:h.r }) :
     slice((await sql`select entity_id,kind,display_name as canonical_name,human_handle,standing,state_json->>'speakerColor' speaker_color,literary_turn_seq AS turn_seq,reality_id,
-        case when entity_id=${seat} then place_id end place_id from (${visibleEntities(c,h)}) k
+        case when ${open} or entity_id=${seat} then place_id end place_id from (${visibleEntities(c,h)}) k
       where entity_id>${q.cursor ?? ""}
         ${q.kind ? sql`and kind=${q.kind}` : sql``} ${q.standing ? sql`and standing=${q.standing}` : sql``}
+        ${q.concealed==null ? sql`` : sql`and coalesce(state_json#>>'{attributes,concealed}','false')=${String(q.concealed)}`}
+        ${q.parentEntityId ? sql`and parent_entity_id=${q.parentEntityId}
+          ${open ? sql`` : sql`and exists(select from (${visibleEntities(c,h,q.parentEntityId)}) parent)`}` : sql``}
+        ${open && q.placeId ? sql`and place_id=${q.placeId}` : sql``}
         ${live ? sql`and place_id=${q.placeId!} and ${live.predicate}` : sql``}
         ${q.q ? sql`and (display_name ilike ${"%"+q.q+"%"} or human_handle ilike ${q.q+"%"})` : sql``}
       order by entity_id limit ${limit+1}`).map(wire),limit,item=>item.entityId,h.at,h.r,h.cut.asOfTurnSeq);
@@ -77,19 +84,21 @@ export async function save(c: Context, q: Edit, kind?: "place") {
   if (merge || "retract" in q && q.retract) return { entityId,deleted:true,...await triageProvisionalEntity(c.sql,
     { ...request,entityId,action:merge ? "merge" : "retract",mergeIntoEntityId:merge }) };
   const type = kind ?? ("kind" in q ? q.kind : old!.kind);
-  const attributes = { ...old?.attributes,...q.state,...q.stateJson,...q.public !== undefined && { public:q.public },
+  const attributes = { ...old?.attributes,...q.state,...q.stateJson,...q.attributes,...q.concealed!==undefined && {concealed:q.concealed},...q.public !== undefined && { public:q.public },
     ...q.knownBySeatIds && { knownBySeatIds:q.knownBySeatIds } } as Record<string,unknown>;
   const physical = q.physical ?? (attributes.massKg != null || attributes.volumeL != null ?
     { quantity:1,stackable:false,...old?.physical,massKg:attributes.massKg as number,volumeL:attributes.volumeL as number } : old?.physical);
   const e: EntityState = { ...old, entityId,kind:type,canonicalName:q.canonicalName ?? old!.canonicalName,
     standing:q.standing ?? old?.standing ?? "established",createdAtTurnSeq:old?.createdAtTurnSeq ?? h.n+1,
-    aliveOrIntact:old?.aliveOrIntact ?? true,aliases:q.aliases ?? old?.aliases ?? [],
+    aliveOrIntact:old?.aliveOrIntact ?? true,aliases:q.aliases || q.eraAliases ? [...(q.aliases ?? []).map(a=>typeof a==="string" ?
+      {alias:a,kind:"nickname" as const,knownByScope:"public" as const}:a),...q.eraAliases ?? []] : old?.aliases ?? [],
     pronouns:q.pronouns ?? old?.pronouns ?? { subj:"they",obj:"them",poss:"their",refl:"themself" },
     speakerColor:q.speakerColor ?? old?.speakerColor,humanHandle:q.humanHandle ?? old?.humanHandle,
     physical,attributes,capacity:q.capacity ?? old?.capacity,competence:q.competence ?? old?.competence,
     physicalParent:q.pose ? { mode:"at_place",pose:q.pose } : q.physicalParent ?? old?.physicalParent };
-  if (type === "place") e.place = { level:q.level ?? old?.place?.level ?? "room",parentPlaceIds:q.parentPlaceIds ?? old?.place?.parentPlaceIds ?? [],
-    mobileFrameEntityId:q.mobileFrameEntityId ?? old?.place?.mobileFrameEntityId };
+  if (q.place && type!=="place") invalid();
+  if (type === "place") e.place = { level:q.place?.level ?? q.level ?? old?.place?.level ?? "room",parentPlaceIds:q.place?.parentPlaceIds ?? q.parentPlaceIds ?? old?.place?.parentPlaceIds ?? [],
+    mobileFrameEntityId:q.place?.mobileFrameEntityId ?? q.mobileFrameEntityId ?? old?.place?.mobileFrameEntityId };
   const result = e.place ? await upsertPlace(c.sql,{ ...request,entity:{ ...e,place:e.place } }) :
     type !== "person" || old ? await upsertEntity(c.sql,{ ...request,entity:e }) : await c.sql.begin(async tx=>{
       const result = await upsertEntity(tx,{ ...request,entity:e });

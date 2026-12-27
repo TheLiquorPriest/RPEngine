@@ -51,12 +51,12 @@ async function changePin(c:Context,q:Static<typeof pinInput>|{expectedHeadSeq?:n
     const createdBy=old?.created_by ?? actorSeat,createdAt=Number(old?.created_at ?? Date.now());
     const posX=input?.posX ?? old?.pos_x ?? 0,posY=input?.posY ?? old?.pos_y ?? 0;
     const data={pinId,sourceKind,sourceRef,title,excerptMd,boardId,posX,posY,createdBy,createdAt};
-    const blueprintId="investigations-mysteries",tableId="clue_pins";
-    const mounts=await mountsAt(tx,h.cut,blueprintId);
-    const bundle=mounts.find(m=>m.enabled && m.granularity!=="off")?.bundle;
+    const tableId="clue_pins",mounts=await mountsAt(tx,h.cut);
+    const bundle=mounts.find(m=>m.enabled && m.granularity!=="off" &&
+      [tableId,"case_boards"].every(id=>m.bundle?.tables?.some(t=>t.tableId===id)))?.bundle;
     let headSeq:number|undefined;
     if (bundle?.tables?.some(t=>t.tableId===tableId)) {
-      const records=new RecordSession(tx,h.cut,mounts);
+      const blueprintId=bundle.id,records=new RecordSession(tx,h.cut,mounts);
       const key={blueprintId,tableId,recordId:pinId};
       const prior=existing ? await records.get(key) : null;
       if (remove) {

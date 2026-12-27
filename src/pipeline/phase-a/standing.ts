@@ -3,6 +3,7 @@
 import { resolve } from "node:path";
 import type { Sql } from "postgres";
 import type { SessionClient } from "rp-harness";
+import { standingActions } from "../seats/actions";
 import { SEAT_EPISTEMIC_MATRIX } from "../seats";
 import type { Participant } from "../company/workflows";
 import type { RphHostOptions } from "../company/orchestrator";
@@ -50,14 +51,22 @@ export async function resolveSeat(sql:Sql,options:RphHostOptions,actor:string,pe
   const thinkingLevel=modes.find(m=>m===effort) ?? null;
   if (effort && !thinkingLevel) throw problem("schema_invalid");
   const permitted=SEAT_EPISTEMIC_MATRIX[roles[role]].tools;
-  const lent=person?.tier==="principal" && person.castLineTrusted && person.entityId===lineActorId &&
+  const lent=(person?.tier==="principal" || person?.tier==="supporting") && person.castLineTrusted && person.entityId===lineActorId &&
     actor==="character:"+lineActorId && (role==="character" || role==="understudy");
-  const tools=spec.tools.filter(t=>permitted.includes(t) &&
+  const tools=spec.tools.filter(t=>permitted.includes(t) && (!person || t!=="bp_invoke") &&
     (t!=="write_reply" || role==="author" || role==="narrator" || lent) &&
     (role!=="understudy" || person?.mode!=="off" && (person?.mode!=="mind" ||
       ["canon_read","recall","desk_read","cast_objection"].includes(t))));
   // delegate is RPH's native tool, independent of the host tool catalog.
   if (permitted.includes("delegate") && !tools.includes("delegate")) tools.push("delegate");
+  const toolSchema=JSON.stringify({...spec,tools});
+  if (tools.includes("tool_search")) {
+    const mounted=await standingActions(options,roles[role]);
+    for (const name of mounted) {
+      if ((name.startsWith("bp.") || name.startsWith("blueprints.")) && !spec.tools.includes("bp_invoke")) continue;
+      tools.push(name);
+    }
+  }
   const info:SeatProgress={...seat,connectionId:selected?.provider,modelId:selected?.modelId,
     connectionName:(useBinding ? binding.label : binding.default_label) ?? selected?.provider,
     fallbackConnectionId:(useBinding ? binding.fallback_connection_id : binding.default_fallback) ?? undefined,
@@ -66,5 +75,5 @@ export async function resolveSeat(sql:Sql,options:RphHostOptions,actor:string,pe
   const settings:Actor={id:actor,role,name:info.displayName,standing:true,model:external || disabled ? null : selected ?? null,
     thinkingLevel,sampling:config?.sampling ?? defaults.sampling ?? null,limits:config?.limits ?? defaults.limits ?? null,tools};
   return {actor,role,person,selected,external,info,settings,disabled,
-    offline:!external && !selected,tools,toolSchema:JSON.stringify({...spec,tools})};
+    offline:!external && !selected,tools,toolSchema};
 }

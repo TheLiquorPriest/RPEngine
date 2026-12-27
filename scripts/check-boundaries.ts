@@ -288,7 +288,7 @@ const packIds=new Set(["economy-core","economy-modern-banking","collectives-gove
   "health-vitality","endeavors-crafting","comms-media","social-reputation","investigations-mysteries","oaths-quests"]);
 function enforceDeclaration(file:string,release:boolean) {
   if (file.startsWith("src/kernel/migrate/") || /^src\/kernel\/ddl\/v5[23]\.ts$/.test(file)) return false;
-  return /^(?:src\/(?:kernel|pipeline|api\/(?:server|actions)|blueprints\/(?:sdk|artifacts))\/|src\/blueprints\/index\.ts$)/.test(file)
+  return /^(?:src\/(?:kernel|pipeline|api|blueprints\/(?:sdk|artifacts))\/|src\/blueprints\/index\.ts$)/.test(file)
     || release && file.startsWith("src/studio/");
 }
 const stageField=/^(stage|holder_stage|holderStage|settlementStage)$/;

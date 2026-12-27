@@ -10,6 +10,8 @@ import { macroContext, outletProvider, projection } from "../../wiki/compiler/pr
 import { compileMacro } from "../../macros/parser/cache";
 import { hybridSearch, playerChunk } from "../../wiki/search";
 import { compileWikiArticle, upsertWikiArticle } from "../../wiki/compiler";
+import { wikiSettings } from "./wiki-settings";
+import { nativeRule } from "../../wiki/activation/rules";
 import { readWikiSettings, simulateBeatActivation, curateActivatedCanon } from "../../wiki/activation";
 import { priorSensoryTurns } from "../../pipeline/phase-a/material";
 import { storedBeats } from "../../pipeline/phase-a/store";
@@ -41,7 +43,7 @@ const read = obj({ ...page,...lens,compareTurnSeq:opt(seq),tier:opt(wikiEpistemi
   retconsOnly:flag,needsPublicReview:flag,q:opt(str()),placeId:opt(id) });
 const fence = { fenceId:opt(id),supersededClaim:label,canonicalTruth:label,effectiveTurnSeq:seq,
   visibility:oneOf(["public_continuity","behind_curtain"]),entityRefs:arr(id) };
-const fields = { ...revision,collectionId:opt(id),entityId:opt(id),humanHandle:opt(id),publicTitle:opt(label),publicSlug:opt(id),
+const fields = { ...revision,salienceRank:opt(int({minimum:1,maximum:1000})),collectionId:opt(id),entityId:opt(id),humanHandle:opt(id),publicTitle:opt(label),publicSlug:opt(id),
   epistemicTier:opt(oneOf(["objective_truth","meta_secret","shared_belief"])),nativeActivation:opt(nativeCanonActivationSchema),
   tier2Subfacet:opt(oneOf(tier2Subfacets)),
   tier3Scope:opt(tier3SharedBeliefScopeSchema),retconFence:opt(obj(fence)),needsPublicReview:opt(bool()) };
@@ -113,8 +115,10 @@ async function change(c: Context, q: Static<typeof create> | Static<typeof patch
     const markdownTemplate = q.markdownTemplate ?? old!.markdownTemplate;
     if (compileMacro(markdownTemplate).diagnostics.some(d => d.code.startsWith("ERR_SECRET_") || d.code === "ERR_MACRO_SYNTAX"))
       invalid("Close each secret and identify its audience.");
+    const {salienceRank,...patch}=q;
+    const activation=nativeRule({...old,...patch});
     const result = await upsertWikiArticle(tx, s, {
-      ...old, ...q, slug, markdownTemplate, title:q.title ?? old!.title,
+      ...old, ...patch,nativeActivation:{...activation,salienceRank:salienceRank ?? activation.salienceRank ?? old?.nativeActivation.salienceRank ?? 100},slug, markdownTemplate, title:q.title ?? old!.title,
       tier3Scope:q.epistemicTier && q.epistemicTier!=="shared_belief" ? undefined : q.tier3Scope ?? old?.tier3Scope,
       expectedHeadSeq:q.expectedHeadSeq ?? h.n, worldClockMs:h.clock,
     });
@@ -354,7 +358,9 @@ async function findOmnibar(c:Context,q:Static<typeof omnibar>) {
           or (a->>'knownByScope'='collective' and a->'knownByCollectiveIds' ?| array(select to_entity_id from memberships)))
       order by case when a->>'knownByScope'<>'collective' and a->'knownBySeatIds' ?| ${keys}::text[] then 1
         when a->>'knownByScope'='collective' then 2 else 3 end,n limit 1),canonical_name)`} known_name
-      from entities e where ${v.omniscient ? sql`true` : sql`(entity_id=${actor}
+      from entities e where ${v.omniscient ? sql`true` : sql`(entity_id=${actor} or state_json#>>'{attributes,concealed}' is distinct from 'true'
+        or state_json#>'{attributes,visibleToEntityIds}' ?| ${keys}::text[] or state_json#>'{attributes,knownBySeatIds}' ?| ${keys}::text[])
+        and (entity_id=${actor} or state_json#>'{attributes,visibleToEntityIds}' ?| ${keys}::text[]
         or state_json#>>'{attributes,public}'='true' or state_json#>'{attributes,knownBySeatIds}' ?| ${keys}::text[]
         or (kind='place' and exists(select from me where me.place_id=e.entity_id
           or me.state_json#>'{attributes,cellsSeen}' ? e.entity_id)))
@@ -383,7 +389,7 @@ async function findOmnibar(c:Context,q:Static<typeof omnibar>) {
           else false end))`}
       ${suggest ? sql`order by latest.slug limit ${suggestions}` : sql``}),
     mounts as materialized (
-      select b.blueprint_id,b.bundle_jsonb->'tables' tables,b.bundle_jsonb ? 'extendsWorkspace' extension,
+      select b.blueprint_id,b.bundle_jsonb#>'{v54,studioBindings,entityInspectorTargets}' targets,b.bundle_jsonb->'tables' tables,b.bundle_jsonb ? 'extendsWorkspace' extension,
         spec->>'specId' spec_id,spec->>'title' title,
         spec->'queries'->(spec#>>'{workspace,query}')->>'tableId' primary_table,spec->'queries' queries
       from (${blueprintRows(sql,cut,"mount")}) b cross join lateral jsonb_array_elements(bundle_jsonb->'viewSpecs') spec
@@ -421,7 +427,10 @@ async function findOmnibar(c:Context,q:Static<typeof omnibar>) {
       union all select 0,case when default_posture_mode='book_showrun' then 'Manuscript' else 'Play' end,'play','','',''
         from rpe_v5.rpe_world where world_id=${c.w}
       union all select 0,title,'world/systems/'||blueprint_id,spec_id,'','' from mounts where not extension
-      union all select 1,known_name,case kind when 'person' then 'world/cast' when 'collective' then 'world/systems/collectives-governance/governance'
+      union all select 1,known_name,case kind when 'person' then 'world/cast' when 'collective' then coalesce((
+        select 'world/systems/'||blueprint_id||'/'||spec_id from mounts m cross join lateral jsonb_array_elements(m.targets) t
+        where t->>'entityKind'='collective' and t->>'targetSpecId'=spec_id
+        order by coalesce((t->>'priority')::float8,0) desc,blueprint_id limit 1),'world/cast')
         when 'place' then 'world/map' else 'world/belongings' end,case when kind='collective' then '' else entity_id end,'','' from people
       union all select 2,title,'world/wiki',slug,'','' from docs
       union all select 3,title,'world/systems/'||blueprint_id,spec_id,record_id,table_id from records
@@ -447,6 +456,7 @@ async function findOmnibar(c:Context,q:Static<typeof omnibar>) {
 }
 
 export const library: Route[] = [
+  ...wikiSettings,
   route("POST",branch+"/omnibar","play",omnibar,findOmnibar,"main"),
   route("POST",branch+"/search","play",search,find,"main"),
   route("GET",articles,"play",read,wiki),

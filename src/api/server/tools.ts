@@ -2,37 +2,32 @@
 // Reuse route schemas for shared operations. Private calls use the mind's own caller checks.
 import { BACKGROUND_CONTEXT,withAbortSignal } from "@earendil-works/chord/context";
 import { join } from "node:path";
-import { arr, bool, compile, int, map, oneOf, unknown, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
+import { arr, bool, compile, int, map, num, oneOf, unknown, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import { createSession } from "@earendil-works/pi-durable";
 import { MuxArtifactDocFamily, MuxArtifactPartDocFamily } from "pi-multiplex";
 import { openPostgresStorage, openSessionClient, seatId, type RphDaemonHandle, type RphDaemonOptions } from "rp-harness";
 import type { HostToolCall,HostToolSpec } from "rp-harness/contracts";
-import { checkProtectedUnknowns, queryRelations } from "../../kernel/entities";
-import type { SeatRole } from "../../kernel/types";
-import { inspectEpistemicDivergence } from "../../minds/membrane";
+import { horizonTierSchema, offscreenSpecSchema, type SeatRole } from "../../kernel/types";
 import { deskOwner, readPrivateDeskDoc, writePrivateDeskDoc } from "../../minds/desk";
 import { growthField, proposeTier3Growth, raiseCastObjection } from "../../minds/growth";
-import { memories,memoryColumns,livedMemory,recallMemories,selfRow } from "../../minds/tiers";
+import { selfRow } from "../../minds/tiers";
 import { assertSeatToolAllowed, SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
-import { promisePole } from "../../kernel/promises";
+import { promisePole, validatePromiseHorizon } from "../../kernel/promises";
 import { movementFields } from "../../pipeline/company/workflows";
 import { proposePromise } from "../../pipeline/company/filings";
 import { curateCompanyCanon } from "../../pipeline/phase-a/material";
-import { canInspect,lineage } from "../../minds/tiers/access";
-import { visibleTurn, storedBeats, promiseSuccessor } from "../../pipeline/phase-a/store";
-import { readChronicleWindow } from "../../pipeline/situations";
 import { readCanonArticleForSeat } from "../../wiki/activation/trace";
-import { checkRetconFence } from "../../wiki/compiler";
 import { createCanonProposal } from "../../wiki/proposals";
 import type { KernelSupervisor } from "../../supervisor";
-import { BlueprintAudienceSchema,isInspection,readBlueprintMounts } from "../../blueprints";
+import { BlueprintAudienceSchema,isInspection } from "../../blueprints";
 import { turnsFor } from "./active-turns";
 import { claimKeys } from "../../pipeline/claims";
 import { ApiFault } from "./wire";
-import { invoke as invokeVerb, pov } from "./blueprint";
+import { active as activeBlueprints, projectActionsForSeat, protectEffort, type Action, type Scope } from "../actions";
+import { sessionSchema } from "../actions/projection";
+import { pov } from "./blueprint";
 import { scope } from "./template";
 import { authorizeRequest } from "../auth";
-import { namesOf } from "../routes/world-cast-wiki";
 import { systemToolAccess, systemToolDefinitions } from "../system";
 import { apiActor, apiTerminal, execute, routes } from "./operations";
 import { branch, change, checkId, denied, head, id, invalid, label, missing, ref, seq, shortId, world, type Context } from "./wire";
@@ -46,7 +41,7 @@ const paths:Record<string,[string,string,string?]>={
   picture_draw:["POST","/pictures"],trial_roll:["POST","/gm/trial"],clock_advance:["POST","/gm/advance-clock"],
 };
 const custom={
-  bp_invoke:obj({blueprintId:id,verb:id,args:map(unknown()),dryRun:opt(bool()),audience:opt(BlueprintAudienceSchema),expectedHeadSeq:opt(seq)}),
+  bp_invoke:obj({blueprintId:id,asActorId:opt(id),actingAsOfficeId:opt(id),realityId:opt(id),verb:id,args:map(unknown()),dryRun:opt(bool()),audience:opt(BlueprintAudienceSchema),expectedHeadSeq:opt(seq)}),
   canon_read:obj({slug:id,asOfStateSeq:opt(seq)}),
   canon_check:obj({ proposedName:opt(label),claimSummary:label,scopeTags:opt(arr(id)),kind:opt(id),placeId:opt(id),realityId:opt(id) }),
   chronicle_span:obj({ fromTurnSeq:seq,toTurnSeq:seq,includeReceipts:opt(bool()),includeDiffs:opt(bool()) }),
@@ -65,8 +60,15 @@ const custom={
   reply_release:obj({artifactId:opt(id),through:opt(id),expectedRevision:opt(seq)}),
   promise_file:obj({
     promiseId:opt(id),
-    kind:oneOf(["inventory_currency","spatial_travel","entity_detail","clock_obligation","consequence_ruling"]),
-    publicTitle:label,
+    kind:oneOf(["inventory_currency","spatial_travel","entity_detail","clock_obligation","consequence_ruling","offscreen_character_beat"]),
+    publicTitle:opt(label),
+    title:opt(label),
+    summary:opt(label),
+    realityId:opt(id),
+    horizonTier:opt(horizonTierSchema),
+    dueClockMs:opt(num()),
+    triggerConditionMd:opt(label),
+    offscreenSpec:opt(offscreenSpecSchema),
     beatIndex:opt(seq),
     canonicalTargetId:opt(id),
     reconciliationUnitKey:opt(id),
@@ -74,7 +76,7 @@ const custom={
     dependsOnIds:opt(arr(id)),
     affectedWorkspaceIds:opt(arr(id)),
     witnessSeatIds:opt(arr(id)),
-    spec:map(unknown()),
+    spec:opt(map(unknown())),
   }),
   outline_lock:obj({
     beats:arr(obj({ ...movementFields,id:id,content:label,placeId:opt(id),acousticZoneId:opt(id),members:opt(arr(id)) })),
@@ -156,8 +158,11 @@ function read<T>(schema:Schema<T>,args:unknown):T {
   }
   return args as T;
 }
-export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,kernel:KernelSupervisor,dataDir:string):
-  Promise<NonNullable<RphDaemonOptions["hostTools"]>> {
+export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,kernel:KernelSupervisor,dataDir:string,
+  events:Pick<NonNullable<Context["owner"]>,"notifyBranch"|"mcp"|"lifetimeSignal"|"flightLog">):
+  Promise<NonNullable<RphDaemonOptions["hostTools"]> & {
+    projectSeats(branch:{worldId:string;branchId:string}):Promise<(role:SeatRole)=>string[]>;
+  }> {
   function shared(method:string,suffix:string) {
     return routes.find(r=>r.path===(suffix.startsWith(world) ? suffix : branch+suffix) && r.method===method) ?? missing();
   }
@@ -180,10 +185,58 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     }
     definitions.push({ name,description:doc.description,inputSchema,replay:"unsafe" });
   }
+  const pending=new WeakMap<object,Map<string,ReturnType<typeof activeBlueprints>>>();
+  function catalog(worldId:string,branchId:string,loadMounts=true) {
+    const d=daemon();
+    const c:Context={w:worldId,b:branchId,params:{worldId,branchId:shortId(branchId)},sql:d.pg.sql,connectionUrl:d.pg.connectionUrl,
+      signal:new AbortController().signal,supervisor:kernel,owner:{dataDir,daemon:d,kernel,providers},
+      viewer:{authenticated:true,principalKind:"owner",allowedPostures:["play"],veilPolicy:"open"}};
+    const project=(installed:Awaited<ReturnType<typeof activeBlueprints>>)=>(role?:SeatRole)=>
+      projectActionsForSeat({context:c,principal:"catalog",internal:true,role},routes,installed);
+    if (!loadMounts) return Promise.resolve(project([]));
+    let loading=pending.get(d);
+    if (!loading) pending.set(d,loading=new Map());
+    let mounts=loading.get(branchId);
+    if (!mounts) {
+      mounts=activeBlueprints(c).finally(()=>loading.delete(branchId));
+      loading.set(branchId,mounts);
+    }
+    return mounts.then(project);
+  }
+  async function projectSeats({worldId,branchId}:{worldId:string;branchId:string}) {
+    const project=await catalog(worldId,branchId),names=new Map<SeatRole,string[]>();
+    return (role:SeatRole)=>{
+      let list=names.get(role);
+      if (!list) names.set(role,list=[...project(role).keys()]);
+      return list;
+    };
+  }
+  async function available(sessionId:string,only?:string) {
+    const d=daemon(),session=await d.catalog.getSession(sessionId);
+    if (!session || session.archived) denied();
+    const {worldId,branchId}=session.scope;
+    const system=session.kind==="assistant" || session.kind==="job";
+    const specs=[...definitions];
+    if (worldId && branchId && branchId.startsWith(worldId+":") && (!system || session.scope.spoilerScope!=="down")) {
+      const project=await catalog(worldId,branchId,!only || only.startsWith("bp."));
+      const combined=project(system ? "Assistant" : undefined);
+      // The pinned host catalog is session-wide. Share only the Cast spelling
+      // of a common action. The standing allowlist and the invocation validator
+      // both use the narrower, closed schema of the actual caller.
+      if (!system) for (const [name,a] of project("Ensemble")) {
+        combined.set(name,{...a,inputSchema:sessionSchema(a.inputSchema)});
+      }
+      for (const a of combined.values()) if (!only || a.name===only) specs.push({name:a.name,description:a.description,
+        inputSchema:JSON.parse(JSON.stringify(a.inputSchema)),deferred:a.deferred,
+        replay:a.readOnly ? "safe" : "unsafe",requiresApproval:system && !a.readOnly});
+    }
+    return systemToolDefinitions(d.catalog,sessionId,specs);
+  }
   async function invoke(call:HostToolCall,signal:AbortSignal) {
     const d=daemon(),summary=await d.catalog.getSession(call.sessionId);
+    if (call.tool.includes(".") || call.tool==="bp_invoke") protectEffort(call.args);
     const systemAccess=summary?.kind==="assistant" || summary?.kind==="job" ?
-      await systemToolAccess(d.pg.sql,d.catalog,call,definitions.find(spec=>spec.name===call.tool) ?? denied()) : undefined;
+      await systemToolAccess(d.pg.sql,d.catalog,call,(call.tool.includes(".") ? await available(call.sessionId,call.tool) : definitions).find(spec=>spec.name===call.tool) ?? denied()) : undefined;
     const {worldId:w,branchId:b}=systemAccess ?? summary?.scope ?? {};
     if (!w || !b || summary?.archived || !b.startsWith(w+":")) denied();
     const active=turnsFor(d).active.get(b);
@@ -205,7 +258,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     const actor=sessionRole==="Principal Character" || sessionRole==="Ensemble" || sessionRole==="Understudy";
     const params={ worldId:w,branchId:shortId(b) };
     const c:Context={ w,b,params,sql:d.pg.sql,connectionUrl:d.pg.connectionUrl,signal,session:call.sessionId,
-      supervisor:kernel,owner:{ dataDir,daemon:d,kernel,providers },viewer:systemAccess?.viewer ?? { authenticated:true,principalKind:"owner",
+      supervisor:kernel,owner:{ dataDir,daemon:d,kernel,providers,...events },viewer:systemAccess?.viewer ?? { authenticated:true,principalKind:"owner",
         allowedPostures:["play"],veilPolicy:actor ? "down" : "open",seatId:actor ? actorId : undefined } };
     const live=company?.conversations.get(owner.actorId)===owner.conversationId ? company : undefined;
     if (helper && !live && !(await d.readPlane.readActors(call.sessionId)).some(a=>
@@ -227,12 +280,18 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     const toolViewer={...c.viewer,seatRole:role};
     c.viewer=toolViewer;
     const bp=name==="bp_invoke" ? read(custom.bp_invoke,args) : undefined;
-    const spec=bp && (await readBlueprintMounts(c.sql,{...ref(c),asOfStateSeq:h.at,blueprintId:bp.blueprintId}))[0]?.bundle?.verbs.find(v=>v.name===bp.verb);
-    const inspecting=!!spec && isInspection(spec);
+    const mounted=name.startsWith("bp.") || name==="blueprints.invoke_verb" || name==="blueprints.list_atlas_layers" || bp ? await activeBlueprints(c,asOfStateSeq) : [];
+    const spec=bp && mounted.find(m=>m.blueprintId===bp.blueprintId)?.bundle?.verbs.find(v=>v.name===bp.verb);
+    const actionScope:Scope={context:c,internal:true,role,parents:helper?.parents,principal:call.actorId,approved:call.approved,asOfStateSeq};
+    const actionName=bp ? "blueprints.invoke_verb" : name;
+    const projected=(s:Scope):Action=>projectActionsForSeat(s,routes,mounted).get(actionName) ?? denied();
+    const action=name.includes(".") || bp ? projected(actionScope) : undefined;
+    const inspecting=!!spec && isInspection(spec) || !!action?.readOnly;
     if (live && !systemAccess && !inspecting) {
       const keys=(...fields:string[])=>fields.flatMap(k=>typeof args[k]==="string"?[args[k]]:[]);
       const claims=claimKeys({placeIds:keys("placeId","fromPlaceId","toPlaceId"),
-        actorIds:keys("actorId","actorEntityId"),entityIds:keys("entityId","itemId"),
+        actorIds:[...keys("actorId","actorEntityId","asActorId","actingCharacterId"),
+          ...Array.isArray(args.actorIds) ? args.actorIds.filter(id=>typeof id==="string") : []],entityIds:keys("entityId","itemId"),
         storeIds:keys("storeId","sourceStoreId","targetStoreId"),promiseIds:keys("promiseId")});
       if (claims.length) await live.claims?.acquire(claims);
     }
@@ -244,17 +303,46 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       live.signal?.throwIfAborted();
       return {...c,b:await live.replayBranch()};
     };
+    const consult=async(ids:string[])=>{
+      if (!ids.length) return;
+      const {roster,violation}=await import("../../pipeline/company/workflows");
+      for (const seat of await roster(c.sql,ref(c),[],ids,asOfStateSeq)) {
+        if (seat.human && seat.mode!=="free") violation();
+        const [consulted]=await c.sql`SELECT 1 FROM rpe_v5.rpe_turn_seat_context_trace t
+          WHERE t.world_id=${w} AND t.branch_id=${b} AND t.literary_turn_seq=${live && active ? active.turnSeq:h.cut.asOfTurnSeq+1}
+            AND t.seat_id=${"character:"+seat.entityId} AND t.take_id=coalesce(${live?.takeId ?? null},
+              (SELECT take_id FROM rpe_v5.rpe_turn_seat_context_trace WHERE world_id=${w} AND branch_id=${b}
+                AND seat_id=${owner.actorId} ORDER BY literary_turn_seq DESC,state_seq DESC,beat_index DESC LIMIT 1)) LIMIT 1`;
+        if (!consulted) violation();
+      }
+    };
     const mind={ ...ref(c),asOfStateSeq,actorId,callerRole:role,callerSeatId:actorId,who:actorId };
-    if (name==="bp_invoke") {
-      const q=bp ?? denied();
-      const audience=actor ? "pov_actor" : role==="Author" ? "author_horizon" : role==="Workshop Architect"
-        ? "workshop_architect" : role==="Assistant" ? undefined : "gm_steward";
-      const dryRun=inspecting || q.dryRun || (role==="Assistant" && !call.approved);
-      authorize({actorId,who:actorId,member:!!self && self.seatTier==="supporting" && !!self.ensembleGroupId,
-        audience,understudy:self ? self.understudyMode : undefined,writing:!dryRun,ownerApproved:call.approved});
+    if (action) {
+      const specific=actionName==="blueprints.invoke_verb" ? "bp."+String(args.blueprintId)+"."+String(args.verb) :
+        actionName.startsWith("bp.") ? actionName : undefined;
+      const descriptor=specific && mounted.flatMap(m=>m.bundle!.verbs.map(v=>({m,v})))
+        .find(({m,v})=>"bp."+m.blueprintId+"."+v.name===specific);
+      for (const parent of helper?.parents ?? []) projected({...actionScope,role:parent});
+      if (specific) {
+        if (!descriptor || bp?.audience && bp.audience!==descriptor.v.audience) denied();
+        const inspection=isInspection(descriptor.v);
+        for (const seat of ceilings) assertSeatToolAllowed(seat,"bp_invoke",{actorId,who:actorId,assigned:seat==="Co-GM",
+          member:!!self && self.seatTier==="supporting" && !!self.ensembleGroupId,audience:descriptor.v.audience,
+          understudy:self ? self.understudyMode : undefined,writing:!inspection && args.dryRun!==true,
+          dryRun:args.dryRun===true,inspection,asActorId:typeof args.asActorId==="string" ? args.asActorId:undefined,ownerApproved:call.approved});
+      }
+      if (actor && role==="Understudy" && (!self || self.understudyMode==="off" ||
+          self.understudyMode==="mind" && name!=="cast_mind.recall")) denied();
+      if (live && args.dryRun!==true && (name==="world_graph.transfer_entity" || name==="blueprints.upsert_map_pin" ||
+          name==="realities.transit_portal" || name==="world_graph.upsert_entity" && (args.pose || args.physicalParent))) {
+        await consult([args.entityId,...Array.isArray(args.actorIds) ? args.actorIds : []].filter((id):id is string=>typeof id==="string"));
+      }
+      const {audience,...request}=args;
+      const input=bp ? request : args;
+      const mutable=!action.readOnly && !(descriptor && isInspection(descriptor.v));
+      const target=mutable || asOfStateSeq!==undefined && specific ? await writable() : c;
       try {
-        return await invokeVerb(inspecting ? c : await writable(),{...q,dryRun,...inspecting && {expectedHeadSeq:h.at}},
-          {seat:role==="Assistant"?undefined:call.actorId,audience,approved:call.approved});
+        return await (target===c ? action : projected({...actionScope,context:target})).run(input,signal);
       } catch (error) {
         if (error instanceof ApiFault && error.code==="blueprint_budget_fault") return {ok:false,fault:error.details};
         throw error;
@@ -266,10 +354,17 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     authorize({ actorId,who:actorId,member:!!self && self.seatTier==="supporting" && !!self.ensembleGroupId,...line && { workflow:"line" },targetActorId:typeof args.actorId==="string" ? args.actorId : undefined,
       writing:!["chronicle_search","chronicle_span","world_graph_query","recall","canon_read","canon_check","epistemic_query","desk_read","macro_eval"].includes(name),
       ownerApproved:call.approved,veilOpen:c.viewer.veilPolicy==="open",trusted:!!self && self.castLineTrusted,understudy:self ? self.understudyMode : undefined });
+    const aliases:Record<string,string>={canon_check:"world_graph.canon_check",world_graph_query:"world_graph.world_graph_query",
+      chronicle_search:"chronicle.chronicle_search",chronicle_span:"chronicle.chronicle_span",
+      epistemic_query:"cast_mind.epistemic_query",recall:"cast_mind.recall"};
+    if (Object.hasOwn(aliases,name)) {
+      const read=projectActionsForSeat(actionScope,routes,[]).get(aliases[name]) ?? denied();
+      return read.run(args,signal);
+    }
     const run=async (method:string,path:string,input:Record<string,unknown>,extra:Record<string,string>={})=>{
       const route=shared(method,path),target={...params,...extra};
       if (systemAccess?.viewer) authorizeRequest(c.viewer,route.access,target,input);
-      if (asOfStateSeq!==undefined && name!=="macro_eval" && name!=="chronicle_search") {
+      if (asOfStateSeq!==undefined && name!=="macro_eval") {
         // The public dispatcher constructs a routable branch from URL params.
         // Keep the internal key on the trusted side of the same worker op.
         const ctx=await writable(),parsed=route.parse(input) as Record<string,unknown>;
@@ -285,29 +380,13 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       const input={ ...args };
       if (name==="item_transfer" || name==="pose_move") {
         const ids=[args.actorEntityId,args.entityId].filter((id):id is string=>typeof id==="string");
-        const {roster,violation}=await import("../../pipeline/company/workflows");
-        for (const seat of await roster(c.sql,ref(c),[],ids,asOfStateSeq)) {
-          if (seat.human && seat.mode!=="free") violation();
-          const [consulted]=await c.sql`SELECT 1 FROM rpe_v5.rpe_turn_seat_context_trace t
-            WHERE t.world_id=${w} AND t.branch_id=${b} AND t.literary_turn_seq=${live && active ? active.turnSeq:h.cut.asOfTurnSeq+1}
-              AND t.seat_id=${"character:"+seat.entityId} AND t.take_id=coalesce(${live?.takeId ?? null},
-                (SELECT take_id FROM rpe_v5.rpe_turn_seat_context_trace WHERE world_id=${w} AND branch_id=${b}
-                  AND seat_id=${owner.actorId} ORDER BY literary_turn_seq DESC,state_seq DESC,beat_index DESC LIMIT 1)) LIMIT 1`;
-          if (!consulted) violation();
-        }
+        await consult(ids);
       }
-      if (asOfStateSeq!==undefined && (name==="macro_eval" || name==="chronicle_search")) {
+      if (asOfStateSeq!==undefined && name==="macro_eval") {
         input.asOfStateSeq=Math.min(asOfStateSeq,Number(input.asOfStateSeq ?? asOfStateSeq));
         if (input.asOfTurnSeq!=null && Number(input.asOfTurnSeq)>h.cut.asOfTurnSeq) denied();
       }
       if (name==="macro_eval") input.branchId=shortId(b);
-      if (name==="chronicle_search") {
-        const allowed=veiled ? [2,3] : SEAT_EPISTEMIC_MATRIX[role].layers.filter(layer=>
-          ceilings.every(seat=>SEAT_EPISTEMIC_MATRIX[seat].layers.includes(layer)));
-        if (Array.isArray(input.layers) && input.layers.some(n=>!allowed.includes(n as 1|2|3|4))) denied();
-        input.layers ??= [...allowed];
-        input.branchScope="current";
-      }
       if (!field) return await run(method,path,input);
       const value=input[field];
       if (typeof value!=="string" || !checkId(value)) invalid();
@@ -317,7 +396,12 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     switch(name) {
       case "promise_file": {
         if (!live || live.closed || active?.committed) denied();
-        return proposePromise(live,call.actorId,read(custom.promise_file,args),promisePole(h.cut.sovereigntyProfile));
+        const {title,summary,spec,...draft}=read(custom.promise_file,args);
+        if (draft.realityId && draft.realityId!==h.cut.activeRealityId) invalid("File this promise in its active reality.");
+        validatePromiseHorizon(draft);
+        const publicTitle=draft.publicTitle ?? title ?? invalid("Give this promise a title.");
+        return proposePromise(live,call.actorId,{...draft,publicTitle,
+          spec:spec ? {...spec,...summary && {summary}} : {facts:{summary:summary ?? publicTitle}}},promisePole(h.cut.sovereigntyProfile));
       }
       case "outline_lock": {
         if (!live || live.closed || role!=="Author" || call.actorId!=="lead") denied();
@@ -343,94 +427,10 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
           takeId:live?.takeId,
         });
       }
-      case "canon_check": {
-        const q=read(custom.canon_check,args);
-        const fence=await checkRetconFence(c.sql,scope(c,h,role),{claimSummary:q.claimSummary,proposedName:q.proposedName,asOfStateSeq:h.at});
-        if (fence.verdict==="retcon_fenced") return fence;
-        return await checkProtectedUnknowns(c.sql,{ ...ref(c),...q,asOfStateSeq,scopeTags:[...q.scopeTags ?? [],q.kind,q.placeId,q.realityId].filter((v):v is string=>!!v) });
-      }
-      case "world_graph_query": {
-        const q=read(custom.world_graph_query,args);
-        if (asOfStateSeq!==undefined && q.asOfTurnSeq!=null && q.asOfTurnSeq>h.cut.asOfTurnSeq) denied();
-        if (!veiled) return await queryRelations(c.sql,{ ...ref(c),...q,asOfStateSeq:q.asOfTurnSeq==null?asOfStateSeq:undefined });
-        // Use the World inspector's visibility projection at the requested cut.
-        // A hidden intermediary must not enable a walk into another neighborhood.
-        if (q.hops && q.hops!==1) denied();
-        const at=await head(c,q);
-        const edges=await queryRelations(c.sql,{...ref(c),...q,realityId:at.r,asOfStateSeq:at.at,publicOnly:true});
-        const names=await namesOf(c,at,edges.flatMap(e=>[e.fromEntityId,e.toEntityId]));
-        return edges.flatMap(({type,fromEntityId,toEntityId})=>names.has(fromEntityId) && names.has(toEntityId)
-          ? [{type,fromEntityId,toEntityId}] : []);
-      }
-      case "chronicle_span": {
-        const q=read(custom.chronicle_span,args);
-        if (q.fromTurnSeq>q.toTurnSeq || q.toTurnSeq-q.fromTurnSeq>=100) invalid();
-        const evidence=!!(q.includeDiffs || q.includeReceipts);
-        if (evidence && (veiled || ceilings.some(seat=>seat!=="Author" && seat!=="Co-Writer"))) denied();
-        const ask={...ref(c),veilOpen:!veiled,viewerSeatId:veiled?c.viewer.seatId:undefined,asOfStateSeq,
-          beforeTurnSeq:Math.min(q.toTurnSeq,h.cut.asOfTurnSeq)+1,afterTurnSeq:q.fromTurnSeq-1,limit:100};
-        const data=await readChronicleWindow(c.sql,ask);
-        if (!data.items.length) return evidence ? data.items : data;
-        const sql=c.sql;
-        // Match the winning take, including inherited prefixes. Never
-        // return forensic payloads for excluded sides or a different take.
-        const rows=await sql`WITH ${lineage(sql,ask)}, selected AS (
-          SELECT DISTINCT ON (c.turn_seq) c.turn_seq,c.active_take_id,c.branch_id,
-            c.exclude_player_input AS hide_input,c.exclude_ai_reply AS hide_reply
-          FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c ON ${visibleTurn(sql)}
-          WHERE c.turn_seq=ANY(${data.items.map(i=>i.turnSeq)}::bigint[]) ORDER BY c.turn_seq,l.hop DESC)
-          SELECT t.*, ARRAY(SELECT b.beat_index FROM
-            (${storedBeats(sql,{worldId:w,branchId:sql`t.branch_id`},sql`t.turn_seq`,sql`t.active_take_id`)}) b
-            WHERE CASE WHEN b.part_name LIKE 'player-%' THEN NOT t.hide_input ELSE NOT t.hide_reply END) AS allowed,
-            ${evidence ? sql`(SELECT jsonb_agg(page) FROM (
-              SELECT receipt_id,state_seq,literary_turn_seq,op_kind,actor_seat,blueprint_id,before_slice,after_slice,
-                CASE WHEN op_kind='promise' THEN ${promiseSuccessor(sql,ask)} ELSE superseded_by_receipt_id END AS superseded_by_receipt_id
-              FROM lineage l JOIN rpe_v5.rpe_kernel_receipt r ON r.world_id=l.wid AND r.branch_id=l.bid AND r.state_seq<=l.cap
-              WHERE r.literary_turn_seq=t.turn_seq AND r.take_id=t.active_take_id AND NOT t.hide_input AND NOT t.hide_reply
-              ORDER BY receipt_id DESC LIMIT 100) page)` : sql`NULL`} AS receipts
-          FROM selected t LIMIT ${data.items.length}`;
-        const cuts=new Map(rows.map(r=>[Number(r.turn_seq),r]));
-        const items=data.items.flatMap(item=>{
-          const cut=cuts.get(item.turnSeq);
-          if (!cut || cut.active_take_id!==item.activeTakeId) return [];
-          const beats=item.beats.filter(b=>cut.allowed.includes(b.beatIndex));
-          if (!beats.length && (cut.hide_input || cut.hide_reply)) return [];
-          return [{...item,beats,rulingAnswer:cut.hide_reply?null:item.rulingAnswer,...evidence && {receipts:cut.receipts ?? []}}];
-        });
-        return evidence ? items : {...data,items};
-      }
       case "curate_activated_canon": {
         if (!live || live.closed || helper || role!=="Author") denied();
         return curateCompanyCanon(live,read(custom.curate_activated_canon,args));
       }
-      case "epistemic_query": {
-        const {factOrReceiptId:key,mode}=read(custom.epistemic_query,args);
-        const viewer={callerPrincipal:{...c.viewer,branchId:b},veilState:c.viewer.veilPolicy};
-        if (!canInspect(viewer)) denied();
-        const cut={...ref(c),asOfStateSeq:h.at,realityId:h.r};
-        const {sql}=c;
-        const evidence=await sql`WITH ${memories(sql,cut)}
-          SELECT ${memoryColumns(sql)} FROM memories WHERE source_artifact_id=${key}
-          ORDER BY actor_id,episode_id LIMIT 201`;
-        if (evidence.length>200) invalid("Select a smaller group of witnesses.");
-        const artifact=evidence.map(livedMemory);
-        const receiptId=artifact[0]?.provenance.sourceReceiptIds[0] ?? key;
-        if (!/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(receiptId)) invalid("Choose a receipt or artifact.");
-        const result=await inspectEpistemicDivergence(sql,{...cut,...viewer,receiptId});
-        const witnesses=artifact.length ? [...Map.groupBy(artifact,m=>m.actorId)].map(([actorId,memories])=>{
-          const witness=result.witnesses.find(w=>w.actorId===actorId);
-          return {actorId,clarity:witness?.clarity ?? "clear",memories,perceivedText:memories[0].subjectiveText,
-            beliefs:witness?.beliefs.filter(b=>b.supportingEpisodeIds.some(id=>memories.some(m=>m.episodeId===id))) ?? []};
-        }) : result.witnesses;
-        const heard=new Set(witnesses.map(w=>w.actorId));
-        const outOfEarshotActorIds=result.outOfEarshotActorIds.filter(id=>!heard.has(id));
-        if (mode==="who_knows" && role!=="Co-GM") return {actors:[...new Set(witnesses.filter(w=>w.memories.length).map(w=>w.actorId))]};
-        if (mode==="earshot_of" || role==="Co-GM") return {witnesses:witnesses.map(({actorId,clarity})=>({actorId,clarity})),outOfEarshotActorIds};
-        if (mode==="rumor_path") return {sources:witnesses.flatMap(w=>w.memories.map(m=>({actorId:w.actorId,provenance:m.provenance,
-          sourceActorId:m.sourceActorId,sourceEpisodeId:m.sourceEpisodeId})))};
-        return artifact.length ? {sourceArtifactId:key,receiptId,witnesses,outOfEarshotActorIds} : result;
-      }
-      case "recall": return await recallMemories(c.sql,{ ...mind,...read(custom.recall,args) });
       case "desk_read": {
         const q=read(custom.desk_read,args),ownerId=deskOwner(role,q.actorId),latest=live?.deskWrites.get(ownerId);
         const at=live ? Math.max(live.asOfStateSeq ?? live.planStateSeq ?? h.at,latest?.stateSeq ?? 0) : asOfStateSeq;
@@ -542,10 +542,13 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
         WHERE world_id=${summary!.scope!.worldId} AND branch_id=${branch} AND holder_seat=${actorId}
           AND holder_run_id IS DISTINCT FROM ${run?.runId ?? null} AND holder_status='active' AND expires_at>${Date.now()}`;
     },
-    async definitions({sessionId}) { return systemToolDefinitions(daemon().catalog,sessionId,definitions); },
+    projectSeats,
+    async definitions({sessionId}) { return available(sessionId); },
     async invoke(call,ctx) {
       const output=await invoke(call,ctx.abortSignal ?? new AbortController().signal);
-      return { text:JSON.stringify(output) };
+      const receipt=output && typeof output==="object" && "receiptId" in output && output.receiptId && "undo" in output ?
+        JSON.parse(JSON.stringify(output)) : undefined;
+      return {text:JSON.stringify(output),receipt};
     },
   };
 }

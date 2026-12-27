@@ -4,6 +4,7 @@ import { materializeBranchSnapshot, storyTimeCut, snapshotWorker, type SnapshotO
 import { atomic, branchHeader, effective, json, lineage, realityAt, scopeAt, storyRevisions,
   type Scope, type EntityState, type Cut, type Database } from "./read";
 import { applyProjections, checkBlueprintUniqueKeys, type Delta, type Revision, type StoryHorizon } from "./projections";
+import { relationsAt, upsertRelation } from "../entities/relations";
 import { projectPhysicalChanges } from "../conservation";
 import { checkProtectedUnknowns, ProtectedUnknownLockedError } from "../entities/locks";
 import { kernelValidators, type SovereigntyProfile } from "../types";
@@ -21,6 +22,7 @@ type StoryEdit = Pick<StoryHorizon, "horizonId" | "kind"> &
 export type KernelMutation = WriteRequest & (
   | { opKind: string; entities: EntityState[]; targetPlaceId?: string }
   | { opKind: "story.create" | "story.update"; story: StoryEdit }
+  | { opKind: "relation.upsert" | "relation.retire"; relations: NonNullable<Delta["relations"]> }
   | { opKind: "sovereignty"; sovereignty: SovereigntyProfile }
 );
 export interface MutationResult {
@@ -208,6 +210,17 @@ async function storyChange(tx: TransactionSql, c: Cut, edit: StoryEdit, create: 
 }
 
 export async function commitKernelMutation(sql: Database, q: KernelMutation) {
+  if ("relations" in q) {
+    if (q.relations.length!==1) throw new RangeError("Choose one relation.");
+    const [relation]=q.relations;
+    if (q.opKind==="relation.upsert") return upsertRelation(sql,{...q,relation});
+    return mutate(sql,q,q.opKind,async(tx,c)=>{
+      const [old]=await relationsAt(tx,c,{relationId:relation.relationId},true);
+      if (!old) throw new HeadSeqConflictError(q.expectedHeadSeq);
+      return {before:{relations:[old]},after:{relations:[{...old,deleted:true}]},
+        targetEntityIds:[old.fromEntityId,old.toEntityId]};
+    });
+  }
   if ("story" in q) {
     return await mutate(sql, q, q.opKind, async (tx, c) => await storyChange(tx, c, q.story, q.opKind === "story.create"));
   }

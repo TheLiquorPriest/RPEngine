@@ -1,6 +1,7 @@
 // API §§1,11.8, CORE §§1.2,7.3,12, CONTRACT §4. A connection has one public
 // profile, a separate credential and a revision that fences stale sign-ins and probes.
-import { bool, map, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
+import type { TransactionSql } from "postgres";
+import { bool, int, nullable, map, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 import { builtinProviders, configFingerprint, createAgyAcpConfig, OPENAI_COMPATIBLE_PROVIDER } from "rp-harness";
 import { conflict, id, invalid, key, label, missing, one, page, type Context } from "../server/wire";
 import { approvals, updateSecrets } from "./store";
@@ -8,14 +9,14 @@ import { approvals, updateSecrets } from "./store";
 const kind=oneOf(["api_key","oauth","openai_compatible","bedrock","antigravity_acp"]);
 const rate=opt(num({minimum:0}));
 export const pricing=obj({input:rate,output:rate,cacheRead:rate,cacheWrite:rate});
-const fields={modelId:opt(label),baseUrl:opt(label),pricing:opt(pricing),prices:opt(map(pricing)),
+const fields={maxConcurrentAcpPrompts:opt(int({minimum:1,maximum:16})),modelId:opt(label),baseUrl:opt(label),pricing:opt(pricing),prices:opt(map(pricing)),
   api:opt(oneOf(["openai-completions","openai-responses","anthropic-messages"])),effort:opt(id),
   limits:opt(map(obj({contextWindow:rate,maxTokens:rate,supportsImages:opt(bool())}))),
   replyFormat:opt(oneOf(["streaming_tags","two_step"])),audioMode:opt(oneOf(["default","sent","off"])),
   harnessVersion:opt(label),binaryPath:opt(label)};
 const credentials={apiKey:opt(str({minLength:1})),env:opt(map(str()))};
 export const create=obj({label,kind,provider:opt(id),...fields,...credentials});
-export const patch=obj({label:opt(label),...fields,...credentials});
+export const patch=obj({fallbackConnectionId:opt(nullable(id)),label:opt(label),...fields,...credentials});
 export const catalogPage={limit:page.limit,cursor:page.cursor};
 export const discover=obj({...catalogPage,connectionId:opt(id),kind:opt(kind),provider:opt(id),modelId:opt(label),baseUrl:opt(label),
   pricing:opt(pricing),prices:opt(map(pricing)),apiKey:credentials.apiKey,live:opt(bool())});
@@ -27,7 +28,7 @@ export function profile(q:Omit<Static<typeof create>,"apiKey"|"env">):Profile {
   const acp=q.kind==="antigravity_acp",compatible=q.kind==="openai_compatible";
   const provider=acp ? "agy" : q.kind==="bedrock" ? "amazon-bedrock" :
     compatible ? OPENAI_COMPATIBLE_PROVIDER : q.provider ?? invalid();
-  if (q.provider && q.provider!==provider || !acp && (q.binaryPath || q.harnessVersion)) invalid();
+  if (q.provider && q.provider!==provider || !acp && (q.maxConcurrentAcpPrompts!=null || q.binaryPath || q.harnessVersion)) invalid();
   if (acp && (q.baseUrl || q.pricing || q.prices) || compatible && !q.baseUrl) invalid();
   if (q.baseUrl) {
     if (q.kind==="oauth" || q.kind==="bedrock" || !URL.canParse(q.baseUrl)) invalid();
@@ -38,10 +39,10 @@ export function profile(q:Omit<Static<typeof create>,"apiKey"|"env">):Profile {
     const definition=builtinProviders().find(p=>p.id===provider);
     if (!definition || !(q.kind==="oauth" ? definition.auth.oauth : definition.auth.apiKey)) invalid("Choose a matching provider and sign-in method.");
   }
-  return {...q,provider,replyFormat:q.replyFormat ?? "streaming_tags",audioMode:q.audioMode ?? "default"};
+  return {...q,...acp && {maxConcurrentAcpPrompts:q.maxConcurrentAcpPrompts ?? 2},provider,replyFormat:q.replyFormat ?? "streaming_tags",audioMode:q.audioMode ?? "default"};
 }
 type Row={id:string;profile:Profile;revision:string;fallback_connection_id:string|null;probe?:unknown};
-const record=(r:Row):Connection=>({...r.profile,id:r.id,revision:r.revision,fallbackConnectionId:r.fallback_connection_id ?? undefined});
+const record=(r:Row):Connection=>({...r.profile,...r.profile.kind==="antigravity_acp" && {maxConcurrentAcpPrompts:r.profile.maxConcurrentAcpPrompts ?? 2},id:r.id,revision:r.revision,fallbackConnectionId:r.fallback_connection_id ?? undefined});
 export async function connection(c:Context,name=c.params.id) {
   return record(one(await c.sql<Row[]>`select * from rpe_v5.rpe_connection where id=${name} limit 1`));
 }
@@ -62,9 +63,10 @@ export async function list(c:Context,name?:string) {
   });
 }
 export async function save(c:Context,q:Static<typeof create>|Static<typeof patch>) {
-  const {apiKey,env,...fields}=q;
+  const {apiKey,env,fallbackConnectionId,...fields}={fallbackConnectionId:undefined as string|null|undefined,...q};
   const name=c.params.id ?? key();
   await updateSecrets(c,async (doc,tx)=>{
+    if (fallbackConnectionId!==undefined) await tx`select pg_advisory_xact_lock(hashtext('rpe_v5.rpe_connection.fallback'))`;
     const [current]=await tx<Row[]>`select * from rpe_v5.rpe_connection where id=${name} limit 1 for update`;
     if (c.params.id && !current) missing();
     if (!c.params.id && current) conflict();
@@ -79,6 +81,7 @@ export async function save(c:Context,q:Static<typeof create>|Static<typeof patch
     }
     if (current) {
       await tx`update rpe_v5.rpe_connection set profile=${tx.json(next)},revision=${key()} where id=${name}`;
+      if (fallbackConnectionId!==undefined) await setFallback(tx,current,fallbackConnectionId ?? undefined);
       if (current.profile.binaryPath!==next.binaryPath)
         await tx`delete from rpe_v5.rpe_connection_probe where connection_id=${name}`;
     } else await tx`insert into rpe_v5.rpe_connection(id,profile,revision) values (${name},${tx.json(next)},${key()})`;
@@ -96,7 +99,12 @@ export async function fallback(c:Context,destination?:string) {
   await c.sql.begin(async tx=>{
     await tx`select pg_advisory_xact_lock(hashtext('rpe_v5.rpe_connection.fallback'))`;
     const source=one(await tx<Row[]>`select * from rpe_v5.rpe_connection where id=${c.params.id} limit 1 for update`);
-    if (source.profile.kind==="antigravity_acp" || source.id===destination) invalid();
+    await setFallback(tx,source,destination);
+  });
+  return one(await list(c,c.params.id));
+}
+async function setFallback(tx:TransactionSql,source:Row,destination?:string) {
+    if (source.id===destination) invalid();
     if (destination) {
       const target=one(await tx<Row[]>`select * from rpe_v5.rpe_connection where id=${destination} limit 1 for share`);
       if (target.profile.kind==="antigravity_acp" || !target.profile.modelId) invalid("Choose a direct connection with a model.");
@@ -106,6 +114,4 @@ export async function fallback(c:Context,destination?:string) {
       if (cycle) invalid("Choose a fallback that doesn’t loop back to this connection.");
     }
     await tx`update rpe_v5.rpe_connection set fallback_connection_id=${destination ?? null} where id=${source.id}`;
-  });
-  return one(await list(c,c.params.id));
 }

@@ -1,15 +1,19 @@
 // API §§4–5, 13. Physical graph, scene-first cast, memories and personal desks.
+import { mindWrites, selfFields } from "./mind";
+import { graphWrites } from "./graph";
+import { briefSlots } from "../../blueprints/sdk/schema";
+import { declarationsAt } from "../../blueprints/sdk/store";
 import { bindHostSlotViewSpecs, pinnedScope } from "../../blueprints";
 import { arr, lit, bool, int, num, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
-import { crossRealityPortalKindSchema, entityKindSchema, entityStandingSchema, physicalParentEdgeSchema, portalPermeabilitySchema, poseSchema } from "../../kernel/types";
+import { entityKindSchema, entityStandingSchema, physicalParentEdgeSchema, poseSchema } from "../../kernel/types";
 import { bindMediaAsset } from "../../kernel/media";
 import { relationsAt } from "../../kernel/entities/relations";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { upsertEntity } from "../../kernel/entities";
 import { advance, mutate } from "../../kernel/cow/write";
 import { effective, lineage, readCut, readState, visibleTurn, type EntityState } from "../../kernel/cow/read";
-import { createCrossRealityPortal, transitCrossReality } from "../../kernel/realities";
-import { getPlaceFloorPlan, savePlaceFloorPlan, setEntityPose, portalAt, upsertPortal, deletePortal } from "../../kernel/spatial";
+import { transitCrossReality } from "../../kernel/realities";
+import { getPlaceFloorPlan, savePlaceFloorPlan, setEntityPose } from "../../kernel/spatial";
 import { belongings, transferPhysicalEntity } from "../../kernel/conservation";
 import { beliefSubjectKindSchema, beliefStanceSchema, playerPersonaSchema,
   cognitiveProvenanceSchema, memoryRetentionSchema, normalizeSeatTier, seatTierSchema, understudyModeSchema } from "../../kernel/types";
@@ -34,15 +38,11 @@ import { ref, write, change, branch, conflict, denied, head, id, invalid, key, l
 import { ask, interaction, inventory, conservation, createEntity, createPlace, entity, list, patchEntity, save } from "../server/entities";
 
 const entities = branch + "/entities", item = entities + "/:entityId", places = branch + "/places", place = places + "/:placeId";
-const portal = branch + "/portals", cast = branch + "/cast", actor = cast + "/:actorId", desk = actor + "/desk/*";
+const cast = branch + "/cast", actor = cast + "/:actorId", desk = actor + "/desk/*";
 const shapes = arr(map(unknown()));
 const xy = obj({ x:num(),y:num() });
 const floor = obj({ ...revision, geometryMode:opt(oneOf(["metric_grid","hex_grid","node_route_map"])), scaleMeters: oneOf([0.74,1,1.5,3]), rooms: shapes, walls:arr(obj({ from:xy,to:xy })), fixtures: shapes,
   anchorZones:arr(obj({ name:label,posM:obj({ x:num(),y:num(),z:num() }),portalId:opt(id) })) });
-const fields = { ...revision, kind: opt(crossRealityPortalKindSchema), fromRealityId: opt(id), toRealityId: opt(id),
-  bidirectional: opt(bool()), transitRuleBlueprint: opt(id) };
-const create = obj({ ...fields, portalId: opt(id), fromPlaceId: id, toPlaceId: id, permeability: portalPermeabilitySchema });
-const patch = obj({ ...fields, fromPlaceId: opt(id), toPlaceId: opt(id), permeability: opt(portalPermeabilitySchema) });
 const focus = obj({ realityId: opt(id), asOfStateSeq: opt(seq), focusActorId: opt(id), focusTurnSeq: opt(seq), focusBeatIndex: opt(seq) });
 const cutFields = { asOfStateSeq:page.asOfStateSeq,asOfTurnSeq:page.asOfTurnSeq,realityId:page.realityId };
 const mindAsk = obj({ ...page, q:opt(str({maxLength:512})), knowledgeCursor:page.cursor,sharedWikiCursor:page.cursor, blindScope: opt(oneOf(["in_scene","all_tracked"])) });
@@ -96,7 +96,7 @@ async function castPage(c:Context,{trustedOnly,includeRetired,...q}:Static<typeo
     SELECT k.entity_id,k.display_name AS canonical_name,k.human_handle,k.kind,k.standing,k.reality_id,
       coalesce(k.literary_turn_seq,0) AS turn_seq,CASE WHEN ${open} OR k.entity_id=${seat} OR k.in_current_scene THEN k.place_id END place_id,
       k.in_current_scene,k.tier_order,k.speaker_color,k.seat_tier,k.cast_line_trusted
-      ${open ? sql`,k.lived_elapsed_ms,k.ensemble_group_id,k.understudy_mode,k.state_seq,k.receipt_id,k.literary_turn_seq,k.state_json,
+      ${open ? sql`,k.lived_elapsed_ms,k.ensemble_group_id,k.understudy_mode,k.state_seq,k.receipt_id,k.literary_turn_seq,k.state_json-'legacyV4'#-'{attributes,legacyV4}' state_json,
         (select w->>'text' from jsonb_array_elements(k.working_slots) w
           where w->>'kind' in ('active_want','active_plan','acute_fear','material_pressure') and trim(w->>'text')<>''
           order by (w->>'updatedAtTurnSeq')::bigint desc nulls last limit 1) active_stakes_badge` : sql``}
@@ -127,20 +127,6 @@ async function castPage(c:Context,{trustedOnly,includeRetired,...q}:Static<typeo
   })),limit,p=>p.entityId,h.at,h.r,h.cut.asOfTurnSeq);
 }
 
-async function writePortal(c: Context, q: Static<typeof create> | Static<typeof patch>) {
-  const portalId = c.params.portalId ?? ("portalId" in q && q.portalId || key());
-  const wr = await write(c,q), h = await head(c,q), old = await portalAt(c.sql,h.cut,portalId);
-  if (c.params.portalId && !old) missing();
-  if (!c.params.portalId && old) conflict();
-  const { expectedHeadSeq,realityId,...fields } = q;
-  const p = { ...old,...fields,portalId,fromRealityId:q.fromRealityId ?? old?.fromRealityId ?? h.r,
-    toRealityId:q.toRealityId ?? old?.toRealityId ?? h.r,bidirectional:q.bidirectional ?? old?.bidirectional ?? true,
-    fromPlaceId:q.fromPlaceId ?? old!.fromPlaceId,toPlaceId:q.toPlaceId ?? old!.toPlaceId,
-    permeability:q.permeability ?? old!.permeability };
-  const result = p.fromRealityId === p.toRealityId ? await upsertPortal(c.sql,{ ...wr,portal:p }) :
-    await createCrossRealityPortal(c.sql,{ ...wr,portal:{ ...p,kind:p.kind ?? invalid() } });
-  return { ...p,...result };
-}
 const poseOf = (e:EntityState) => e.physicalParent?.mode === "at_place" ? e.physicalParent.pose : undefined;
 
 async function focusBeat(c: Context, turnSeq: number, beatIndex: number,h:Head) {
@@ -255,7 +241,7 @@ async function writeDesk(c: Context, q: { contentMd?: string; expectedHeadSeq?: 
     return { docPath:args.docPath,deleted:true };
   });
 }
-const settings=obj({ ...revision,speakerColorOklch:opt(label),playerPersona:opt(playerPersonaSchema),seatTier:opt(seatTierSchema),
+const settings=obj({ ...revision,...selfFields,speakerColorOklch:opt(label),playerPersona:opt(playerPersonaSchema),seatTier:opt(union([seatTierSchema,lit("ensemble_member")])),
   livedElapsedMs:opt(int({minimum:0})),ensembleGroupId:opt(union([id,lit(null)])),speakerColor:opt(label),
   spiritHardHaltTriggers:opt(arr(oneOf(["irreversible_financial","violence","oath_or_contract","secret_disclosure","relational_rupture"]),{uniqueItems:true})),
   understudyMode:opt(understudyModeSchema),castLineTrusted:opt(bool()),ideal:opt(str()),voiceFingerprint:opt(str()),
@@ -290,13 +276,20 @@ async function configure(c:Context,q:Static<typeof settings>) {
     if (headSeq===request.expectedHeadSeq) headSeq=(await advance(tx,request)).headSeq;
     const prior=await storedSeat(tx,author(c));
     const old=prior ?? initialSeat(person);
+    const {standingGraph,...pillars}=q.geologicalSelf ?? {};
+    const graph=standingGraph && Object.fromEntries(Object.entries(standingGraph).map(([targetEntityId,v])=>{
+      if (v.targetEntityId && v.targetEntityId!==targetEntityId) invalid();
+      return [targetEntityId,{...v,targetEntityId,updatedAtStateSeq:headSeq}];
+    }));
     const next=await upsertSeatConfig(tx,{ ...access(c),...author(c),realityId:request.realityId,literaryTurnSeq:null,
-      livedElapsedMs:q.livedElapsedMs,seatTier:normalizeSeatTier(q.seatTier ?? old.seatTier),competenceEnvelope:old.competenceEnvelope,ensembleGroupId:q.ensembleGroupId,understudyMode:q.understudyMode,castLineTrusted:q.castLineTrusted,
+      livedElapsedMs:q.livedElapsedMs,seatTier:normalizeSeatTier(q.seatTier ?? old.seatTier),competenceEnvelope:q.competenceEnvelope ?
+        {domains:{},hardLimitations:[],backgroundLensIds:[],authorityGrants:[],...old.competenceEnvelope,...q.competenceEnvelope,entityId:actorId} :
+        old.competenceEnvelope,ensembleGroupId:q.ensembleGroupId,understudyMode:q.understudyMode,castLineTrusted:q.castLineTrusted,
       spiritHardHaltTriggers:q.spiritHardHaltTriggers,
       playerPersona:q.playerPersona,speakerColorOklch:speakerColor ?? old.speakerColorOklch,
-      ...((!prior || q.ideal !== undefined || q.voiceFingerprint !== undefined) && {
-        geologicalSelf:{ ...old.geologicalSelf,ideal:q.ideal ?? old.geologicalSelf.ideal,
-          voiceFingerprint:q.voiceFingerprint ?? old.geologicalSelf.voiceFingerprint }
+      ...((!prior || q.geologicalSelf || q.ideal !== undefined || q.voiceFingerprint !== undefined) && {
+        geologicalSelf:{ ...old.geologicalSelf,...pillars,...graph && {standingGraph:graph},ideal:q.ideal ?? pillars.ideal ?? old.geologicalSelf.ideal,
+          voiceFingerprint:q.voiceFingerprint ?? pillars.voiceFingerprint ?? old.geologicalSelf.voiceFingerprint }
       }) });
     return { ...next.geologicalSelf,...next,branchId:shortId(c.b),speakerColor:next.speakerColorOklch ?? person.speakerColor,headSeq,bindings };
   });
@@ -453,7 +446,9 @@ async function vehicles(c:Context,h:Head,limit:number,cursor?:string,owner?:stri
 }
 async function loadouts(c:Context,h:Head,entityId:string,cursor?:string) {
   if (c.viewer.veilPolicy!=="open" && entityId!==c.viewer.seatId) return;
-  const {sql}=c,blueprintId="outfits-edc";
+  const {sql}=c,blueprintId=(await declarationsAt(sql,h.cut)).find(m=>m.tables.some(t=>t.tableId==="edc_loadouts" &&
+    (t.pov || c.viewer.veilPolicy==="open")))?.blueprintId;
+  if (!blueprintId) return;
   const rows=await sql`select record_id as id,data_jsonb->>'title' title,status_key as selection
     from (${blueprintRows(sql,h.cut,"record",{blueprintId,componentId:"edc_loadouts"})}) r
     where owner_entity_id=${entityId} and record_id>${cursor ?? ""} and exists(select 1 from (${blueprintRows(sql,h.cut,"mount",{blueprintId})}) m
@@ -532,18 +527,22 @@ async function atlas(c:Context,q:Static<typeof ask>|Static<typeof atlasPage>) {
   if (!root) return page;
   const place=project(rows.find(p=>p.entity_id===root) ?? missing());
   const s=scope(c,h),v=wikiViewer(s);
+  const mounts=await declarationsAt(sql,h.cut);
+  const routes=mounts.find(m=>m.tables.some(t=>t.tableId==="routes" && t.fields.includes("fromPlaceId") &&
+    t.fields.includes("toPlaceId") && (open || t.pov)));
+  const forecast=mounts.flatMap(m=>m.v54?.actorBriefProjectors?.flatMap(p=>p.slot===briefSlots.weather &&
+    m.tables.some(t=>t.tableId===p.tableId && (open || t.pov)) ? [{blueprintId:m.blueprintId,componentId:p.tableId}] : []) ?? [])[0];
   const [portals,ways,wiki,weather,rights]=await Promise.all([
     sql`with known as (select * from (${knownPortals(c,h)}) p where ((from_reality_id=${h.r} and from_place_id=${root})
         or (to_reality_id=${h.r} and to_place_id=${root})))
       select *, (select max((permeability#>>'{visual,ambientLux}')::float8) from known) light
       from known where portal_id>${a.portalCursor ?? ""}
       order by portal_id limit ${limit+1}`,
-    sql`with known as (select entity_id from (${visibleEntities(c,h)}) v where kind='place')
+    !routes ? [] : sql`with known as (select entity_id from (${visibleEntities(c,h)}) v where kind='place')
       select record_id,data_jsonb->>'label' label,data_jsonb->>'fromPlaceId' from_place_id,
         data_jsonb->>'toPlaceId' to_place_id,data_jsonb->>'way' way,data_jsonb->'remainingKm' remaining_km
-      from (${blueprintRows(sql,h.cut,"record",{blueprintId:"travel-tactics",componentId:"routes"})}) r
+      from (${blueprintRows(sql,h.cut,"record",{blueprintId:routes.blueprintId,componentId:"routes"})}) r
       where record_id>${a.wayCursor ?? ""} and ${root} in (data_jsonb->>'fromPlaceId',data_jsonb->>'toPlaceId')
-        and exists(select from (${blueprintRows(sql,h.cut,"mount",{blueprintId:"travel-tactics"})}) m where enabled and granularity<>'off')
         ${open ? sql`` : sql`and ${perceivedRecord(sql,c.viewer.seatId ?? "")}
           and data_jsonb->>'fromPlaceId' in (select entity_id from known)
           and data_jsonb->>'toPlaceId' in (select entity_id from known)`}
@@ -552,12 +551,11 @@ async function atlas(c:Context,q:Static<typeof ask>|Static<typeof atlasPage>) {
         where entity_id=${root} and ${visibleDoc(sql,v)}
           ${open ? sql`` : sql`and (epistemic_tier='objective_truth' or tier3_scope->>'scopeKind'='everyone')`})
       select slug,title from docs where slug>${a.wikiCursor ?? ""} order by slug limit ${limit+1}`,
-    sql`select data_jsonb->>'condition' sky,data_jsonb->'temperatureC' as "temperatureC",
+    !forecast ? [] : sql`select data_jsonb->>'condition' sky,data_jsonb->'temperatureC' as "temperatureC",
         data_jsonb->'windKph' wind_kph,data_jsonb->'visibilityMeters' visibility_meters,
         data_jsonb->>'sensorySummary' sensory_summary,data_jsonb->'observedAt' observed_at
-      from (${blueprintRows(sql,h.cut,"record",{blueprintId:"weather",componentId:open ? "region_weather" : "sensory_conditions"})}) r
+      from (${blueprintRows(sql,h.cut,"record",forecast)}) r
       where place_id=${root} ${open ? sql`` : sql`and ${perceivedRecord(sql,c.viewer.seatId ?? "")}`}
-        and exists(select from (${blueprintRows(sql,h.cut,"mount",{blueprintId:"weather"})}) m where enabled and granularity<>'off')
       order by state_seq desc limit 1`,
     relationsAt(sql,h.cut,{rootEntityIds:[root],types:["legal_owner","presumed_owner"],publicOnly:!open,clockMs:h.clock}),
   ]);
@@ -634,10 +632,7 @@ export const graph: Route[] = [
     const { expectedHeadSeq,realityId,...plan } = q,placeId = c.params.placeId;
     return { placeId,...plan,...await savePlaceFloorPlan(c.sql,{ ...await write(c,q),placeId,plan }) };
   }),
-  route("POST",portal,"owner",create,writePortal),
-  route("PATCH",portal+"/:portalId","owner",patch,writePortal),
-  route("DELETE",portal+"/:portalId","owner",obj(revision),async (c,q)=>
-    await deletePortal(c.sql,{ ...await write(c,q),portalId:c.params.portalId })),
+  ...graphWrites,...mindWrites,
   route("GET",place+"/sensory-envelope","play",focus,envelope),
   route("GET",cast,"play",castAsk,castPage),
   route("GET",actor+"/mind","play",mindAsk,mind),

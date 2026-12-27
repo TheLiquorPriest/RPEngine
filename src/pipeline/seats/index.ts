@@ -89,6 +89,9 @@ export interface SeatScope {
   trusted?: boolean;
   released?: boolean;
   audience?: string;
+  dryRun?:boolean;
+  inspection?:boolean;
+  asActorId?:string;
   acp?: boolean;
   toolAllowlist?: Readonly<Record<string, "on" | "deferred" | "off">>;
 }
@@ -123,6 +126,9 @@ export function assertSeatRoomAllowed(role: Role, room: Room, scope: SeatScope =
   if (canonical(role) === "Narrator" && !scope.briefed) forbidden();
 }
 
+export function canDelegatePov(role?:SeatRole) {
+  return !role || ["GM","Co-GM","Clerk","Stage Director","Workshop Architect","Assistant"].includes(role);
+}
 export function assertSeatToolAllowed(role: Role, toolName: string, scope: SeatScope = {}) {
   const name = canonical(role);
   const p = SEAT_EPISTEMIC_MATRIX[name];
@@ -132,7 +138,10 @@ export function assertSeatToolAllowed(role: Role, toolName: string, scope: SeatS
   if (toolName === "bp_invoke") {
     const required = name === "Author" ? "author_horizon" : name === "Workshop Architect" ? "workshop_architect" :
       p.knots === "own" ? "pov_actor" : name === "Assistant" ? undefined : "gm_steward";
-    if (required && scope.audience !== required) forbidden();
+    const delegated=scope.audience==="pov_actor" && !!scope.asActorId && canDelegatePov(name);
+    if (scope.asActorId && !delegated) forbidden();
+    const trial=name==="Author" && (scope.dryRun || scope.inspection);
+    if (required && scope.audience !== required && !delegated && !trial) forbidden();
   }
   if (name === "Assistant" && scope.writing && !scope.ownerApproved) forbidden();
   if (p.knots === "own") {

@@ -4,7 +4,10 @@ import { postureModeSchema, sovereigntyProfileSchema, storySourceModeSchema, wor
 import { clearBranch, branch as readBranch, commitKernelMutation, createWorld, createOpening, createBranch, createRehearsalFork, compareBranches,
   promoteRehearsalToCanon, discardRehearsal, keepDiscoveriesAndDiscardTake, type BranchHeader } from "../../kernel/cow";
 import { branchHeader, effective, headers, json } from "../../kernel/cow/read";
-import { createReality, updateReality } from "../../kernel/realities";
+import { knownPortals } from "./perception";
+import { nextHinge } from "./promises";
+import { portalAt } from "../../kernel/spatial";
+import { createReality, updateReality, advanceRealityClock, transitCrossReality } from "../../kernel/realities";
 import { instantiateStarterWorld, STARTER_WORLD_MANIFESTS, ALL_FIRST_PARTY_BLUEPRINTS } from "../../blueprints";
 import { writeArticle } from "../../wiki/compiler/articles";
 import { directory, directoryPage, position } from "./collections";
@@ -213,14 +216,58 @@ export const worlds: Route[] = [
       {realityId:r.realityId,label:r.label,clockEpochMs:r.clockEpochMs,activeScene:h.seen.length<=1 || r.activeScene}),
       limit,r=>r.realityId,h.at,h.r,h.cut.asOfTurnSeq);
   }),
-  route("POST",branch+"/realities","owner",obj({ ...revision,label,sourceKind:opt(oneOf(["world_revision","turn_snapshot_copy","blank_pocket"])),
-    sourceWorldId:opt(id),sourceRevisionId:opt(id),sourceTurnSeq:opt(seq),clockEpochMs:opt(num()),clockRateRatio:opt(num({minimum:0})),
-    activeScene:opt(bool()),linkedWorldId:opt(id) }),async (c,{ expectedHeadSeq,...q }) => {
+  route("GET",branch+"/realities/:realityId","play",obj({asOfStateSeq:opt(seq),cursor:opt(id),limit:opt(int({minimum:1,maximum:200}))}),async(c,q)=>{
+    const h=await head(c,{...q,realityId:c.params.realityId}),limit=q.limit ?? 50,{sql}=c;
+    const rows=await sql`select * from (${knownPortals(c,h)}) p where portal_id>${q.cursor ?? ""}
+      and (from_reality_id=${h.r} or bidirectional and to_reality_id=${h.r}) order by portal_id limit ${limit+1}`;
+    const header=c.viewer.veilPolicy==="open" ? {...h.reality,branchId:shortId(c.b)} :
+      {label:h.reality.label,realityId:h.r,clockEpochMs:h.clock,activeScene:h.seen.length<=1 || h.reality.activeScene};
+    return {...header,clockMs:h.clock,paused:h.rate===0,asOfStateSeq:h.at,portals:rows.slice(0,limit).map(wire),
+      nextCursor:rows[limit]?rows[limit-1].portal_id:null};
+  }),
+  route("POST",branch+"/realities/:realityId/advance-clock","owner_any_veil",obj({expectedHeadSeq:opt(seq),
+    deltaMs:opt(num({minimum:0})),targetClockMs:opt(num()),dryRun:opt(bool())}),async(c,q)=>{
+    const h=await head(c,{realityId:c.params.realityId});
+    if ((q.deltaMs==null)===(q.targetClockMs==null) || q.targetClockMs!=null && q.targetClockMs<h.clock) invalid();
+    const wr=await write(c,{realityId:h.r,expectedHeadSeq:q.expectedHeadSeq ?? h.n});
+    const elapsedMs=q.deltaMs ?? (h.rate ? (q.targetClockMs!-h.clock)/h.rate : 0);
+    const requestedTargetClockMs=h.clock+elapsedMs*h.rate;
+    if (!Number.isFinite(requestedTargetClockMs)) invalid();
+    if (q.dryRun) {
+      const hinge=c.viewer.veilPolicy==="open" ? await nextHinge(c.sql,h.cut,h.clock,requestedTargetClockMs) : undefined;
+      return {dryRun:true,headSeq:h.n,realityId:h.r,startClockMs:h.clock,requestedTargetClockMs,paused:h.rate===0,
+        throughClockMs:hinge?.atClockMs ?? requestedTargetClockMs,stoppedEarly:!!hinge && hinge.atClockMs<requestedTargetClockMs,stoppingHinge:hinge};
+    }
+    return {...await advanceRealityClock(c.sql,{...wr,elapsedMs}),clockMs:requestedTargetClockMs,paused:h.rate===0};
+  },"actor"),
+  route("POST",branch+"/realities/:realityId/transit","owner_any_veil",obj({expectedHeadSeq:opt(seq),portalId:id,
+    actorIds:opt(arr(id,{minItems:1,uniqueItems:true})),entityId:opt(id)}),async(c,q)=>{
+    if (!!q.actorIds===!!q.entityId) invalid();
+    const h=await head(c,{realityId:c.params.realityId}),p=await portalAt(c.sql,h.cut,q.portalId) ?? missing();
+    const destination=p.fromRealityId===h.r ? p.toRealityId : p.fromRealityId;
+    const wr=await write(c,{realityId:h.r,expectedHeadSeq:q.expectedHeadSeq ?? h.n});
+    return c.sql.begin(async tx=>{
+      const conservationGroupId=crypto.randomUUID(),legs=[];
+      let expectedHeadSeq=h.n;
+      const actors=q.actorIds ?? [q.entityId!];
+      for (const entityId of actors) {
+        const leg=await transitCrossReality(tx,{...wr,entityId,expectedHeadSeq,portalId:q.portalId,conservationGroupId,
+          activateDestination:h.reality.activeScene && entityId===actors.at(-1)});
+        legs.push(leg);
+        expectedHeadSeq=leg.headSeq;
+      }
+      return {...legs[0],headSeq:legs.at(-1)!.headSeq,destinationRealityId:destination,receiptIds:legs.map(l=>l.receiptId)};
+    });
+  },"actor"),
+  route("POST",branch+"/realities","owner_any_veil",obj({ ...revision,label,sourceKind:opt(oneOf(["world_revision","turn_snapshot_copy","blank_pocket"])),
+    sourceWorldId:opt(id),sourceRevisionId:opt(id),sourceTurnSeq:opt(seq),clockMs:opt(num()),clockEpochMs:opt(num()),clockRateRatio:opt(num({minimum:0})),
+    activeScene:opt(bool()),linkedWorldId:opt(id) }),async (c,{ expectedHeadSeq,clockMs,...q }) => {
+    if (clockMs!=null && q.clockEpochMs!=null && clockMs!==q.clockEpochMs) invalid();
     const reality = { ...q,realityId:q.realityId ?? key(),sourceKind:q.sourceKind ?? "blank_pocket" as const,
-      sourceWorldId:q.sourceWorldId ?? c.w,clockEpochMs:q.clockEpochMs ?? 0,clockRateRatio:q.clockRateRatio ?? 1,activeScene:q.activeScene ?? false };
+      sourceWorldId:q.sourceWorldId ?? c.w,clockEpochMs:q.clockEpochMs ?? clockMs ?? 0,clockRateRatio:q.clockRateRatio ?? 1,activeScene:q.activeScene ?? false };
     return { ...await createReality(c.sql,{ ...await write(c,{expectedHeadSeq}),reality }),...reality };
   }),
-  route("PATCH",branch+"/realities/:realityId","owner",obj({ expectedHeadSeq:opt(seq),label:opt(label),clockRateRatio:opt(num({minimum:0})),
+  route("PATCH",branch+"/realities/:realityId","owner_any_veil",obj({ expectedHeadSeq:opt(seq),label:opt(label),clockRateRatio:opt(num({minimum:0})),
     activeScene:opt(bool()),linkedWorldId:opt(id) }),async (c,{ expectedHeadSeq,...changes }) =>
     await updateReality(c.sql,{ ...await write(c,{ expectedHeadSeq,realityId:c.params.realityId }),changes })),
   route("GET", branch + "/sovereignty", "owner", empty, async ({ sql, w, b }) => {

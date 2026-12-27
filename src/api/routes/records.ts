@@ -53,9 +53,9 @@ export async function recordPicker(c:Context,h:Head,table:string,q:{cursor?:stri
       const subtitle=field(omnibarIndex?.subtitle,indexMap?.statusKey) ?? tableId;
       // Compound record keys address private rows. The corresponding
       // action takes the domain key, never the other half of that tuple.
-      const key=table==="vehicles:vehicle_sightings" ? "vehicleRecordId" :
-        table==="calendar-culture:language_fluency" ? "languageId" : undefined;
-      const modifiers=table==="d20:ability_profiles" && lookupPath(data,"modifiers");
+      const key=tableId==="vehicle_sightings" ? "vehicleRecordId" :
+        tableId==="language_fluency" ? "languageId" : undefined;
+      const modifiers=tableId==="ability_profiles" && lookupPath(data,"modifiers");
       const options=key && field(key) ? {[key]:field(key)} : Array.isArray(modifiers) ? {
         modifiers:modifiers.flatMap(m=>{
           if (!m || typeof m.id!=="string" || !m.id.trim()) return [];

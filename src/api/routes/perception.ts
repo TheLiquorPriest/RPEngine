@@ -1,6 +1,8 @@
 // CORE §3.3, API §§1, 4–5. Discovery grants a name. Current occupancy also
 // requires a sightline or sound path from this seat at the same branch cut.
-import { computeWeatherPortalPermeability, readBlueprintComponents } from "../../blueprints";
+import { declarationsAt } from "../../blueprints/sdk/store";
+import { briefSlots } from "../../blueprints/sdk/schema";
+import { computeWeatherPortalPermeability } from "../../blueprints";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { effective, lineage } from "../../kernel/cow/read";
 import { getPlaceFloorPlan, solveActorSensoryEnvelope, solveSensoryEnvelope, type SensoryInput } from "../../kernel/spatial";
@@ -27,7 +29,9 @@ export function visibleEntities(c:Context,h:Head,only?:string,kind?:EntityKind) 
   const name=open ? sql`e.canonical_name` : knownName(c,h,seat);
   return sql`select e.*,${name} as display_name from (${effective(sql,h.cut,kind ? {kind} : false,only)}) e
     ${open ? sql`` : sql`left join (${effective(sql,h.cut,false,seat)}) me on me.kind='person' and not me.deleted and me.state_seq<=${h.at}`}
-    where not e.deleted ${open ? sql`` : sql`and e.state_seq<=${h.at} and (e.entity_id=${seat} or e.state_json#>>'{attributes,public}'='true'
+    where not e.deleted ${open ? sql`` : sql`and e.state_seq<=${h.at} and (e.entity_id=${seat} or e.state_json#>>'{attributes,concealed}' is distinct from 'true'
+      or e.state_json#>'{attributes,visibleToEntityIds}' ? ${seat} or e.state_json#>'{attributes,knownBySeatIds}' ? ${seat})
+      and (e.entity_id=${seat} or e.state_json#>'{attributes,visibleToEntityIds}' ? ${seat} or e.state_json#>>'{attributes,public}'='true'
       or e.state_json#>'{attributes,knownBySeatIds}' ? ${seat}
       or (e.kind='place' and (me.place_id=e.entity_id or me.state_json#>'{attributes,cellsSeen}' ? e.entity_id
         or e.state_json#>'{attributes,visitedBySeatIds}' ? ${seat})))
@@ -42,9 +46,10 @@ export function knownPortals(c:Context,h:Head) {
     where p.world_id=${c.w} and p.state_seq<=l.max_seq order by portal_id,l.ord desc,p.state_seq desc)
     ${open ? sql`` : sql`, known as (select entity_id from (${visibleEntities(c,h,undefined,"place")}) v)`}
     select portal_id,from_place_id,to_place_id,from_reality_id,to_reality_id,bidirectional,
-      jsonb_build_object('traversal',${open ? sql`traversal_jsonb` : sql`traversal_jsonb-'keyEntityIds'-'requiredAuthorityGrant'`},
+      jsonb_build_object('traversal',${open ? sql`traversal_jsonb` : sql`traversal_jsonb-'keyEntityIds'-'requiredAuthorityGrant'-'visibleToEntityIds'-'concealed'`},
         'visual',visual_jsonb,'acoustic',jsonb_build_object('attenuationDb',attenuation_db)) permeability
-    from latest where not deleted ${open ? sql`` : sql`and from_reality_id=${h.r} and to_reality_id=${h.r}
+    from latest where not deleted ${open ? sql`` : sql`and (traversal_jsonb->>'concealed' is distinct from 'true' or traversal_jsonb->'visibleToEntityIds' ? ${c.viewer.seatId ?? ""})
+      and from_reality_id=${h.r} and to_reality_id=${h.r}
       and from_place_id in (select entity_id from known) and to_place_id in (select entity_id from known)`}`;
 }
 
@@ -60,9 +65,8 @@ function portalPose({realityId,placeId,posture}:Pose):Pose {
 export async function sensoryField(c:Context,h:Head,focus:Pose) {
   const {sql,runSync}=c,origin=focus.placeId,down=c.viewer.veilPolicy!=="open";
   if (!runSync) throw new Error("Sensory reads require the control plane.");
-  const scopeAtFocus={...ref(c),realityId:h.r,asOfStateSeq:h.at,blueprintId:"weather"};
   type Path={reality_id:string;place_id:string;hops:number;passages:Parameters<typeof passage>[0][]};
-  const [paths,[mount],floor]=await Promise.all([
+  const [paths,mounts,floor]=await Promise.all([
     sql<Path[]>`with recursive portals as (${knownPortals(c,h)}), edges as (
       select from_reality_id a,from_place_id x,to_reality_id z,to_place_id y,permeability p,portal_id from portals
       union all select to_reality_id,to_place_id,from_reality_id,from_place_id,permeability,portal_id from portals where bidirectional),
@@ -70,22 +74,28 @@ export async function sensoryField(c:Context,h:Head,focus:Pose) {
       union all select z,y,passages||jsonb_build_array(jsonb_build_object('base',p,'id',portal_id,'from',x,'to',y)),hops+1 from reach join edges on a=reality_id and x=place_id
       where hops<2 and (z,y)<>(${h.r},${origin}))
     select * from reach order by hops,place_id,reality_id,passages limit 201`,
-    sql`select enabled,granularity from (${blueprintRows(sql,h.cut,"mount",{blueprintId:"weather"})}) m
-      where bundle_jsonb is not null limit 1`,
+    declarationsAt(sql,h.cut),
     getPlaceFloorPlan(sql,{...ref(c),placeId:origin,realityId:h.r,asOfStateSeq:h.at}),
   ]);
   type Base=SensoryInput["portals"][number];
   type Sky=Parameters<typeof computeWeatherPortalPermeability>[1] & {outdoorPortals:{portalId:string;basePermeability:Base}[]};
   const weather=new Map<string,Sky>();
-  if (mount) {
-    const entityIds=[...new Set(paths.slice(0,200).filter(p=>p.reality_id===h.r).map(p=>p.place_id))];
-    for (const row of await readBlueprintComponents(sql,{...scopeAtFocus,entityIds,componentId:"weatherState"}))
-      weather.set(row.entityId,row.data as Sky);
+  const places=[...new Set(paths.slice(0,200).filter(p=>p.reality_id===h.r).map(p=>p.place_id))];
+  for (const m of mounts) for (const p of m.v54?.actorBriefProjectors ?? []) {
+    if (p.slot!==briefSlots.weather || p.matchMode!=="place") continue;
+    const rows=await sql`select place_id,data_jsonb from (${blueprintRows(sql,h.cut,"record",
+      {blueprintId:m.blueprintId,componentId:p.tableId})}) sky where place_id=any(${places}::text[])
+      ${p.includeStatuses ? sql`and status_key=any(${p.includeStatuses}::text[])` : sql``}
+      ${p.excludeStatuses ? sql`and coalesce(status_key,'')<>all(${p.excludeStatuses}::text[])` : sql``}
+      order by place_id,record_id limit 201`;
+    if (rows.length>200) throw new RangeError("Too many local sky records");
+    for (const row of rows) if (Number.isFinite(row.data_jsonb.ambientNoiseDb) && Number.isFinite(row.data_jsonb.visibilityMeters))
+      weather.set(row.place_id,row.data_jsonb);
   }
-  const active=mount?.enabled && mount.granularity!=="off";
+  const active=weather.size>0;
   function passage({base,id,from,to}:{base:Base;id:string;from:string;to:string}) {
     const skies=[weather.get(from),weather.get(to)].filter((s):s is Sky=>!!s);
-    const registered=skies.flatMap(s=>s.outdoorPortals).find(p=>p.portalId===id);
+    const registered=skies.flatMap(s=>s.outdoorPortals ?? []).find(p=>p.portalId===id);
     const sky=skies.sort((a,b)=>b.ambientNoiseDb-a.ambientNoiseDb || a.visibilityMeters-b.visibilityMeters)[0];
     const dry=registered?.basePermeability ?? base;
     return active && sky ? computeWeatherPortalPermeability(dry,sky) : dry;

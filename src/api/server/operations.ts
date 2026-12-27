@@ -17,6 +17,8 @@ import { finishBatch } from "../mcp/approval";
 import { blueprints } from "../routes/blueprints-upgrade";
 import { atlasCaseboardRoutes } from "../routes/atlas-caseboard";
 import { hamfastRoutes, branchPov } from "../routes/v53-hamfast";
+import { catalogRoute, protectEffort } from "../actions";
+import { artifactRoutes } from "../routes/artifacts";
 import { promiseRoutes } from "../routes/promises";
 import { windowsWorkspaceRoutes } from "../routes/windows-workspace";
 import { history, withTurnDeletion } from "./history";
@@ -26,7 +28,7 @@ import { graph } from "../routes/world-cast-wiki";
 import { library } from "../routes/library";
 import { ApiFault, branch, branchKey, head, invalid, key, match, missing, one, world, type Context, type Viewer, type Route } from "./wire";
 
-export const routes: Route[] = [...hamfastRoutes,...atlasCaseboardRoutes,...promiseRoutes,...windowsWorkspaceRoutes,...studioRoutes,...ingestionEpochRoutes,...systemOpsRoutes,...connectionsAcpRoutes,...hudRoutes,...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
+export const routes: Route[] = [catalogRoute(()=>routes),...hamfastRoutes,...atlasCaseboardRoutes,...promiseRoutes,...artifactRoutes,...windowsWorkspaceRoutes,...studioRoutes,...ingestionEpochRoutes,...systemOpsRoutes,...connectionsAcpRoutes,...hudRoutes,...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
 export type RpeV5Operation = (context: Context, input: Record<string, unknown>) => Promise<unknown>;
 export interface RpeV5ServiceHooks {
   evaluateMacros?: RpeV5Operation;
@@ -99,6 +101,8 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
   const { path, method, plane } = route;
   if (path===branch+"/turns/send" && raw.role==="understudy")
     throw new ApiFault("player_agency_violation","A player must choose their own action.");
+  if (method!=="GET" && (path.startsWith("/guidance/") || path.startsWith("/files/") || path.endsWith("/cast/:actorId/settings")))
+    protectEffort(raw);
   const input = upload ? {} : route.parse(raw) as Record<string, unknown>;
   const w = params.worldId ?? viewer.worldId ?? String(input.worldId ?? key()), b = branchKey(w, params.branchId ?? viewer.branchId ?? String(input.branchId ?? "main"));
   const c: Context = { sql: daemon.pg.sql,connectionUrl:daemon.pg.connectionUrl,supervisor,owner:{dataDir,daemon,kernel:supervisor,providers,...events}, w, b, viewer, params, signal, runSync: supervisor.runSync.bind(supervisor),
@@ -112,6 +116,7 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
   };
   if (([branch+"/chronicle",branch+"/media",branch+"/media/:sha256",branch+"/pictures",branch+"/whispers",branch+"/live",branch+"/turns/send",
       branch+"/live/events",branch+"/scene",branch+"/cast",branch+"/entities"].includes(route.path)
+      || method==="GET" && (path.startsWith(branch+"/realities") || path.startsWith(branch+"/artifacts"))
       || path.startsWith(branch+"/blueprints/") || path===branch+"/blueprints") && viewer.principalKind==="owner" && viewer.veilPolicy==="down" && !viewer.seatId) {
     c.viewer=viewer={...viewer,seatId:(await branchPov(c)).activePovEntityId ?? undefined};
   }

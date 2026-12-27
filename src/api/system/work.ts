@@ -101,8 +101,9 @@ const threads:Route[] = [
 // Used by the daemon's HostTools facet at worker initialization and on every
 // invocation. The approved bit belongs to Pi's durable ApprovalSignal.
 function policy(spec:HostToolSpec,scope:Record<string,string>) {
-  const read = ["chronicle_search","chronicle_span","world_graph_query","canon_check","canon_read","macro_eval","file_read"].includes(spec.name);
-  if (!SEAT_EPISTEMIC_MATRIX.Assistant.tools.includes(spec.name)) return;
+  const projected=spec.deferred && spec.name.includes(".");
+  const read = projected ? !spec.requiresApproval : ["chronicle_search","chronicle_span","world_graph_query","canon_check","canon_read","macro_eval","file_read"].includes(spec.name);
+  if (!projected && !SEAT_EPISTEMIC_MATRIX.Assistant.tools.includes(spec.name)) return;
   if (scope.principalKind==="seat_player" &&
       (scope.scope!=="story" || !scope.seatId || scope.spoilerScope!=="down")) return;
   if (scope.spoilerScope==="down" && scope.scope==="story") {
@@ -133,7 +134,6 @@ export async function systemToolAccess(sql:Sql,catalog:NonNullable<Context["owne
   if (session.kind!=="assistant" && session.kind!=="job") return;
   const allowed = policy(spec,session.scope);
   if (!allowed || allowed.requiresApproval && !call.approved) denied();
-  if (call.tool==="bp_invoke" && call.args.dryRun!==true) denied();
   if (call.tool==="file_write" && (typeof call.args.path!=="string" ||
     !call.args.path.startsWith("drafts/") || call.args.path.split("/").includes(".."))) denied();
   const {worldId,branchId,jobId} = session.scope;

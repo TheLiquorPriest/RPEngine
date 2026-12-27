@@ -76,7 +76,7 @@ export const seatRoleSchema = oneOf(["Author", "Co-Writer", "GM", "Co-GM", "Narr
 export type SeatRole = Static<typeof seatRoleSchema>;
 export const macroSurfaceSchema = oneOf(["markdown_prose", "plain_text", "viewspec_label"]);
 export type MacroSurface = Static<typeof macroSurfaceSchema>;
-export const apiErrorCodeSchema = oneOf(["auth_required", "seat_forbidden", "membrane_forbidden", "veil_locked", "owner_consent_required", "not_found",
+export const apiErrorCodeSchema = oneOf(["auth_required", "effort_locked", "seat_forbidden", "membrane_forbidden", "veil_locked", "owner_consent_required", "not_found",
   "head_seq_conflict", "blueprint_unique_key_conflict", "branch_job_active", "protected_unknown_locked", "conflicts_unresolved", "blueprint_budget_fault", "schema_invalid", "provider_policy_refusal",
   "seat_fault", "player_agency_violation", "ref_restrict_conflict", "swipe_causal_conflict", "schema_rollback_requires_backup",
   "conservation_undo_conflict", "referential_closure_conflict", "target_changed", "already_answered", "already_delivered",
@@ -201,7 +201,7 @@ export const tier3SharedBeliefScopeSchema = obj({ scopeKind: oneOf(["everyone", 
 export type Tier3SharedBeliefScope = Immutable<Static<typeof tier3SharedBeliefScopeSchema>>;
 export const nativePresencePolicySchema = oneOf(["always_active", "when_connected_to_scene", "reference_only"]);
 export type NativePresencePolicy = Static<typeof nativePresencePolicySchema>;
-export const nativeCanonActivationSchema = obj({ presencePolicy: nativePresencePolicySchema, paused: opt(bool()), boundEntityIds: ids,
+export const nativeCanonActivationSchema = obj({ salienceRank: opt(int({ minimum: 1, maximum: 1000 })), presencePolicy: nativePresencePolicySchema, paused: opt(bool()), boundEntityIds: ids,
   customKeywordRule: opt(obj({ matchMode: oneOf(["any", "all", "re2"]), terms: arr(name, { minItems: 1 }),
     caseSensitive: bool(), wholeWord: bool() })), vectorSemanticEnabled: bool(),
   audienceLayers: arr(oneOf(["company", "narrator", "gm", "public_cast"])) });
@@ -227,6 +227,8 @@ export type Tier3GrowthProposal = Immutable<Static<typeof tier3GrowthProposalSch
 export interface PortalPermeability {
   readonly traversal: {
     state: "open" | "closed" | "locked" | "barred" | "sealed";
+    concealed?: boolean;
+    visibleToEntityIds?: readonly string[];
     clearanceM?: number;
     keyEntityIds?: readonly string[];
     requiredAuthorityGrant?: AuthorityGrantKind;
@@ -241,6 +243,7 @@ export interface PortalPermeability {
 export const portalPermeabilitySchema: Schema<PortalPermeability> = obj({
   traversal: obj({
     state: oneOf(["open", "closed", "locked", "barred", "sealed"]), clearanceM: opt(nonnegative),
+    concealed: opt(bool()), visibleToEntityIds: opt(ids),
     keyEntityIds: opt(arr(str())), requiredAuthorityGrant: opt(authorityGrantKindSchema),
   }),
   visual: obj({
@@ -424,12 +427,13 @@ export interface CompetenceEnvelope {
   readonly conditions?: readonly string[];
   readonly authorityGrants: readonly (AuthorityGrant | string)[];
 }
-export const competenceEnvelopeSchema: Schema<CompetenceEnvelope> = obj({
-  entityId: str(), backgroundLensIds: arr(str()),
-  domains: map(obj({
+export const competenceDomainSchema = obj({
     tier: oneOf(["untrained", "novice", "competent", "practitioner", "expert", "master"]), basis: str(),
     source: oneOf(["tier0_bio", "blueprint"]), blueprintId: opt(str()),
-  })),
+  });
+export const competenceEnvelopeSchema: Schema<CompetenceEnvelope> = obj({
+  entityId: str(), backgroundLensIds: arr(str()),
+  domains: map(competenceDomainSchema),
   hardLimitations: arr(str()), conditions: opt(arr(str())), authorityGrants: arr(union([authorityGrantSchema, name])),
 });
 

@@ -10,7 +10,9 @@ import { packV54, isInspection, revealedRow, BlueprintBundleSchema, changedField
 import { flightLog } from "../../kernel/log";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { relationsAt } from "../../kernel/entities/relations";
-import { realityAt, effective, type Cut } from "../../kernel/cow/read";
+import { canDelegatePov } from "../../pipeline/seats";
+import type { SeatRole } from "../../kernel/types";
+import { readState, realityAt, effective, type Cut } from "../../kernel/cow/read";
 import { ApiFault, denied, head, invalid, missing, ref, conflict, type Context } from "./wire";
 
 // Chord owns model execution. Only the returned JSON crosses into the Blueprint
@@ -180,8 +182,9 @@ export { inspections, isInspection } from "../../blueprints";
 
 // Resolve the matching union arm before injecting fields. Adding every arm's
 // actor keys at once would invalidate closed objects with different shapes.
+export const povIdentities=["entityId","actorId","actorEntityId","observerEntityId","senderEntityId","proposerEntityId"];
 export function bindPov(spec:BlueprintVerbSpec,args:Record<string,unknown>,actor:string,office?:string) {
-  const identities=["entityId","actorId","actorEntityId","observerEntityId","senderEntityId","proposerEntityId"];
+  const identities=povIdentities;
   for (const key of identities) if (Object.hasOwn(args,key) && args[key]!==actor) denied();
   function* arms(schema:Record<string,unknown>):Generator<Record<string,unknown>> {
     const variants=schema.anyOf ?? schema.oneOf;
@@ -342,11 +345,11 @@ export async function authorizePovBlueprintVerb(c:Context,cut:Cut,bundle:Bluepri
   }
 }
 export interface Invocation {
-  actingAsOfficeId?:string;
+  actingAsOfficeId?:string; asActorId?:string;
   blueprintId:string; verb:string; args:Record<string,unknown>; audience?:BlueprintAudience;
   dryRun?:boolean; noteForNextTurn?:boolean; expectedHeadSeq?:number; realityId?:string; approvalRequestId?:string;
 }
-export async function invoke(c:Context,q:Invocation,access:{ audience?:BlueprintAudience; seat?:string; approved?:boolean; expectedPolicy?:string }={}) {
+export async function invoke(c:Context,q:Invocation,access:{role?:SeatRole; ownerConfirmed?:boolean; audience?:BlueprintAudience; seat?:string; approved?:boolean; expectedPolicy?:string }={}) {
   const {blueprintId,verb}=q;
   const {n,r,cut}=await head(c,q);
   if (q.expectedHeadSeq!=null && q.expectedHeadSeq!==n) conflict();
@@ -356,44 +359,90 @@ export async function invoke(c:Context,q:Invocation,access:{ audience?:Blueprint
   if (!spec || !mount.enabled || mount.granularity==="off") missing();
   const audience=spec.audience;
   if ((restricted && audience!=="pov_actor") || access.audience && access.audience!==audience ||
-      q.audience && q.audience!==audience || restricted && q.approvalRequestId) denied();
+      q.audience && q.audience!==audience || restricted && q.approvalRequestId && !access.ownerConfirmed) denied();
   if (mount.pausedVerbs.includes(verb)) invalid("This action is paused. Resume it in the Workshop before trying again.");
   const policy=mount.verbApprovalPolicies[verb] ?? spec.approvalPolicy;
   if (access.expectedPolicy && access.expectedPolicy!==policy) conflict();
   let args={...q.args};
   const inspection=isInspection(spec);
-  const actor=audience==="pov_actor" ? await pov(c,cut) ?? denied() : undefined;
+  if (q.asActorId) {
+    if (restricted || audience!=="pov_actor" || !canDelegatePov(access.role)) denied();
+    const person=await readState(c.sql,cut,q.asActorId);
+    if (person?.kind!=="person" || person.standing==="retired" || person.attributes?.retired===true) missing();
+  }
+  if (access.role==="Author" && !inspection && !q.dryRun && audience!=="author_horizon") denied();
+  const actor=audience==="pov_actor" ? q.asActorId ?? await pov(c,cut) ?? denied() : undefined;
   const office=q.actingAsOfficeId ?? args.actingAsOfficeId;
   if (office!==undefined && (typeof office!=="string" || !office || !actor ||
     q.actingAsOfficeId && args.actingAsOfficeId && args.actingAsOfficeId!==q.actingAsOfficeId)) denied();
   delete args.actingAsOfficeId;
   if (actor) {
     args=bindPov(spec,args,actor,office as string|undefined);
-    if (!inspection) await authorizePovBlueprintVerb(c,cut,mount.bundle!,spec,args,actor,office as string|undefined);
+    if (!inspection || q.asActorId) await authorizePovBlueprintVerb(c,cut,mount.bundle!,spec,args,actor,office as string|undefined);
     else if (office && !(await heldOffices(c,cut,actor,String(office))).length) denied();
   }
   const meta=packV54(mount.bundle);
   const viewpoint=inspection && !!(meta.periodSchedules?.length || meta.actorBriefProjectors?.some(p=>p.matchMode==="place"));
   const entityIds=await selectEntities(c,cut,args,actor,viewpoint);
-  const actorSeat=access.seat ?? (actor ? "player:"+actor : "owner");
+  const principal=access.seat ?? (restricted && actor ? "player:"+actor : "owner");
+  // The SDK derives POV from actorSeat (including the seat inside a grant).
+  // Keep the authenticated principal separate from the effective character.
+  const delegated=!!actor && (!!q.asActorId || !restricted || access.role==="Ensemble");
+  const actorSeat=delegated ? "player:"+actor : principal;
   let approvalRequestId=q.approvalRequestId;
-  if (approvalRequestId && policy!=="owner_confirm") denied();
+  if (approvalRequestId) {
+    if (policy!=="owner_confirm") denied();
+    const [approved]=await c.sql`select 1 from rpe_v5.rpe_pending_external_request
+      where request_id=${approvalRequestId} and world_id=${c.w} and branch_id=${c.b} and status='approved'
+        and coalesce(presentation->>'principal',args_preview->>'actorSeat')=${principal} limit 1`;
+    if (!approved) denied();
+  }
   if (!inspection && !q.dryRun && policy==="owner_confirm" && !approvalRequestId) {
     // Reuse the SDK's single pending request. The worker repeats the exact match under the branch lock.
     const match={args,semver:mount.semver,realityId:r,headSeq:n,actorSeat,entityIds};
     const [prior]=await c.sql`select request_id,status from rpe_v5.rpe_pending_external_request
       where world_id=${c.w} and branch_id=${c.b} and source_protocol='blueprint_verb'
+        and coalesce(presentation->>'principal',args_preview->>'actorSeat')=${principal}
         and action_name=${"bp."+blueprintId+"."+verb} and args_preview=${c.sql.json(match as never)}
       order by created_at desc limit 1`;
     if (prior?.status==="approved") approvalRequestId=prior.request_id;
     if (prior?.status==="denied") denied();
   }
   let result:Awaited<ReturnType<typeof dispatchVerb>>;
+  let receiptDiff:ReturnType<typeof changes>|undefined;
   try {
-    result=await dispatchVerb(c,{...ref(c),blueprintId,verb,args,
+    const command:BlueprintInvocation={...ref(c),blueprintId,verb,args,
       actorSeat,audience,realityId:r,entityIds,expectedHeadSeq:n,noteForNextTurn:actor ? true : q.noteForNextTurn,
       viewerMembrane:actor ? {audiences:["pov_actor"],veilState:"down",povEntityId:actor,visibleEntityIds:[actor]} : undefined,
-      dryRun:!!q.dryRun || inspection,approved:!!access.approved,approvalRequestId,pauseOnFault:true});
+      dryRun:!!q.dryRun || inspection,approved:!!access.approved,approvalRequestId,pauseOnFault:true};
+    if ((delegated || access.ownerConfirmed && policy==="owner_confirm") && !command.dryRun) {
+      result=await c.sql.begin(async tx=>{
+        const ctx={...c,sql:tx as unknown as Context["sql"]};
+        let outcome=await dispatchVerb(ctx,command);
+        if ("pending" in outcome && outcome.pending) {
+          const [bound]=await tx`update rpe_v5.rpe_pending_external_request set
+            presentation=coalesce(presentation,'{}'::jsonb)||${tx.json({principal,...office && {actingAsOfficeId:office},
+              ...delegated && (access.role==="Ensemble" ? {actingCharacterId:actor} : {asActorId:actor})} as never)},
+            status=case when ${!!access.ownerConfirmed} then 'approved' else status end
+            where request_id=${outcome.requestId} and status='pending' and
+              (presentation->>'principal' is null or presentation->>'principal'=${principal}) returning request_id`;
+          if (!bound) conflict();
+          if (access.ownerConfirmed) {
+            outcome=await dispatchVerb(ctx,{...command,approvalRequestId:bound.request_id});
+            if (!outcome.ok || !outcome.receiptId) conflict();
+          }
+        }
+        if (delegated && outcome.ok && outcome.receiptId) {
+          const [receipt]=await tx`update rpe_v5.rpe_kernel_receipt set actor_seat=${principal},
+            after_slice=after_slice||jsonb_build_object('asActorId',${actor!}::text)
+            where world_id=${c.w} and branch_id=${c.b} and receipt_id=${outcome.receiptId} and actor_seat=${actorSeat}
+            returning before_slice,after_slice`;
+          if (!receipt) conflict();
+          if (!restricted) receiptDiff=changes({before:receipt.before_slice,after:receipt.after_slice,entityLabels:{}});
+        }
+        return outcome;
+      });
+    } else result=await dispatchVerb(c,command);
   } catch (error) {
     if (c.signal?.aborted || !(error instanceof Error) || error instanceof ApiFault ||
         error instanceof RangeError || error instanceof TypeError || error.name!=="Error") throw error;
@@ -413,7 +462,7 @@ export async function invoke(c:Context,q:Invocation,access:{ audience?:Blueprint
   const wordedPreview=inspection && result.wordedPreview===spec.title && output!=null ?
     spec.title+" · "+display(output) : result.wordedPreview;
   if (receiptId && !dryRun) flightLog.info({area:"runtime",event:"bp.verb.committed",message:"Manual World Edit",
-    worldId:c.w,branchId:c.b,data:{blueprintId,verb,audience,actorSeat,receiptId,headSeq,actingAsOfficeId:office}});
+    worldId:c.w,branchId:c.b,data:{blueprintId,verb,audience,actorSeat:principal,asActorId:q.asActorId,receiptId,headSeq,actingAsOfficeId:office}});
   return {ok:true,output,dryRun,wordedPreview,wordedStep,estimatedCascadeCalls,receiptId,headSeq,
-    wordedSummary:wordedPreview,realityId:r,beforeAfterDiff:restricted || actor ? [] : changes(result.beforeAfterDiff)};
+    wordedSummary:wordedPreview,realityId:r,beforeAfterDiff:restricted ? [] : receiptDiff ?? changes(result.beforeAfterDiff)};
 }

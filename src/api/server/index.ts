@@ -30,6 +30,7 @@ import { configureFlightLog, flightLog as defaultFlightLog } from "../../kernel/
 import { createProviders, type ModelSelection } from "./providers";
 import { drainTurns, turnsFor, type FlightLogger } from "./active-turns";
 import { defaultSavedModel } from "./history";
+import { installActionProjection } from "../../pipeline/seats/actions";
 import { hostTools } from "./tools";
 import { execute, lookup, type RpeV5ServiceHooks } from "./operations";
 
@@ -307,7 +308,8 @@ async function startRuntime(options:RpeV5Options) {
       data:{schemaVersion:RPE_SCHEMA_VERSION,...hygiene} });
     const providers = await createProviders(options.models,{sql:pg.sql,connectionUrl:pg.connectionUrl,
       supervisor,daemon:()=>rph,lifetime:lifetime.signal,log});
-    const tools = providers.tools = await hostTools(providers,()=>rph!,supervisor,dataDir);
+    const events={mcp:{changed:(b:string)=>remote?.changed(b)},lifetimeSignal:lifetime.signal,flightLog,notifyBranch:(b:string)=>bridge?.changed(b)};
+    const tools = providers.tools = await hostTools(providers,()=>rph!,supervisor,dataDir,events);
     // RPH asks for listModels and defaultModel together on worker start.
     let pending:ReturnType<typeof defaultSavedModel>|undefined;
     const saved=()=>pending ??= defaultSavedModel(pg.sql).finally(()=>{pending=undefined;});
@@ -337,11 +339,11 @@ async function startRuntime(options:RpeV5Options) {
         },
       },hostGuidance:providers.hostGuidance,
       ...!source && { workerMode:"prebuilt",workerBundlePath:resolve(import.meta.dir,"workers/rph-worker.js") } });
+    installActionProjection(daemon,tools.projectSeats);
     await daemon.migrateLegacy();
     await provisionBranchSessions(daemon);
     await finalizeCampaignSessions(daemon);
     const chord = bridge = await chordBridge(daemon, log,b=>turnsFor(daemon).activity(b),flightLog);
-    const events={mcp:{changed:(b:string)=>remote?.changed(b)},lifetimeSignal:lifetime.signal,flightLog,notifyBranch:(b:string)=>chord.changed(b)};
     const auth = authentication(pg.sql, secret, chord.disconnect, dataDir);
     const inbound=remote=await mcp(daemon,{daemon,kernel:supervisor,providers,dataDir,...events},auth.authenticate);
     type RequestMeta={area:"http";worldId?:string;branchId?:string;turnSeq?:number;data:{path:string;method:string}};

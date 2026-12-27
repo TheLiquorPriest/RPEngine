@@ -3,6 +3,8 @@
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { effective, storyRevisions, visibleTurn } from "../../kernel/cow/read";
 import { bindHostSlotViewSpecs, readOnlyView, type ViewSpecV2Document } from "../../blueprints";
+import { declarationsAt } from "../../blueprints/sdk/store";
+import { briefSlots } from "../../blueprints/sdk/schema";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { pov } from "../server/blueprint";
 import { hybridSearch } from "../../wiki/search";
@@ -92,7 +94,7 @@ async function state(input:Context,q:{cursor?:string;questCursor?:string;limit?:
   const hostSlot="play.pov.folio";
   const reg=c.owner?.daemon ? turnsFor(c.owner.daemon) : undefined;
   const runningTurn=reg?.active.get(c.b);
-  const [cast,[live],quests,views,policies,needsYouNow]=await Promise.all([
+  const [cast,[live],quests,views,policies,needsYouNow,mounts]=await Promise.all([
     scene(c,h,{limit:25}),
     sql`select turn_seq,phase_b1_status,phase_b2_status from (${visibleTurn(sql,h.cut)}) t limit 1`,
     seat ? sql`select left(title,512) title,md5(horizon_id) anchor from (${storyRevisions(sql,h.cut)}) t
@@ -104,7 +106,7 @@ async function state(input:Context,q:{cursor?:string;questCursor?:string;limit?:
     seat ? sql`select blueprint_id,v->>'specId' as spec,v->>'readOnlyMode' as mode,v->>'readOnlyCopy' as copy
       from (${blueprintRows(sql,h.cut,"mount")}) m cross join lateral jsonb_array_elements(m.bundle_jsonb->'viewSpecs') v
       where m.enabled and m.granularity<>'off' and v->>'hostSlot'=${hostSlot} and v->'audiences' ? 'pov_actor' limit 200` : [],
-    attention(c,h,seat,runningTurn?.company),
+    attention(c,h,seat,runningTurn?.company),declarationsAt(sql,h.cut),
   ]);
   const modes=new Map(policies.map(r=>[r.blueprint_id+":"+r.spec,r]));
   const folio=views.flatMap(({blueprintId,specId,title,nodes})=>{
@@ -118,6 +120,11 @@ async function state(input:Context,q:{cursor?:string;questCursor?:string;limit?:
       ? undefined : doc.readOnlyCopy});
     return viewSpec ? [{blueprintId,specId,title,viewSpec}] : [];
   });
+  const date=mounts.find(m=>m.v54?.studioBindings?.sceneHeaderSlots?.storyDate) ??
+    mounts.find(m=>m.v54?.clockBoundaryDriver || m.v54?.actorBriefProjectors?.some(p=>p.slot==="story_date"));
+  const forecast=mounts.find(m=>m.v54?.studioBindings?.sceneHeaderSlots?.weather) ??
+    mounts.find(m=>m.v54?.actorBriefProjectors?.some(p=>p.slot===briefSlots.weather));
+  const dial=date?.v54?.studioBindings?.sceneHeaderSlots?.storyDate;
   const tracks:{label:string;current:number;max:number}[]=[];
   const summary=(id:string,label:string)=>{
     const list=folio.find(v=>v.blueprintId===id)?.viewSpec.nodes.find(n=>n.type==="KeyValueList");
@@ -126,11 +133,11 @@ async function state(input:Context,q:{cursor?:string;questCursor?:string;limit?:
   };
   for (const panel of folio) for (const node of panel.viewSpec.nodes) {
     if (node.type==="ProgressBar") tracks.push({label:node.label,current:node.current,max:node.max});
-    if (node.type==="CycleDial" && panel.blueprintId!=="calendar-culture" &&
+    if (node.type==="CycleDial" && panel.blueprintId!==date?.blueprintId &&
       !tracks.some(t=>t.label===node.label)) tracks.push({label:node.label,current:node.filled,max:node.segments});
   }
-  const calendar=[summary("calendar-culture","Local date"),summary("calendar-culture","Time")].filter(Boolean).join(" · ");
-  const sky=summary("weather","Sky");
+  const calendar=date && [summary(date.blueprintId,dial?.label ?? "Local date"),summary(date.blueprintId,dial?.timeLabel ?? "Time")].filter(Boolean).join(" · ");
+  const sky=forecast && summary(forecast.blueprintId,forecast.v54?.studioBindings?.sceneHeaderSlots?.weather?.label ?? "Sky");
   const openFullStudioUrl="#/w/"+c.w+"/b/"+c.viewer.branchId+"/play";
   const settling=Boolean(reg?.settling.get(c.b)?.size || live && (live.phase_b1_status==="pending" || live.phase_b2_status==="pending"));
   return {now:{label:cast.place ?? h.reality.label,clockEpochMs:h.clock,calendar:calendar || undefined,sky,
@@ -151,7 +158,8 @@ async function scene(c: Context, h: Head, q: {cursor?:string; limit?:number} = {
   if (revision && revision!==String(h.n)) conflict();
   const { sql, w, b } = c;
   const seat = paired(c) ?? "";
-  const allow = sql`(e.entity_id=${seat} or e.state_json#>>'{attributes,public}'='true'
+  const allow = sql`(e.entity_id=${seat} or (e.state_json#>>'{attributes,public}'='true' and e.state_json#>>'{attributes,concealed}' is distinct from 'true')
+    or e.state_json#>'{attributes,visibleToEntityIds}' ? ${seat}
     or e.state_json#>'{attributes,knownBySeatIds}' ? ${seat})`;
   // Match resolveKnownName at the story clock. A public cover name can be
   // the only name this seat knows. Never transfer the other aliases.

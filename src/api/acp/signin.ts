@@ -4,6 +4,7 @@ import { obj, opt, str } from "@earendil-works/pi-schema";
 import { builtinProviders, createRphModels, type SignInStep } from "rp-harness";
 import { TrackedTimerRegistry } from "../../supervisor";
 import { conflict, empty, id, invalid, key, route, type Context, type Route } from "../server/wire";
+import { cancelAcpLogin } from "./headless";
 import { connection, type Connection } from "./connections";
 import { credentials, deviceId, readSecrets } from "./store";
 
@@ -89,6 +90,7 @@ class Flow {
 }
 const active=new WeakMap<object,Map<string,Flow>>();
 export function cancelSignIns(daemon:object,id?:string) {
+  cancelAcpLogin(daemon,id);
   const flows=active.get(daemon);
   if (flows) for (const [name,flow] of flows) if (!id || id===name) {
     flows.delete(name);

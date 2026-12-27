@@ -1,8 +1,9 @@
 // API §§1,11.8, CORE §§7.3,12. Only the owner process opens the secrets
 // document, holds a sign-in continuation or mounts a local connected app.
-import { obj, oneOf, opt } from "@earendil-works/pi-schema";
+import { str, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { empty, id, invalid, label, route, type Route } from "../server/wire";
 import { catalogPage, connection, create, discover, fallback, list, patch, profile, remove, save } from "./connections";
+import { startAcpHeadlessLogin, completeAcpHeadlessLogin, readAcpAuthStatus, readAcpQuotaUsage } from "./headless";
 import { closeAcp } from "./driver";
 import { enumerate, refused, testProvider } from "./models";
 import { probe, testAcp } from "./probe";
@@ -43,6 +44,10 @@ export const connectionsAcpRoutes:Route[]=[
       q.live ?? true,apiKey,q);
   },"main"),
   ...signInRoutes,
+  route("POST",item+"/acp-login/start","owner_any_veil",empty,startAcpHeadlessLogin,"main"),
+  route("POST",item+"/acp-login/complete","owner_any_veil",obj({loginId:id,code:str({minLength:1})}),completeAcpHeadlessLogin,"main"),
+  route("GET",item+"/acp-login/status","owner_any_veil",empty,readAcpAuthStatus,"main"),
+  route("GET",item+"/acp-usage","owner_any_veil",empty,readAcpQuotaUsage,"main"),
   route("POST",item+"/test","owner",test,async(c,q)=>{
     const p=await connection(c);
     if (p.kind==="antigravity_acp") {

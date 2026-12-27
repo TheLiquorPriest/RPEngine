@@ -1,7 +1,7 @@
 // CORE §§8.2–8.4. The simulator and standing seats share the same prefiltered activation pass.
 import { createHash } from "node:crypto";
 import { Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
-import { readCut } from "../../kernel/cow/read";
+import { effective, readCut } from "../../kernel/cow/read";
 import type { CanonActivationRule as Rule, NativeCanonActivation, LegacyTriggerFacetReadOnly,
   Tier3SharedBeliefScope, WikiEpistemicTier } from "../../kernel/types";
 import { entryEnabled, suppressedLegacy, unboundLegacy, worldBookDisclaimer, names, revisions, visibleDoc, visibleText } from "../compiler/articles";
@@ -216,14 +216,14 @@ async function select(rows:Candidate[],beat:BeatAsk,present:Set<string>,semantic
   return selected;
 }
 
-function priorityOrder(selected:Map<Candidate,Match>) {
+function priorityOrder(selected:Map<Candidate,Match>,kind:Map<Candidate,number>) {
   const rank=(trigger:Trigger)=>trigger==="always_on" ? 0 :
     trigger==="graph_bound" || trigger==="manual" || trigger==="sticky_linger" ? 1 : 2;
   return (a:Candidate,b:Candidate)=>{
     const x=selected.get(a)!,y=selected.get(b)!;
     return rank(x.trigger)-rank(y.trigger) || x.depth-y.depth ||
-      (b.legacy?.priority ?? 100)-(a.legacy?.priority ?? 100) ||
-      (a.legacy?.orderValue ?? 100)-(b.legacy?.orderValue ?? 100) ||
+      (b.native.salienceRank ?? b.legacy?.priority ?? 100)-(a.native.salienceRank ?? a.legacy?.priority ?? 100) ||
+      (x.depth===0 ? (kind.get(b) ?? 0)-(kind.get(a) ?? 0) : (a.legacy?.orderValue ?? 100)-(b.legacy?.orderValue ?? 100)) ||
       (a.slug<b.slug ? -1 : a.slug>b.slug ? 1 : 0);
   };
 }
@@ -361,7 +361,16 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
   }
   // Charge the full rendered match before checking what this seat remembers.
   // All social attributions for one article are admitted together.
-  standalone.sort(priorityOrder(selected));
+  const direct=standalone.filter(c=>selected.get(c)?.depth===0);
+  const bindings=[...new Set(direct.flatMap(c=>c.native.boundEntityIds))];
+  const kinds=new Map<string,number>();
+  if (bindings.length) {
+    const rows=await sql`select entity_id,kind from (${effective(sql,cut)}) e
+      where not deleted and entity_id=any(${bindings}::text[]) limit ${bindings.length}`;
+    for (const row of rows) kinds.set(row.entity_id,row.kind==="person"?3:row.kind==="place"?2:row.kind==="collective"?1:0);
+  }
+  const priority=new Map(direct.map(c=>[c,c.native.boundEntityIds.reduce((n,id)=>Math.max(n,kinds.get(id) ?? 0),0)]));
+  standalone.sort(priorityOrder(selected,priority));
   const budgetKept:Candidate[]=[],budgetOverflow:{c:Candidate;estimatedTokens:number}[]=[];
   let usedTokens=0;
   for (let offset=0;offset<standalone.length;offset+=50) {

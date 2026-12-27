@@ -86,10 +86,10 @@ export function json(value: unknown, headers?: HeadersInit) {
 export function failure(error: unknown, log: (e: unknown) => void) {
   const fault = error as ApiFault;
   if (fault?.code==="schema_invalid" && fault.details?.badRequest===true)
-    return Response.json(makeApiError(fault.code,fault.message),{status:400});
+    return Response.json(makeApiError(fault.code,fault.message,fault.details),{status:400});
   if (fault?.code==="player_agency_violation" && (fault.details?.merge || (error as {status?:number}).status===403))
     return Response.json(makeApiError(fault.code,fault.message),{status:403});
-  const status = { auth_required: 401, seat_forbidden: 403, veil_locked: 403, membrane_forbidden: 403,
+  const status = { effort_locked:403, auth_required: 401, seat_forbidden: 403, veil_locked: 403, membrane_forbidden: 403,
     owner_consent_required: 403, not_found: 404, head_seq_conflict: 409, protected_unknown_locked: 409,
     blueprint_unique_key_conflict: 409, branch_job_active: 409,
     player_agency_violation: 409, ref_restrict_conflict: 409, swipe_causal_conflict: 409,

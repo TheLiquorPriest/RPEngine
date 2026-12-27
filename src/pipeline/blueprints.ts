@@ -165,7 +165,7 @@ export async function intersect(tx:TransactionSql,input:BranchRef & Intersection
     entityIds:[...selected],events},executor);
 }
 
-export async function material(sql:Database,ref:BranchRef & Intersection,head:BranchHead,root?:string) {
+export async function material(sql:Database,ref:BranchRef & Intersection,head:Pick<BranchHead,"headSeq"|"realityId"|"clock">,root?:string) {
   const scope={worldId:ref.worldId,branchId:ref.branchId,realityId:head.realityId};
   const entityIds=sceneIds(ref);
   const {mounts,present,envelopes,witnesses}=await atReadCut(sql,scope,async (tx,current)=>{

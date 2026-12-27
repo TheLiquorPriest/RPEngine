@@ -17,6 +17,12 @@ export function reviewable(sql:Database,cut:Cut,id?:string) {
         where t.active_take_id=p.take_id and t.path_epoch=p.path_epoch)`;
 }
 
+export function motionProviders(sql:Database,cut:Cut) {
+  return sql`select blueprint_id from (${blueprintRows(sql,cut,"mount")}) m
+    where enabled and granularity<>'off' and bundle_jsonb->'tables' @> '[{"tableId":"motions"}]'::jsonb
+      and bundle_jsonb->'verbs' @> '[{"name":"castVote"}]'::jsonb`;
+}
+
 export function pendingDecisions(sql:Database,cut:Cut) {
   const c={w:cut.worldId,b:cut.branchId},h={cut,at:cut.seq,r:cut.realityId};
   return sql`with ${lineage(sql,{worldId:c.w,branchId:c.b,asOfStateSeq:h.at,realityId:h.r})}
@@ -31,8 +37,8 @@ export function pendingDecisions(sql:Database,cut:Cut) {
     select 'collective_motion',record_id,data_jsonb->>'title',jsonb_build_object('voters',(
       select jsonb_agg(jsonb_build_object('actorEntityId',v->>'actorEntityId','label',v->>'label'))
       from jsonb_array_elements(data_jsonb->'electorate') v where data_jsonb->'needsDecisionActorIds' ? (v->>'actorEntityId')))
-    from (${blueprintRows(sql,h.cut,"record",{blueprintId:"collectives-governance",componentId:"motions"})}) m
-      where status_key='open' and jsonb_array_length(data_jsonb->'needsDecisionActorIds')>0
+    from (${blueprintRows(sql,h.cut,"record",{componentId:"motions"})}) m
+      where blueprint_id in (${motionProviders(sql,cut)}) and status_key='open' and jsonb_array_length(data_jsonb->'needsDecisionActorIds')>0
     union all
     select 'cast_growth',p.proposal_id::text,p.proposed_text,jsonb_build_object('actorId',p.actor_id,'field',p.target_pillar)
     from lineage l join rpe_v5.rpe_growth_proposal p on p.world_id=l.wid and p.branch_id=l.bid and p.state_seq<=l.cap

@@ -1,6 +1,6 @@
 // CORE §3.2 and §3.3. Independent scene clocks and physical transit across diegetic realities.
 import { kernelValidators, type CrossRealityPortal, type RealityHeader } from "../types";
-import { effective, headers, readCut, readState, realityAt, type Database, type Scope, type Cut, pageSize } from "../cow/read";
+import { lineage, effective, headers, readCut, readState, realityAt, type Database, type Scope, type Cut, pageSize } from "../cow/read";
 import { mutate, revision, type WriteRequest } from "../cow/write";
 import { arrivalPose, portalAt, upsertPortal } from "../spatial";
 
@@ -59,12 +59,41 @@ export function updateReality(sql: Database, q: WriteRequest & { changes: Patch 
   });
 }
 
+// Seat identity follows a person across realities. Only this reality's
+// presence contributes time. Undo copies just this operation's local rows.
+async function accrue(sql:Database,c:Cut,delta:number,undoSeq?:number) {
+  if (!delta) return;
+  const seats=undoSeq===undefined ? sql`with slices as (${lineage(sql,c)})
+    select s.* from (${effective(sql,c,{kind:"person"})}) e
+    cross join lateral (select seat.* from slices l join rpe_v5.rpe_cast_seat_config seat
+      on seat.world_id=${c.worldId} and seat.branch_id=l.branch_id and seat.actor_id=e.entity_id and seat.state_seq<=l.max_seq
+      order by l.ord desc,seat.state_seq desc limit 1) s
+    where not e.deleted and not s.deleted and e.reality_id=${c.realityId} and e.standing<>'retired'
+      and e.state_json->>'presence' is distinct from 'away' and e.state_json#>>'{attributes,retired}' is distinct from 'true'` :
+    sql`select * from rpe_v5.rpe_cast_seat_config where world_id=${c.worldId} and branch_id=${c.branchId} and state_seq=${undoSeq}`;
+  await sql`insert into rpe_v5.rpe_cast_seat_config
+    (world_id,branch_id,actor_id,state_seq,seat_tier,ensemble_group_id,understudy_mode,cast_line_trusted,competence_envelope,
+      player_persona,geological_self,working_slots,crystallized_at_state_seq,speaker_color_oklch,lived_elapsed_ms,spirit_hard_halt_triggers)
+    select world_id,${c.branchId},actor_id,${c.seq},seat_tier,ensemble_group_id,understudy_mode,cast_line_trusted,competence_envelope,
+      player_persona,geological_self,working_slots,crystallized_at_state_seq,speaker_color_oklch,lived_elapsed_ms+${delta}::bigint,spirit_hard_halt_triggers
+    from (${seats}) present`;
+}
+export async function undoLivedTime(sql:Database,c:Cut,stateSeq:number,elapsed:number) {
+  if (!elapsed) return;
+  const [changed]=await sql`select from rpe_v5.rpe_cast_seat_config a join rpe_v5.rpe_cast_seat_config b
+    using(world_id,branch_id,actor_id) where a.world_id=${c.worldId} and a.branch_id=${c.branchId}
+      and a.state_seq=${stateSeq} and b.state_seq>a.state_seq limit 1`;
+  if (changed) throw Object.assign(new Error("A seat changed after the clock advanced."),{code:"head_seq_conflict",status:409});
+  await accrue(sql,c,-elapsed,stateSeq);
+}
 export function advanceRealityClock(sql: Database, q: WriteRequest & { elapsedMs: number }) {
   return mutate(sql, q, "reality.clock", async (tx, c) => {
     const old = (await realityAt(tx, c))!;
     const clockEpochMs = old.clockEpochMs + q.elapsedMs * old.clockRateRatio;
     if (!(q.elapsedMs >= 0) || !Number.isFinite(clockEpochMs)) throw new RangeError("Invalid elapsed time");
-    return { before: { realities: [old] }, after: { realities: [{ ...old, clockEpochMs }] }, clockMs: clockEpochMs };
+    const livedDeltaMs=Math.round(q.elapsedMs*old.clockRateRatio);
+    if (livedDeltaMs>0) await accrue(tx,c,livedDeltaMs);
+    return {before:{realities:[old]},after:{realities:[{...old,clockEpochMs}],...{livedDeltaMs}},clockMs:clockEpochMs};
   });
 }
 export function createCrossRealityPortal(sql: Database, q: WriteRequest & { portal: CrossRealityPortal }) {
@@ -72,17 +101,18 @@ export function createCrossRealityPortal(sql: Database, q: WriteRequest & { port
   return upsertPortal(sql, q);
 }
 
-export function transitCrossReality(sql: Database, q: WriteRequest & { portalId: string; entityId: string }) {
+export function transitCrossReality(sql: Database, q: WriteRequest & { portalId: string; entityId: string; activateDestination?:boolean }) {
   return mutate(sql, q, "reality.transit", async (tx, c) => {
     const p = await portalAt(tx, c, q.portalId);
-    if (!p?.kind || p.permeability.traversal.state !== "open" ||
+    if (!p?.kind || p.fromRealityId===p.toRealityId || p.permeability.traversal.state !== "open" ||
         (p.transitRuleBlueprint && p.transitRuleBlueprint !== q.blueprintId)) throw new Error("Cannot traverse portal");
     const forward = c.realityId === p.fromRealityId;
     if (!forward && (!p.bidirectional || c.realityId !== p.toRealityId)) throw new Error("Wrong portal direction");
     const to = { ...c, realityId: forward ? p.toRealityId : p.fromRealityId };
     const e = await readState(tx, c, q.entityId);
+    const destination=await realityAt(tx,to);
     if (e?.physicalParent?.mode !== "at_place" || e.physicalParent.pose.placeId !==
-        (forward ? p.fromPlaceId : p.toPlaceId) || !await realityAt(tx, to)) throw new Error("Not at portal");
+        (forward ? p.fromPlaceId : p.toPlaceId) || !destination) throw new Error("Not at portal");
     if ((e.physicalParent.pose.footprintM?.w ?? 0) > (p.permeability.traversal.clearanceM ?? Infinity)) {
       throw new Error("Insufficient clearance");
     }
@@ -96,7 +126,11 @@ export function transitCrossReality(sql: Database, q: WriteRequest & { portalId:
     if (rows.length > 200 || rows.some(r => r.previous && r.previous.presence !== "away")) {
       throw new Error("Transit exceeds the batch or conflicts with the destination");
     }
-    return { targetPlaceId: placeId, after: { revisions: rows.flatMap(r => [
+    // Switch on the final leg so every receipt in the conservation group
+    // belongs to its source reality and Undo restores both scene headers.
+    const source=q.activateDestination && c.realityId===c.activeRealityId && await realityAt(tx,c);
+    return { targetPlaceId: placeId, before:source ? {realities:[source,destination]} : {},
+      after: { ...source && {realities:[{...source,activeScene:false},{...destination,activeScene:true}]},revisions: rows.flatMap(r => [
       revision(c, { ...r.state_json, presence: "away", physicalParent: undefined }),
       revision(to, { ...r.state_json, presence: "present",
         ...(r.entity_id === q.entityId && { physicalParent: { mode: "at_place", pose } }) }),

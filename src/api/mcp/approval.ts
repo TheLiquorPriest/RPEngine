@@ -4,23 +4,24 @@ import { advance, lockBranch } from "../../kernel/cow/write";
 import type { TransactionSql } from "postgres";
 import { receipt as record } from "../../wiki/search/scope";
 import { scope as wikiScope } from "../server/template";
-import { dispatchVerb, invoke, changes, selectEntities } from "../server/blueprint";
+import { asCharacter } from "../actions/projection";
+import { dispatchVerb, invoke, bindPov, changes, selectEntities } from "../server/blueprint";
 import { isDeepStrictEqual } from "node:util";
 import { compile } from "@earendil-works/pi-schema";
 import { conflict, denied, head, key, missing, one, ref, shortId, type Context, type Head } from "../server/wire";
-import { checkPolicy, grantViewer, inverse, presentation, plain, verbWords, type Args, type Change, type Presentation, type Scope } from "./actions";
+import { checkPolicy, grantViewer, inverse, presentation, plain, verbWords, type Args, type Change, type Presentation, type Scope } from "../actions/actions";
 
 // The player-facing preview intentionally strips component values. Repeat only
 // that approved dry run at the pinned cut, with the same actor selection. This
 // diff goes only into the owner review, never into the player's MCP response.
 export async function actorDiff(c:Context,actorSeat:string,proposal:{
   blueprintId:string;verb:string;args:Record<string,unknown>;expectedHeadSeq:number;realityId:string;
-},properties:unknown) {
+  actingAsOfficeId?:string;
+},spec:Parameters<typeof bindPov>[0]) {
   const actor=c.viewer.seatId ?? denied();
   const {cut,n}=await head(c,proposal);
   if (n!==proposal.expectedHeadSeq) conflict();
-  const args={...proposal.args};
-  for (const k of ["actorId","entityId"]) if (properties && Object.hasOwn(properties,k)) args[k] ??= actor;
+  const args=bindPov(spec,proposal.args,actor,proposal.actingAsOfficeId);
   const entityIds=await selectEntities(c,cut,args,actor);
   const result=await dispatchVerb(c,{
     ...proposal,...ref(c),actorSeat,entityIds,args,audience:"pov_actor",
@@ -53,8 +54,8 @@ export async function park(scope:Scope,action:string,match:Record<string,unknown
 type RequestRow = {
   world_id:string; branch_id:string; request_id:string; action_name:string; source_protocol:string;
   args_preview:Presentation & {actorSeat:string;headSeq:number;realityId:string;args:Args;binding?:Args;
-    entityIds?:string[];expectedHeadSeq?:number;seed?:string;clockMs?:number;semver?:string;approvalPolicy?:string;result?:Args};
-  presentation?:Partial<Presentation> & {client?:string;expectedHeadSeq?:number;approvalPolicy?:string;headSeq?:number;result?:Args;undo?:Args};
+    asActorId?:string;actingCharacterId?:string;actingAsOfficeId?:string;entityIds?:string[];expectedHeadSeq?:number;seed?:string;clockMs?:number;semver?:string;approvalPolicy?:string;result?:Args};
+  presentation?:Partial<Presentation> & {client?:string;principal?:string;asActorId?:string;actingCharacterId?:string;actingAsOfficeId?:string;expectedHeadSeq?:number;approvalPolicy?:string;headSeq?:number;result?:Args;undo?:Args};
 };
 
 type RequestKey=Pick<RequestRow,"request_id"|"world_id"|"branch_id"|"action_name">;
@@ -94,7 +95,7 @@ export async function applyPlan(c:Context,name:string,plan:Change,h:Head) {
   let headSeq=Number(result.headSeq ?? result.stateSeq ?? (await head(c,{})).n);
   let receiptId=result.receiptId;
   let undo=plan.undo?.(result,headSeq);
-  const editorial=name.startsWith("wiki.") && name!=="wiki.batch_triage_articles" || name.startsWith("cast_mind.") &&
+  const editorial=name.startsWith("wiki.") && name!=="wiki.batch_triage_articles" && name!=="wiki.update_settings" || name.startsWith("cast_mind.") &&
     name!=="cast_mind.merge_duplicate_actor";
   if (!name.startsWith("turns.") && !name.startsWith("blueprints.upgrade_") && (editorial || !receiptId)) {
     const tx=c.sql as unknown as TransactionSql;
@@ -111,7 +112,7 @@ export async function applyPlan(c:Context,name:string,plan:Change,h:Head) {
   }
   if (name.startsWith("guidance.") && typeof result.content==="string" && Buffer.byteLength(result.content)>32768)
     delete result.content;
-  return {...result,receiptId,headSeq,realityId,wordedSummary,undo:undo ?? undoPath(c,receiptId,headSeq,realityId)};
+  return {...result,receiptId,headSeq,realityId:result.realityId ?? realityId,wordedSummary,undo:undo ?? undoPath(c,receiptId,headSeq,realityId)};
 }
 
 function unchanged(review:Partial<Presentation>,next:Presentation,binding?:Args,prior?:Args) {
@@ -124,22 +125,27 @@ function unchanged(review:Partial<Presentation>,next:Presentation,binding?:Args,
 }
 
 async function applyRequest(s:Scope,row:RequestRow,native:boolean) {
-  const {context:c}=s, a=row.args_preview;
+  const a=row.args_preview;
+  const member=a.actingCharacterId ?? row.presentation?.actingCharacterId;
+  if (member || s.role && ["Principal Character","Understudy","Ensemble"].includes(s.role)) s=await asCharacter(s,member);
+  const {context:c}=s;
   const h=await head(c,{realityId:a.realityId});
   const pin=a.expectedHeadSeq ?? row.presentation?.expectedHeadSeq ?? a.args.expectedHeadSeq;
   if (h.n<a.headSeq || h.r!==a.realityId || pin!=null && pin!==h.n) conflict();
   if (row.action_name.startsWith("bp.")) {
-    const {active,verbs,invokeVerb}=await import("./blueprints");
+    const {active,verbs,invokeVerb}=await import("../actions/blueprints");
     const target=verbs(s,await active(c)).find(t=>"bp."+t.name===row.action_name) ?? conflict();
     const {m,v}=target;
     const policy=m.verbApprovalPolicies[v.name] ?? v.approvalPolicy;
     if (m.semver!==a.semver || policy!==(native?"owner_confirm":a.approvalPolicy)) conflict();
-    const cut={expectedHeadSeq:h.n,realityId:h.r},ask={...cut,blueprintId:m.blueprintId,verb:v.name,args:a.args};
+    const delegated=a.asActorId ?? row.presentation?.asActorId;
+    const office=a.actingAsOfficeId ?? row.presentation?.actingAsOfficeId;
+    const cut={expectedHeadSeq:h.n,realityId:h.r,asActorId:delegated,actingAsOfficeId:office},ask={...cut,blueprintId:m.blueprintId,verb:v.name,args:a.args};
     const reviewed=native ? row.presentation : a;
+    const dry=await invoke(c,{...ask,dryRun:true},{seat:s.principal,role:s.role,expectedPolicy:policy});
+    if (!dry.ok) conflict();
     if (reviewed?.wordedPreview) {
-      const dry=await invoke(c,{...ask,dryRun:true},{seat:s.principal,expectedPolicy:policy});
-      if (!dry.ok) conflict();
-      const fields=c.viewer.principalKind==="seat_player" ? await actorDiff(c,s.principal,ask,v.inputSchema.properties) :
+      const fields=c.viewer.principalKind==="seat_player" ? await actorDiff(c,s.role==="Ensemble" ? "player:"+c.viewer.seatId : s.principal,ask,v) :
         dry.beforeAfterDiff;
       unchanged(reviewed,presentation({wordedPreview:verbWords(v.title,dry.wordedPreview,a.args,dry.output),
         beforeAfterDiff:fields.length?fields:[{field:v.title,before:null,after:a.args}]}));
@@ -149,6 +155,11 @@ async function applyRequest(s:Scope,row:RequestRow,native:boolean) {
       // same lock. A failed posting also rolls back the consent transition.
       await c.sql`update rpe_v5.rpe_pending_external_request set status='approved',
         args_preview=jsonb_set(args_preview,'{headSeq}',to_jsonb(${h.n}::bigint)) where request_id=${row.request_id}`;
+      if (delegated || member || s.role==="Ensemble") {
+        const applied=await invoke(c,{...ask,approvalRequestId:row.request_id},{ownerConfirmed:true,seat:s.principal,role:s.role,expectedPolicy:policy});
+        if (!applied.ok || !applied.receiptId || applied.dryRun) conflict();
+        return {...applied,undo:undoPath(c,applied.receiptId,applied.headSeq,h.r)};
+      }
       const result=await dispatchVerb(c,{...ref(c),...ask,approvalRequestId:row.request_id,audience:v.audience,
         actorSeat:a.actorSeat,entityIds:a.entityIds,clockMs:a.clockMs,...a.seed!=null && {seed:BigInt(a.seed)},pauseOnFault:true});
       if (!result.ok || result.dryRun || !result.receiptId) conflict();
@@ -160,7 +171,7 @@ async function applyRequest(s:Scope,row:RequestRow,native:boolean) {
     return result;
   }
   const {routes}=await import("../server/operations");
-  const {writes}=await import("./domains");
+  const {writes}=await import("../actions/registry");
   const action=writes(s,routes).find(d=>d.name===row.action_name) ?? denied();
   if (!compile(action.schema).check(a.args)) conflict();
   const plan=await action.prepare(c,a.args,h);
@@ -185,10 +196,16 @@ async function resolveLocked(c:Context,tx:TransactionSql,request:RequestKey,appr
     if (Number(row.head_seq)!==row.presentation?.headSeq || !["live","rehearsal"].includes(row.disposition)) conflict();
   } else if (approve) {
     const native=row.source_protocol==="blueprint_verb";
-    const grantId=/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(a.actorSeat) ? a.actorSeat : null;
+    const principal=row.presentation?.principal ?? a.actorSeat;
+    const grantId=/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(principal) ? principal : null;
     const [g]=await tx`select grant_id,world_id,branch_id,seat_role,seat_id,write_policy,label,revoked_at
       from rpe_v5.rpe_mcp_grant where grant_id=${grantId} and world_id=${c.w} and branch_id=${c.b} for share`;
-    let s:Scope={context:c,principal:a.actorSeat};
+    let s:Scope={context:c,principal};
+    if (native && !g && /^(?:character|ensemble|understudy|player):/.test(principal)) {
+      const seatId=principal.slice(principal.indexOf(":")+1);
+      const role=row.presentation?.actingCharacterId ? "Ensemble" : principal.startsWith("understudy:") ? "Understudy" : "Principal Character";
+      s={...s,role,context:{...c,viewer:{...c.viewer,seatId,veilPolicy:"down"}}};
+    }
     if (g || !native || row.presentation?.client) {
       if (!g || g.revoked_at!=null || !(g.write_policy==="confirm_writes" || g.write_policy==="allow_writes") ||
         row.disposition!=="live") denied();

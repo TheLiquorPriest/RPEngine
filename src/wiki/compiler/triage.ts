@@ -74,6 +74,7 @@ export function bulkTriage(sql:Db,s:WikiScope,q:BookTriage) {
   });
 }
 export interface ArticleTriage {
+  salienceRank?:number;
   slugs:string[];
   collectionId?:string|null;
   epistemicTier?:"objective_truth"|"behind_the_curtain"|"character_perspective"|"retcon_fence"|"meta_secret"|"shared_belief";
@@ -140,7 +141,7 @@ function edited(doc:StoredArticle,q:ArticleTriage):StoredArticle {
     tier3Scope:epistemicTier==="shared_belief"?origin ?? {scopeKind:"everyone"}:undefined,
     membraneAcl:resetAudience ? {visibility:"public",knownSeatIds:[],hiddenFromSeatIds:[]} :
       restrict ? {...doc.membraneAcl,visibility:"restricted",knownSeatIds:known}:doc.membraneAcl,
-    nativeActivation:{...doc.nativeActivation,presencePolicy,customKeywordRule:keywords,
+    nativeActivation:{...doc.nativeActivation,salienceRank:q.salienceRank ?? doc.nativeActivation.salienceRank ?? 100,presencePolicy,customKeywordRule:keywords,
       boundEntityIds:q.boundEntityIds?[...new Set(q.boundEntityIds)]:doc.nativeActivation.boundEntityIds},
     legacyTriggerFacet:facet && q.retireLegacyTriggers?{...facet,retired:true}:facet};
 }

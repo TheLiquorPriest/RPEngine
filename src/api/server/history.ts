@@ -344,7 +344,7 @@ async function prepare(c:Context,input:Static<typeof send>,seatId?:string,open=f
     if (seat?.human && (seat.mode==="off" || seat.mode==="mind" || seat.mode==="spirit" &&
       (seatId!==seat.entityId || parsed.newestInputMode!=="normal" || !parsed.diegeticText))) violation();
     const self=await storedSeat(sql,{...scope,actorId:input.lineActorId,asOfStateSeq:current.headSeq});
-    trusted=!!self && self.castLineTrusted && self.seatTier==="principal";
+    trusted=self?.castLineTrusted===true && (self.seatTier==="principal" || self.seatTier==="supporting");
   }
   if (input.directPassThroughSeatId && (input.holdAtOutline || parsed.oocMode==="pure_ruling" ||
     input.workflowOverride && input.workflowOverride!=="auto")) invalid();

@@ -20,6 +20,7 @@ import { movementFields } from "../../pipeline/company/workflows";
 import { branch,bytes,change,denied,empty,head,id,invalid,missing,page,ref,route,seq,type Context,type Head,type Route } from "../server/wire";
 import { graph } from "./world-cast-wiki";
 import { stage } from "./stage";
+import { settlementPasses } from "../../pipeline/seats";
 import { deskPane,deskRevisions } from "./windows-workspace";
 import { advance } from "../../kernel/cow/write";
 import { lineage } from "../../kernel/cow/read";
@@ -330,7 +331,7 @@ async function resolveClaim(c:Context,run:CompanyRun,holder:ClaimHolder,verb:Cla
     });
   }
   const match=holderId.startsWith(c.b+":") && /^(\d+):([^:]+):e(\d+)(?::|$)/.exec(holderId.slice(c.b.length+1));
-  if (!match || !["clerk","keeper","castlife"].includes(holder.holder_stage)) changed();
+  if (!match || !settlementPasses.some(({actor,stage})=>(actor==="stage-director" ? stage : actor)===holder.holder_stage)) changed();
   const target={...ref(c),turnSeq:Number(match[1]),takeId:match[2],pathEpoch:Number(match[3])};
   const [row]=await c.sql`select active_take_id,path_epoch from rpe_v5.rpe_chronicle_turn
     where world_id=${c.w} and branch_id=${c.b} and turn_seq=${target.turnSeq} limit 1`;
@@ -580,7 +581,7 @@ async function settlement(c:Context,h:Head) {
   const cut=registry(c).supersededTurnSeq(c.b);
   const [row]=await sql`with slices as (${lineage(sql,h.cut)}), waiting as (
     select t.turn_seq,t.active_take_id,t.path_epoch,case when t.phase_b1_status<>'settled' then 'clerk'
-      when k.provenance->>'settlementStage'='castlife' then 'castlife' else 'keeper' end stage
+      when k.provenance->>'settlementStage'=${settlementPasses[2].stage} then ${settlementPasses[2].stage}::text else 'keeper' end stage
     from slices l join rpe_v5.rpe_chronicle_turn t on t.world_id=${c.w} and t.branch_id=l.branch_id and t.committed_state_seq<=l.max_seq
     join rpe_v5.rpe_chronicle_take k on k.world_id=t.world_id and k.branch_id=t.branch_id and k.turn_seq=t.turn_seq and k.take_id=t.active_take_id
     where (t.phase_b1_status<>'settled' or t.phase_b2_status<>'settled')

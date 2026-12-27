@@ -12,8 +12,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { arr, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { McpActionRegistry, McpDispatcher, createMcpHttpHandler, mcpResult, type RphDaemonHandle } from "rp-harness";
 import { flightLog } from "../../kernel/log";
-import { checkPolicy, EffortLocked, grantViewer, roles, type Args, type Scope } from "./actions";
-import { active, verbs } from "./blueprints";
+import { checkPolicy, EffortLocked, grantViewer, roles, type Args, type Scope } from "../actions/actions";
+import { characterView, isCast } from "../actions/projection";
+import { active, verbs } from "../actions/blueprints";
 import { TrackedTimerRegistry } from "../../supervisor";
 import { seatRoleSchema, type SeatRole } from "../../kernel/types";
 import { loadBlueprintGuidance } from "../../pipeline/zones";
@@ -97,6 +98,7 @@ export const integrations:Route[]=[
 // tools/call before the domain validator can discard a protected field.
 class Registry extends McpActionRegistry {
   forbidden=false;
+  badRequest=false;
   scope!:Scope;
   private readonly reads=new Set<string>();
   private readonly readVerbs=new Set<string>();
@@ -114,7 +116,7 @@ class Registry extends McpActionRegistry {
     if (typeof action!=="string" || !indirect && action.startsWith("rph_")) return super.callTool(...call);
     const args=(indirect ? input.arguments : input) as Args | undefined;
     const {context:c,role}=this.scope;
-    const read=this.reads.has(action) || action==="blueprints.invoke_verb" &&
+    const read=this.reads.has(action) || args?.dryRun===true && (action.startsWith("bp.") || action==="blueprints.invoke_verb") || action==="blueprints.invoke_verb" &&
       (inspections.has(String(args?.verb)) || this.readVerbs.has(String(args?.blueprintId ?? "")+":"+String(args?.verb ?? "")));
     if (this.inputSchema(action)) (c.owner?.flightLog ?? flightLog).info({
       area:"http",event:"mcp.tool.called",message:"Received a scoped MCP call.",worldId:c.w,branchId:c.b,
@@ -123,9 +125,11 @@ class Registry extends McpActionRegistry {
     try {
       if (action==="cast_mind.configure_seat" && Object.keys(args ?? {}).some(k=>/config|effort|thinking/i.test(k)))
         throw new EffortLocked();
+      if (isCast(this.scope) && (action==="cast_mind.configure_seat" || args?.asActorId!=null)) denied();
       if (!read) checkPolicy(this.scope,args ?? {});
       const result=await super.callTool(...call);
       const error=(result.structuredContent as {error?:Args} | undefined)?.error;
+      if (result.isError && error?.status===400) this.badRequest=true;
       if (result.isError && (error?.code==="effort_locked" || error?.code==="seat_forbidden" || error?.code==="player_agency_violation")) this.forbidden=true;
       return result;
     } catch (e) {
@@ -149,26 +153,31 @@ function catalog(scope:Scope,mounts:Awaited<ReturnType<typeof active>>,routes:Ro
   const {context:c,principal,role,writePolicy}=scope;
   const tools=verbs(scope,mounts);
   const permitted=mounts.filter(m=>tools.some(t=>t.m===m));
-  const state={worldId:c.w,branchId:shortId(c.b),seatRole:role ?? "owner",writePolicy,
+  const cast=!!isCast(scope);
+  const state=cast ? {character:scope.context.viewer.seatId} : {worldId:c.w,branchId:shortId(c.b),seatRole:role ?? "owner",writePolicy,
     blueprints:permitted.map(m=>({id:m.blueprintId,title:m.bundle!.title,semver:m.semver}))};
   const registry=new Registry({
     bootstrap:()=>mcpResult(state),
-    guidance:async()=>mcpResult({fragments:(await loadBlueprintGuidance(permitted,new Set(),c.owner!.providers.workspace,true))(role ?? "Author")}),
-    resume:async()=>mcpResult({...state,...wire(one(await c.sql`select head_seq,active_reality_id from rpe_v5.rpe_branch
+    guidance:async()=>{
+      const fragments=await loadBlueprintGuidance(permitted,new Set(),c.owner!.providers.workspace,true);
+      return mcpResult({fragments:cast ? characterView(fragments("character:"+c.viewer.seatId)) : fragments(role ?? "Author")});
+    },
+    resume:async()=>cast ? mcpResult(state) : mcpResult({...state,...wire(one(await c.sql`select head_seq,active_reality_id from rpe_v5.rpe_branch
       where world_id=${c.w} and branch_id=${c.b} limit 1`))}),
-    approvalStatus:async()=>mcpResult({requests:(await c.sql`select request_id,status,action_name,
-      coalesce(args_preview->'result',presentation->'result') as result from rpe_v5.rpe_pending_external_request
+    approvalStatus:async()=>mcpResult({requests:(await c.sql`select request_id,status ${cast ? c.sql`` : c.sql`,action_name,
+      coalesce(args_preview->'result',presentation->'result') as result`} from rpe_v5.rpe_pending_external_request
       where world_id=${c.w} and branch_id=${c.b} and source_protocol in ('mcp','blueprint_verb')
-        and args_preview->>'actorSeat'=${principal}
+        and coalesce(presentation->>'principal',args_preview->>'actorSeat')=${principal}
       order by created_at desc limit 100`).map(wire)}),
-    async listResources() { return {resources:permitted.map(m=>({key:m.blueprintId,revision:m.semver,name:m.bundle!.title}))}; },
+    async listResources() { return {resources:cast ? [] : permitted.map(m=>({key:m.blueprintId,revision:m.semver,name:m.bundle!.title}))}; },
     async readResource(pin) {
+      if (cast) return;
       const m=permitted.find(m=>m.blueprintId===pin.key && m.semver===pin.revision);
       return m && {...pin,text:m.bundle!.description,mimeType:"text/plain"};
     },
   },64);
   registry.scope=scope;
-  registerDomains(registry,scope,routes,mounts,tools);
+  registerDomains(registry,scope,routes,mounts);
   return registry;
 }
 
@@ -205,6 +214,7 @@ export async function mcp(daemon:RphDaemonHandle,owner:NonNullable<Context["owne
     const registry=catalog({context:c,principal,role,writePolicy:grant?.write_policy,client:grant?.label},await active(c),routes);
     handler ??=createMcpHttpHandler(new Discovery(registry));
     const reply=await current.run(registry,()=>handler!(request,principal+"@"+b));
+    if (registry.badRequest) return new Response(reply.body,{status:400,headers:reply.headers});
     if (registry.forbidden) return new Response(reply.body,{status:403,headers:reply.headers});
     const id=request.headers.get("mcp-session-id");
     if (id && request.method==="DELETE" && reply.ok) for (const s of streams) if (s.id===id) s.close();

@@ -11,7 +11,7 @@ import type { WikiScope } from "../../wiki/search/scope";
 import { recallMemories } from "../../minds/tiers";
 import { storedSeat } from "../../minds/tiers/seat";
 import { lineage } from "../../minds/tiers/access";
-import { actorMaterial, translateMaterialPressuresForActor } from "../blueprints";
+import { material, actorMaterial, translateMaterialPressuresForActor } from "../blueprints";
 import { effective, readCut } from "../../kernel/cow/read";
 import { castText } from "../../guidance/world";
 import { renderCastStakes } from "../../minds/salience";
@@ -243,12 +243,14 @@ export async function materialize(sql:Sql,options:Pick<RphHostOptions,"worldId"|
   // Stateless calls need the complete working set. Standing actors use the
   // Wiki compiler's actual per-render hashes, including retraction tombstones.
   const previous=stateless ? {} : plan?.entries[actor]?.activeCanonRevs ?? {};
-  const [self,memories,pending,history,revisions,wikiSettings]=await Promise.all([
+  const [self,memories,pending,history,revisions,wikiSettings,{fragments}]=await Promise.all([
     cast ? storedSeat(sql,context) : undefined,
     cast ? recallMemories(sql,{...context,query:sampleText,entityRefs:present.map(p=>p.entityId),limit:8}) : [],
     cast ? listPendingSensoryReceipts(sql,{...context,limit:32}) : [],
     plan && !cast ? chronicle(sql,plan,placeId) : {tail:[],digests:[]},
-    cast ? [] : canonRevisions(sql,ref,[],true),readWikiSettings(sql,ref)]);
+    cast ? [] : canonRevisions(sql,ref,[],true),readWikiSettings(sql,ref),
+    material(sql,{...ref,actorIds:seat ? [seat] : [],placeIds:placeId ? [placeId] : [],entityIds:present.map(p=>p.entityId)},
+      {headSeq:context.asOfStateSeq ?? Number(branch.head_seq),realityId,clock:worldClockMs})]);
   const fences:RetconFence[]=revisions.flatMap(r=>
     !cast && !r.deleted && r.retcon_fence && !r.retcon_fence.retracted ? [r.retcon_fence] : []);
   const {scanDepthTurns,inlineTokenBudget,maxRecursionPasses}=wikiSettings;
@@ -287,8 +289,9 @@ export async function materialize(sql:Sql,options:Pick<RphHostOptions,"worldId"|
     person.persona?.observableIdentity || self?.geologicalSelf.voiceFingerprint || person.canonicalName);
   const castStakes=person ? renderCastStakes(template,person.canonicalName,self?.workingSlots ?? [],pressures) : undefined;
   const input:SeatPrompt={role,seatId:seat,roleGuidance,arrival,castStakes,toolSchemas:cast ?
-    tools.filter(t=>t!=="write_reply" || person.role!=="ensemble" && person.castLineTrusted &&
-      person.tier==="principal" && plan?.lineActorId===person.entityId && !plan.directPassThroughSeatId).map(castText).filter(Boolean):[toolSchema],guidanceFragments:[],boundaries,
+    tools.filter(t=>!t.includes(".")).filter(t=>t!=="write_reply" || person.role!=="ensemble" && person.castLineTrusted &&
+      (person.tier==="principal" || person.tier==="supporting") && plan?.lineActorId===person.entityId && !plan.directPassThroughSeatId).map(castText).filter(Boolean):[toolSchema],guidanceFragments:fragments.zoned(cast ? actor : role)
+      .map(f=>cast ? {...f,content:castText(f.content)} : f).filter(f=>f.content),boundaries,
     publicWorld:world,showrunnerNotes,closingCraftReminder,studio:company ? options.studio?.config : undefined,
     personas:(person?[person]:present).flatMap(p=>p.persona ? [{seatId:p.entityId,...p.persona}]:[]),
     identity:cast ? {originLens:"",

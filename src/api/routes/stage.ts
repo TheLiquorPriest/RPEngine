@@ -4,7 +4,8 @@ import { bindMediaAsset, listMediaBindingsForSeat, readMediaAssetBytes, storeMed
 import { lockBranch, mutate } from "../../kernel/cow/write";
 import { resolveGrowthProposal } from "../../minds/growth";
 import { lineage } from "../../minds/tiers/access";
-import { pendingDecisions, reviewable } from "./decisions";
+import { blueprintRows } from "../../kernel/cow/projections";
+import { motionProviders, pendingDecisions, reviewable } from "./decisions";
 import { undoEditorial } from "./editorial-undo";
 import { resolveRequest } from "../mcp/approval";
 import { triageProvisionalEntity } from "../../kernel/entities";
@@ -196,7 +197,11 @@ async function decide(c:Context,q:Static<typeof resolve>) {
     return change(c,wr,(tx,turnSeq)=>resolveGrowthProposal(tx,{...ref(c),actorId,turnSeq,proposalId:id,decision,editedText,callerPrincipal:c.viewer,explicitShowrunnerEdit:true}));
   }
   if (kind==="collective_motion" && actorId && (decision==="for" || decision==="against")) {
-    return invoke(c,{blueprintId:"collectives-governance",verb:"castVote",args:{motionId:id,actorEntityId:actorId,vote:decision},
+    const {sql}=c,{cut}=await head(c,q);
+    const [provider,other]=await sql`select blueprint_id from (${blueprintRows(sql,cut,"record",{componentId:"motions",entityIds:[id]})}) m
+      where blueprint_id in (${motionProviders(sql,cut)}) and status_key='open' and data_jsonb->'needsDecisionActorIds' ? ${actorId} limit 2`;
+    if (!provider || other) conflict();
+    return invoke(c,{blueprintId:provider.blueprint_id,verb:"castVote",args:{motionId:id,actorEntityId:actorId,vote:decision},
       expectedHeadSeq:wr.expectedHeadSeq,realityId:wr.realityId});
   }
   if (kind==="wiki_proposal" && q.expectedCanonRev!=null && (decision==="approve" || decision==="reject")) {
