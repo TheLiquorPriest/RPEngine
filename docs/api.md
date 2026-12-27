@@ -79,9 +79,9 @@ For MCP, send the bearer token to `/mcp` over Streamable HTTP. POST sends reques
 | `PATCH` | `/api/v1/connections/:id` | owner | `control-main` |
 | `POST` | `/api/v1/connections/:id/acp-login/complete` | owner_any_veil | `control-main` |
 | `POST` | `/api/v1/connections/:id/acp-login/start` | owner_any_veil | `control-main` |
-| `GET` | `/api/v1/connections/:id/acp-login/status` | owner_any_veil | `control-main` |
+| `GET` | `/api/v1/connections/:id/acp-login/status` | owner_any_veil | `worker-terminal` |
 | `POST` | `/api/v1/connections/:id/acp-probe` | owner | `control-main` |
-| `GET` | `/api/v1/connections/:id/acp-usage` | owner_any_veil | `control-main` |
+| `GET` | `/api/v1/connections/:id/acp-usage` | owner_any_veil | `worker-terminal` |
 | `POST` | `/api/v1/connections/:id/d61-fallback` | owner | `control-main` |
 | `GET` | `/api/v1/connections/:id/models` | owner_any_veil | `control-main` |
 | `GET` | `/api/v1/connections/:id/signin` | owner | `control-main` |
