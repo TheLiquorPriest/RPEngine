@@ -1,4 +1,5 @@
 // API-SPEC ch. 3, 7 and CORE-LOGIC-SPEC §9.1. The branch is fixed for a client's lifetime.
+import type { PackStudioBindings, PackV54Declarations } from "../../blueprints";
 import type { BlueprintGranularity, KeysetPageReply, RuleBindingPolicy } from "../../kernel/types";
 import type { Args, BlueprintAudience, DisplayValue, ViewSpecV2HostSlot, ViewSpecV2Document } from "../../blueprints/viewspec";
 import type { ViewHost, WorkspacePage } from "../components";
@@ -12,6 +13,8 @@ export interface BlueprintConfig {
   approvalPolicy: Record<string, ApprovalPolicy>;
 }
 export interface BlueprintDraft {
+  v54?: PackV54Declarations;
+  studioBindings?: PackStudioBindings;
   blueprintId: string;
   semver: string;
   source: string;
@@ -126,6 +129,15 @@ export interface WorkshopForgeClient {
   seedFromFriction(frictionIds: readonly string[]): Promise<FrictionSeed>;
 }
 
+// The API accepts declarations inside source only. Keep every v3 panel (including
+// multiple workspaces for a slot) separate from the editable grouped v2 layouts.
+function forgeDraft({ blueprintId, semver, source, description, viewSpecs }: BlueprintDraft) {
+  const bundle = JSON.parse(source);
+  const named = Array.isArray(bundle?.viewSpecs) ?
+    bundle.viewSpecs.filter((view: ViewSpecV2Document) => view?.partialAudienceStrip) : [];
+  return { blueprintId, semver, source, description, viewSpecs: [...named, ...viewSpecs.filter(v => !v.partialAudienceStrip)] };
+}
+
 export function createHttpWorkshopClient(baseUrl: string, worldId: string, branchId: string): WorkshopForgeClient {
   const http = studioRequests(baseUrl);
   const id = encodeURIComponent;
@@ -152,7 +164,7 @@ export function createHttpWorkshopClient(baseUrl: string, worldId: string, branc
       }>(forge + "/" + id(rule.blueprintId) + "/draft-change", { instruction, bundle: JSON.parse(rule.source) });
       if (!validation.valid || bundle.id !== rule.blueprintId) throw Error("Invalid rule draft");
       const panels = new Map<ViewSpecV2HostSlot, ViewSpecV2Document>();
-      for (const { hostSlot, nodes } of bundle.viewSpecs) {
+      for (const { hostSlot, nodes } of bundle.viewSpecs.filter(view => !view.partialAudienceStrip)) {
         const existing = panels.get(hostSlot);
         if (existing) existing.nodes.push(...nodes);
         else panels.set(hostSlot, { hostSlot, nodes: [...nodes] });
@@ -162,10 +174,11 @@ export function createHttpWorkshopClient(baseUrl: string, worldId: string, branc
         source: JSON.stringify(bundle, null, 2), viewSpecs: [...panels.values()], proposal: { summary, validation },
       };
     },
-    validateBlueprint: (draft, signal) => http.write(forge + "/validate", draft, signal),
-    runSandbox: (bpId, scenario, signal) => http.write(forge + "/" + id(bpId) + "/test-preview", { previewPosture: "workshop", ...scenario }, signal),
-    previewEvolution: (bpId, draft, signal) => http.write(forge + "/" + id(bpId) + "/evolve-preview", draft, signal),
-    commitEvolution: (bpId, change) => http.write(forge + "/" + id(bpId) + "/evolve-commit", change),
+    validateBlueprint: (draft, signal) => http.write(forge + "/validate", forgeDraft(draft), signal),
+    runSandbox: (bpId, scenario, signal) => http.write(forge + "/" + id(bpId) + "/test-preview", { previewPosture: "workshop", ...scenario,
+      draft: scenario.draft && forgeDraft(scenario.draft) }, signal),
+    previewEvolution: (bpId, draft, signal) => http.write(forge + "/" + id(bpId) + "/evolve-preview", forgeDraft(draft), signal),
+    commitEvolution: (bpId, change) => http.write(forge + "/" + id(bpId) + "/evolve-commit", { ...change, draft: forgeDraft(change.draft) }),
     undoReceipt: ({ receiptId, headSeq, realityId }) => http.write(branch + "/receipts/" + id(receiptId) + "/undo",
       { expectedHeadSeq: headSeq, realityId }),
     listFriction: (cursor, signal) => http.get(branch + "/friction" + page(cursor), signal),

@@ -1,5 +1,8 @@
-// UX-SPEC §§1.2, 4.2 and 12.1–12.2. Audit visible copy, never internal argument names.
+// UX-SPEC §§1.2, 4.2 and 12.1–12.2 and 14.6. Audit visible copy, never internal argument names.
 const banned = [
+  "Supporting Ensemble Group", "ensemble_member", "Choose the model in Antigravity", "Open Antigravity on this machine",
+  "clockRateRatio", "livedElapsedMs", "castLineTrusted", "portrayalMode", "offscreen_character_beat",
+  "startAtClockMs", "endAtClockMs", "salienceRank",
   "in the smallest currency unit", "in parts per ten thousand", "minorUnits", "<s by=", "[phone]", "[imsg]", "[dcmsg]",
   "migration/v4.json", "Choose an action available to this viewer",
   "World Info", "ProtectedUnknownLock", "Carried in Seat Window (KV Hit)", "Dry-Run",

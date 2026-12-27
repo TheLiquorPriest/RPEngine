@@ -1,9 +1,10 @@
 // UX §9.5 and API §11.3. One binding per role, with atomic multi-role and named profile changes.
+import { CapabilityCatalog } from "./CapabilityCatalog";
 import { useUnsavedChanges } from "../shell/SheetStack";
 import { useState } from "preact/hooks";
 import { Action, Checks, Choice, count, Dialog, effort, id, PageButtons, Problem, query, ReadStatus, title,
   useAction, useGet, usePages, words, type Page, type SectionProps, type StudioClient } from "./controls";
-import { connectionName, connectionPath, isApp, type Connection, type ModelList } from "./ConnectionsSection";
+import { connectionName, connectionPath, type Connection, type ModelList } from "./ConnectionsSection";
 
 type Binding = { connectionId: string; modelId: string; effort: string };
 export type Agent = Partial<Binding> & {
@@ -78,6 +79,10 @@ function Models({ client, connection, first, select }: {
       select();
       pages.move(cursor);
     }} />
+    {(read.data.liveUnavailable || !read.data.models.length || model && !model.efforts.length) && <div class="row">
+      <p>Some model choices are unavailable. Check the connection and sign-in.</p>
+      <button type="button" onClick={() => { select(); set(""); read.refresh(); }}>Refresh models</button>
+    </div>}
     <Choice label="Model" value={model?.modelId ?? ""} options={[["", "Choose model"],
       ...read.data.models.map(m => [m.modelId, words(m.name, "Provider model")] as const)]}
       onChange={value => { choose(value); set(""); select(); }} />
@@ -129,15 +134,7 @@ function Edit({ client, rows, refresh, connections, close }: Props & { connectio
     }}>
       <Choice label="Connection" value={connectionId} onChange={value => { choose(value); select(undefined); mark(true); }}
         options={[["", "Choose a connection"], ...connections.map(c => [c.id,connectionName(c)] as const)]} />
-      {connection && (isApp(connection) ? <>
-        <p>Model and effort follow the local app. Story roles require passing all three isolation checks.</p>
-        {connection.modelId && connection.acpStatus === "approved" &&
-          <Action done="App model selected" perform={async () => {
-            const result = await client.write<{ modelId: string; effort: string }>(connectionPath(connection) + "/test",
-              { modelId: connection.modelId });
-            select({ connectionId, modelId: result.modelId, effort: result.effort });
-          }}>Test and use {title(connection.modelId, "app model")}</Action>}
-      </> : <Models key={connection.id} {...{ client, connection, first }} select={value => { select(value); mark(true); }} />)}
+      {connection && <Models key={connection.id} {...{ client, connection, first }} select={value => { select(value); mark(true); }} />}
       {single && <>
         <Checks label="Enabled" selected={enabled} change={toggle} />
         {(["limits","sampling"] as const).map(group => <fieldset>
@@ -196,6 +193,7 @@ export function AgentsProfilesSection({ client, story }: SectionProps) {
       <button onClick={() => select([])}>Clear selection</button>
     </div>}
     <div class="row"><h2>Role Roster</h2><small>Connection · Model · Effort</small></div>
+    <CapabilityCatalog client={client} story={story} />
     {[...groups].map(([group, members]) => <section class="sys-card stack" key={group}>
       <Checks label={group} selected={members.every(a => selected.includes(a.role))} change={v => toggle(members,v)} />
       {members.map(a => {

@@ -1,5 +1,6 @@
 // UX-SPEC §§4.2–4.3, 7.5. The editor never evaluates source. Bind only validated panels
 // and run every interactive preview as a trial, even when the view calls it a save.
+import type { BlueprintBundle, PackStudioBindings } from "../../blueprints";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import {
   HOST_SLOT_ALLOWED_AUDIENCES, validateViewSpec, type Action, type Args, type ViewSpecV2HostSlot, type ViewSpecV2Document,
@@ -246,9 +247,9 @@ export function MountedView(props: Common) {
 type Panels = Partial<Record<ViewSpecV2HostSlot, string>>;
 export function beginDraft(draft: BlueprintDraft) {
   const panels: Panels = {};
-  for (const view of draft.viewSpecs) panels[view.hostSlot] = JSON.stringify(view, null, 2);
+  for (const view of draft.viewSpecs) if (!view.partialAudienceStrip) panels[view.hostSlot] = JSON.stringify(view, null, 2);
   return { source: draft.source, semver: draft.semver, panels,
-    description: draft.description, proposal: draft.proposal, slot: draft.viewSpecs[0]?.hostSlot ?? hostSlots[0] };
+    description: draft.description, proposal: draft.proposal, slot: hostSlots.find(s => panels[s]) ?? hostSlots[0] };
 }
 type Editor = ReturnType<typeof beginDraft>;
 
@@ -331,7 +332,8 @@ export function BlueprintWorkbench(props: Common & {
   }), [source, semver, description, rule.blueprintId, checked]);
   const view = checked.viewSpecs.find(doc => doc.hostSlot === slot);
   const revision = useRevision(draft);
-  const ready = !checked.errors.length && !!source.trim() && !!semver.trim();
+  const bindings = useMemo(() => inspectBindings(draft), [source]);
+  const ready = !checked.errors.length && !!bindings.technical && !!semver.trim();
   function changePanel(text: string) {
     edit({ ...editor, panels: { ...panels, [slot]: text } });
   }
@@ -358,18 +360,146 @@ export function BlueprintWorkbench(props: Common & {
     <details><summary>Technical IDs</summary>
       <code>{rule.blueprintId} · {slot}</code>
     </details>
+    <BindingRows result={bindings} />
     <small>Checks run as you edit the rule logic or panel layout.</small>
     <div class="row" role="status">
       {checked.errors.length ? checked.errors.map(error => <span class="pill" data-tone="warn">{words(error, "Check the panel’s wording and actions.")}</span>)
-        : <span class="pill" data-tone="pos">{checked.viewSpecs.length ? "Panel checks passed" : "No panels defined"}</span>}
+        : <span class="pill" data-tone="pos">{checked.viewSpecs.length ? "Panel checks passed" : "No separate layouts"}</span>}
       {(!source.trim() || !semver.trim()) && <span class="pill" data-tone="warn">Enter the rule logic and version.</span>}
     </div>
     {ready && <Compile key={revision} {...props} rule={rule} draft={draft} review={result => onReview(draft, result)} />}
     {view ? <DraftPanel key={slot + revision} {...props} rule={rule} slot={slot} document={view} draft={draft} /> :
       panels[slot] === undefined && <div class="empty stack">
-        <p>No layout for {slots[slot]} yet. Choose an existing panel to try its layout here.</p>
+        <p>Named workspace panels are edited in Rule logic. You can also add a separate layout for {slots[slot]}.</p>
         <div class="row">{checked.viewSpecs.map(doc => <button onClick={() => changePanel(JSON.stringify({ ...doc, hostSlot: slot }, null, 2))}>
           Copy {slots[doc.hostSlot]}</button>)}</div>
       </div>}
+  </section>;
+}
+
+// UX §§14.1, 14.3. Preview declarations without importing the server SDK or executing a guest.
+// The ordinary Forge compile above remains authoritative for the full bundle.
+const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const text = (v: unknown): v is string => typeof v === "string" && !!v.trim();
+const readableName = (v: unknown, fallback = "") => text(v) ?
+  words(v.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_]+/g, " "), fallback) : fallback;
+const entityNames = { collective: "Organization", place: "Place", item: "Item", vehicle: "Vehicle", person: "Person" };
+function inspectBindings(draft: BlueprintDraft) {
+  const errors: string[] = [], rows: { area: string; label: string; detail: string }[] = [];
+  let bundle: BlueprintBundle;
+  try {
+    bundle = JSON.parse(draft.source);
+    if (!object(bundle)) throw Error();
+  } catch {
+    return { rows, errors: ["Check the quotes, commas and brackets in Rule logic."] };
+  }
+  const v54 = bundle.v54 === undefined ? draft.v54 : bundle.v54;
+  if (v54 !== undefined && !object(v54)) return { rows, errors: ["Enter the rule declarations as an object."] };
+  const declared = v54?.studioBindings === undefined ? draft.studioBindings : v54.studioBindings;
+  if (declared !== undefined && !object(declared)) return { rows, errors: ["Enter Studio bindings as an object."] };
+  const bindings: PackStudioBindings = declared ?? {};
+  const known: (keyof PackStudioBindings)[] = ["quickDockTile", "workspaceTitleOverride", "entityInspectorTargets",
+    "conservationSlotActions", "sceneHeaderSlots"];
+  if (Object.keys(bindings).some(k => !known.some(key => key === k)))
+    errors.push("Check the Studio binding names. One or more settings are unknown.");
+  const panels = Array.isArray(bundle.viewSpecs) ? bundle.viewSpecs.filter(object) : [];
+  const verbs = Array.isArray(bundle.verbs) ? bundle.verbs.filter(object) : [];
+  const tables = new Set(Array.isArray(bundle.tables) ? bundle.tables.filter(object).map(t => t.tableId) : []);
+  const extensions = [...panels.map(p => p.extendsWorkspace), bundle.extendsWorkspace]
+    .filter(ext => ext && ext.titleOverride !== undefined);
+  const priority = (ext: typeof extensions[number]) => ext && "priority" in ext && Number.isFinite(ext.priority) ? ext.priority! : 0;
+  const extension = extensions.sort((a, b) => priority(b) - priority(a))[0];
+  const override = bindings.workspaceTitleOverride === undefined && extension ?
+    { targetWorkspaceAppId: extension.target, title: extension.titleOverride ?? "",
+      priority: "priority" in extension ? extension.priority ?? 0 : 0 } : bindings.workspaceTitleOverride;
+  const tile = bindings.quickDockTile, scene = bindings.sceneHeaderSlots, artifacts = v54?.artifactArchetypeBindings;
+  const technical = { studioBindings: bindings, extensions, artifactArchetypeBindings: artifacts };
+  function check(area: string, item: unknown, required: string[], optional: string[] = []) {
+    if (!object(item) || required.some(k => !text(item[k])) || optional.some(k => item[k] !== undefined && !text(item[k]))) {
+      errors.push(area + " · Check the required names and references.");
+      return false;
+    }
+    return true;
+  }
+  function list<T>(area: string, items: readonly T[] | undefined, render: (item: T, area: string) => void) {
+    if (items === undefined) return;
+    if (!Array.isArray(items)) errors.push(area + " · Enter a list.");
+    else items.forEach((item, i) => render(item, area + " " + (i + 1)));
+  }
+  function table(area: string, id?: string) {
+    if (id && !tables.has(id)) errors.push(area + " · Choose a table declared by this rule.");
+  }
+  if (override !== undefined && check("Workspace title", override, ["targetWorkspaceAppId", "title"])) {
+    if (!Number.isFinite(override.priority)) errors.push("Workspace title · Enter a numeric priority.");
+    else rows.push({ area: "Workspace title", label: words(override.title, "Workspace"),
+      detail: readableName(override.targetWorkspaceAppId, "Target workspace") + " · Priority " + override.priority });
+  }
+  if (tile !== undefined && check("My World", tile, ["title"], ["workspaceAppId", "coreRoute", "summarySlot", "alertSlot"])) {
+    if (!Number.isFinite(tile.order)) errors.push("My World · Enter a numeric tile order.");
+    else {
+      const target = tile.workspaceAppId ?? bundle.workspaceAppId ?? draft.blueprintId;
+      rows.push({ area: "My World", label: words(override?.targetWorkspaceAppId === target ? override.title : tile.title, "Workspace"),
+        detail: ["Order " + tile.order, tile.summarySlot && "Summary · " + readableName(tile.summarySlot),
+          tile.alertSlot && "Alert · " + readableName(tile.alertSlot)].filter(Boolean).join(" · ") });
+    }
+  }
+  list("Entity inspector", bindings.entityInspectorTargets, (target, area) => {
+    if (!check(area, target, ["entityKind", "workspaceAppId", "targetSpecId"], ["label"])) return;
+    const panel = panels.find(p => p.specId === target.targetSpecId);
+    if (!Object.hasOwn(entityNames, target.entityKind)) errors.push(area + " · Choose an entity kind.");
+    else if (!panel || panel.workspaceAppId && panel.workspaceAppId !== target.workspaceAppId)
+      errors.push(area + " · Choose a panel in the target workspace.");
+    else if (target.priority !== undefined && !Number.isFinite(target.priority)) errors.push(area + " · Enter a numeric priority.");
+    else rows.push({ area: "Entity inspector", label: entityNames[target.entityKind],
+      detail: words(target.label ?? panel.title, "Workspace panel") + " · Priority " + (target.priority ?? 0) });
+  });
+  list("Belongings action", bindings.conservationSlotActions, (action, area) => {
+    if (!check(area, action, ["label", "verb"], ["slotKind", "argKey", "recordTableId", "icon"])) return;
+    const verb = verbs.find(v => v.name === action.verb);
+    table(area, action.recordTableId);
+    if (!verb) errors.push(area + " · Choose an action declared by this rule.");
+    else rows.push({ area: "Belongings", label: words(action.label, "Action"),
+      detail: readableName(action.slotKind, "All slots") + " · " + words(verb.title, "Rule action") });
+  });
+  if (scene !== undefined && !object(scene)) errors.push("Scene Strip · Enter the date and sky settings as an object.");
+  const date = scene?.storyDate, sky = scene?.weather;
+  if (date !== undefined && check("Story date", date, [], ["label", "timeLabel", "tableId", "projectorSlot"])) {
+    table("Story date", date.tableId);
+    rows.push({ area: "Scene Strip", label: words(date.label ?? "", "Date") + " · " + words(date.timeLabel ?? "", "Time"),
+      detail: readableName(date.projectorSlot, "Story date") });
+  }
+  if (sky !== undefined && check("Sky", sky, [], ["label", "projectorSlot"]))
+    rows.push({ area: "Scene Strip", label: words(sky.label ?? "", "Sky"), detail: readableName(sky.projectorSlot, "Conditions") });
+  list("Artifact delivery", artifacts, (binding, area) => {
+    if (!check(area, binding, ["deliveryMode"], ["fallbackTableId", "threadTableId"])) return;
+    if (!Array.isArray(binding.archetypes) || !binding.archetypes.length || !binding.archetypes.every(text))
+      errors.push(area + " · Choose at least one artifact type.");
+    else if (binding.deliveryMode === "message_copy_fallback" && !binding.fallbackTableId)
+      errors.push(area + " · Choose where message copies will be saved.");
+    else if (!["advisory_hook", "message_copy_fallback"].includes(binding.deliveryMode))
+      errors.push(area + " · Choose an advisory hook or a message copy.");
+    else {
+      table(area, binding.fallbackTableId);
+      table(area, binding.threadTableId);
+      rows.push({ area: "Artifacts", label: binding.archetypes.map(v => readableName(v, "Artifact")).join(", "),
+        detail: binding.deliveryMode === "advisory_hook" ? "Advisory hook" : "Message copy fallback" });
+    }
+  });
+  return { rows, errors, technical };
+}
+
+export function StudioBindingsPreview({ draft }: { draft: BlueprintDraft }) {
+  const result = useMemo(() => inspectBindings(draft), [draft.source, draft.v54, draft.studioBindings]);
+  return <BindingRows result={result} />;
+}
+function BindingRows({ result }: { result: ReturnType<typeof inspectBindings> }) {
+  return <section class="forge-paper stack" aria-label="Studio bindings">
+    <h3>Studio bindings</h3>
+    <div aria-live="polite">
+      {result.errors.map(error => <p data-tone="warn">{error}</p>)}
+      {!result.errors.length && <small>{result.rows.length ? "Studio binding checks passed." : "No Studio bindings declared."}</small>}
+    </div>
+    {result.rows.map(row => <div class="stack"><small>{row.area}</small><strong>{row.label}</strong><span>{row.detail}</span></div>)}
+    {result.technical && <details><summary>Technical IDs</summary><pre>{JSON.stringify(result.technical, null, 2)}</pre></details>}
   </section>;
 }

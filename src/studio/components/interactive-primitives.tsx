@@ -247,11 +247,9 @@ async function pickerPage(host:ViewHost<FormArgs>,field:PickerField,q:string,cur
   if (!field.blueprintTable) return page;
   const options=new Map<string,PickerRow>();
   for (const row of page.items) {
-    if (field.key==="modifierId" && field.blueprintTable==="d20:ability_profiles") {
+    if (field.key==="modifierId" && Array.isArray(row.data?.modifiers)) {
       if (host.povEntityId && row.entityId!==host.povEntityId) continue;
-      const modifiers=row.data?.modifiers;
-      if (!Array.isArray(modifiers)) continue;
-      for (const m of modifiers) {
+      for (const m of row.data.modifiers) {
         if (!m || typeof m.id!=="string" || !m.id.trim()) continue;
         const displayName=m.label ?? m.source ?? m.id;
         if (typeof displayName!=="string" || q && ![displayName,m.source].some(s=>
@@ -409,13 +407,36 @@ function Duration({field,value,set}:Input & {field:Extract<Field,{kind:"duration
     <select aria-label="Time unit" value={unit} onChange={e=>select(e.currentTarget.value as keyof typeof units)}>
       {Object.keys(units).map(u=><option value={u}>{u}</option>)}</select></div></fieldset>;
 }
+// A story clock is a wall clock. Keep browser edits local while a date segment
+// is incomplete and read complete values on the same UTC scale as the display.
+function StoryDate({field,value,set}:Input & {field:Extract<Field,{kind:"date_story"}>}) {
+  const [raw,edit]=useState(()=>{
+    if (typeof value!=="number") return String(value ?? "");
+    const date=new Date(value);
+    if (!Number.isFinite(date.getTime())) return "";
+    return date.toISOString().slice(0,field.includeTime ? 23 : 10).replace(/(T\d\d:\d\d):00\.000$/,"$1").replace(/\.000$/,"");
+  });
+  return <label>{field.label}<input type={field.includeTime ? "datetime-local" : "date"}
+    required={field.required} step="any" value={raw} onInput={e=>{
+      const input=e.currentTarget,source=input.value;
+      edit(source);
+      if (!source) {
+        if (!input.validity.badInput) set(undefined);
+        return;
+      }
+      if (field.format!=="clock_ms") return set(source);
+      const parsed=Number.isFinite(input.valueAsNumber) ? input.valueAsNumber :
+        Date.parse(source+(field.includeTime ? "Z" : "T00:00:00Z"));
+      if (Number.isFinite(parsed)) set(parsed);
+    }}/></label>;
+}
 function InputField({ field, value, set }: Input) {
   switch (field.kind) {
     case "currency": case "percent_bps": return <HumanAmount {...{field,value,set}}/>;
     case "duration": return <Duration {...{field,value,set}}/>;
-    case "date_story": return field.format==="story" ? <label>{field.label}<input required={field.required} value={String(value ?? "")} onInput={e=>set(e.currentTarget.value)}/></label> : <label>{field.label}<input required={field.required} type={field.includeTime?"datetime-local":"date"}
-      value={typeof value==="number"?new Date(value).toISOString().slice(0,field.includeTime?16:10):String(value ?? "")}
-      onInput={e=>set(!e.currentTarget.value?undefined:field.format==="clock_ms"?e.currentTarget.valueAsNumber:e.currentTarget.value)}/></label>;
+    case "date_story": return field.format==="story" ?
+      <label>{field.label}<input required={field.required} value={String(value ?? "")} onInput={e=>set(e.currentTarget.value)}/></label> :
+      <StoryDate {...{field,value,set}}/>;
     case "entity":
     case "entity_query": return <EntityQueryPicker field={field} value={value} set={set} />;
     case "amount": return <AmountInput field={field} value={value} set={set} />;

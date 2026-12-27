@@ -1,4 +1,5 @@
 // UX §§5.1–5.4 and API §§3–5. Scope each read and write to the active reader.
+import { projected, useQuickDock } from "./MyWorldQuickDock";
 import { createContext } from "preact";
 import { useContext, useState } from "preact/hooks";
 import { Dialog, type WorkspacePage } from "../components";
@@ -15,7 +16,7 @@ type Inspection={displayName:string;realityId:string;location?:{entityId:string;
 export function folioPath(at:number,seatId?:string) {
   return "/viewspecs/play.pov.folio?asOfStateSeq="+at+(seatId ? "&entityId="+encode(seatId) : "");
 }
-export function useSceneInfo(client:Client,at?:number,seatId?:string,placeId?:string) {
+export function useSceneInfo(client:Client,at?:number,seatId?:string,placeId?:string,historical=false) {
   const inspect=(id:string,signal:AbortSignal)=>client.get<Inspection>(
     "/entities/"+encode(id)+"/quick-inspector?asOfStateSeq="+at,signal);
   const person=useRead(async signal=>at!=null && seatId ? inspect(seatId,signal) : undefined,[client,seatId,at]);
@@ -25,17 +26,23 @@ export function useSceneInfo(client:Client,at?:number,seatId?:string,placeId?:st
   },[client,seatId,at,placeId,person.data,person.error]);
   const panels=useRead(async signal=>at==null ? undefined :
     client.get<KeysetPageReply<FolioView>>(folioPath(at,seatId),signal),[client,seatId,at]);
-  function entry(blueprint:string,label:string) {
-    for (const view of panels.data?.items ?? []) if (view.blueprintId===blueprint) {
-      for (const node of view.viewSpec.nodes) if (node.type==="KeyValueList") {
-        const value=node.entries.find(e=>e.label===label)?.value;
-        if (typeof value==="string") return value;
-      }
-    }
+  // Quick-Dock is live-only. Never show today's conditions over a historical cut.
+  const dock=useQuickDock(client,historical ? undefined : at);
+  const data=dock.data,slots=data?.sceneHeaderSlots;
+  const calendar=slots?.storyDate,sky=slots?.weather;
+  const date=data && calendar && (projected(data,calendar.projectorSlot) || data.storyDate);
+  const climate=data && sky && (projected(data,sky.projectorSlot) || data.weather);
+  const label=(name:string|undefined,value:string)=>[words(name ?? "",""),value].filter(Boolean).join(" ");
+  // A calendar projector can include local time and season in the same value.
+  const parts=date?.split(" · ").filter(Boolean) ?? [];
+  let clock=parts.findIndex(part=>/\d{1,2}:\d{2}/.test(part));
+  if (calendar && data && clock<0 && calendar.timeLabel && Number.isFinite(data.clockEpochMs)) {
+    clock=parts.length;
+    parts.push(new Date(data.clockEpochMs).toLocaleTimeString(undefined,{timeZone:"UTC",hour:"numeric",minute:"2-digit"}));
   }
-  const date=entry("calendar-culture","Local date");
-  return {person,site,panels,place:person.data?.location?.displayName ?? site.data?.displayName,
-    storyDate:date && [date,entry("calendar-culture","Time")].filter(Boolean).join(" · "),weather:entry("weather","Sky")};
+  const storyDate=parts.map((part,i)=>label(i===clock ? calendar?.timeLabel : i===0 ? calendar?.label : undefined,part)).join(" · ");
+  return {person,site,panels,dock,place:person.data?.location?.displayName ?? site.data?.displayName ?? data?.location,
+    storyDate,weather:climate && label(sky?.label,climate)};
 }
 export type SceneInfo=ReturnType<typeof useSceneInfo>;
 export function SceneStrip(p:{client:Client;info?:SceneInfo;place?:string;date?:string;weather?:string;
@@ -53,6 +60,7 @@ export function SceneStrip(p:{client:Client;info?:SceneInfo;place?:string;date?:
     </button>
     {info && <Dialog title="Scene Info & Jump" close={()=>show(false)}>
       <h3>{label}</h3>{p.info?.site.error && <ReadStatus label="Location" {...p.info.site}/>}
+      {p.info?.dock.error && <ReadStatus label="Scene conditions" {...p.info.dock}/>}
       {p.info?.panels.error && <ReadStatus label="Scene details" {...p.info.panels}/>}
       <form class="row" onSubmit={e=>{e.preventDefault();p.jump(Number(new FormData(e.currentTarget).get("turn")));show(false);}}>
         <input aria-label="Jump to turn" type="number" name="turn" required min={1} max={p.latest} placeholder="Turn"/>

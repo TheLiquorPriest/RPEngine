@@ -82,9 +82,8 @@ function CastPicker({ client, head, selected, choose, trusted, optional }: {
     return client.get<Page<Target>>("/cast?" + params, signal);
   }, [client, head, trusted, query, pages.cursor], query ? 180 : 0);
   const choices = new Map<string,Target>();
-  if (selected) choices.set(selected.entityId, selected);
-  for (const actor of read.data?.items ?? []) {
-    if (!trusted || actor.seatTier === "principal" && actor.castLineTrusted) choices.set(actor.entityId, actor);
+  for (const actor of [...selected ? [selected] : [], ...read.data?.items ?? []]) {
+    if (!trusted || (actor.seatTier === "principal" || actor.seatTier === "supporting") && actor.castLineTrusted === true) choices.set(actor.entityId, actor);
   }
   return <div class="stack">
     <input type="search" aria-label="Search cast" placeholder="Find a character" value={query}
@@ -95,7 +94,7 @@ function CastPicker({ client, head, selected, choose, trusted, optional }: {
       {[...choices.values()].map(person => <option key={person.entityId} value={person.entityId}>
         {words(person.canonicalName, "Character")}</option>)}
     </select></label>
-    {read.data && !choices.size && <small>No matching {trusted ? "trusted principal " : ""}characters on this page.</small>}
+    {read.data && !choices.size && <small>No matching {trusted ? "trusted speakers" : "characters"} on this page.</small>}
     {!read.data && <ReadStatus label="Cast" {...read}/>}
     <PageButtons {...pages} next={read.data?.nextCursor ?? null}/>
   </div>;

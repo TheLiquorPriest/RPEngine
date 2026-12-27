@@ -156,11 +156,26 @@
 .receipt-toast p { flex-basis: 100%; margin: 0; }
 .receipt-toast span { flex: 1; }
 .receipt-toast span::before { content: "✓ "; color: var(--tone-pos); }
+/* UX §§14.1, 14.5. Keep the action edge stable. Long names give up
+   space first, while the clock state and disclosure arrow remain legible. */
+.shell-reality { display:flex; align-items:center; gap:4px; min-width:44px; }
+.shell-place .shell-reality { display:contents; }
+.studio.shell .shell-place .shell-reality button { display:flex; min-width:44px; }
+.shell-reality button span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.shell-reality .pill { flex:none; white-space:nowrap; font-size:12px; color:var(--tone-info); }
+.shell-utilities .shell-reality { flex-wrap:wrap; justify-content:center; }
+.shell-utilities .shell-reality button { max-width:100%; }
+.shell .my-world { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.shell .my-world[data-scroll] { max-height:min(48dvh,28rem); overflow-y:auto; overscroll-behavior:contain; }
+.shell .my-world a > * { max-width:100%; overflow-wrap:anywhere; }
+.shell .assistant-change .sys-comparison p { white-space:pre-wrap; overflow-wrap:anywhere; }
 @media (max-width: 1399px) {
-  .shell-end button span { display: none; }
+  .shell-bar:has(.shell-reality) :is(kbd,.shell-phase) { display:none; }
+  .shell-end > button span { display: none; }
 }
 @media (max-width: 1179px) {
   .shell-transport span { display:none; }
+  .shell-bar:has(.shell-reality) :is(button,a) { padding-inline:5px; }
 }
 @media (min-width: 1024px) {
   .shell.docked .shell-content { margin-inline-end: min(38vw,420px); }
@@ -193,12 +208,17 @@
   .world-frame { padding-block: 8px; }
   .world-frame.selected { display: block; }
   .studio.shell .shell-bar .shell-place button { display: none; }
-  .shell-end > button[aria-label="Step Into Seat"] { display: none; }
+  .shell-bar .shell-actions button[aria-label="Assistant"] { width:44px; height:44px; padding:0; }
+  .shell-bar .shell-actions button span, .shell-end > button[aria-label="Step Into Seat"] { display: none; }
   .shell dialog.drawer { inset: auto 0 var(--kb-inset,0px); margin: 0; width: 100%; height: auto; max-width: none;
     max-height: min(90dvh,var(--vvh,90dvh)); border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
   .shell .assistant-drawer dialog.drawer { height: min(90dvh,var(--vvh,90dvh)); }
   .shell dialog.modal { margin-block: auto; bottom: var(--kb-inset,0px); }
   .shell dialog[data-sheet-covered]::backdrop { background: transparent; }
+}
+@media (max-width: 420px) {
+  .shell-bar .shell-end { gap:0; }
+  .shell-bar .shell-end:has(.shell-lift) > button:first-child { display:none; }
 }
 @media (max-width: 767px) {
   .studio.shell { --bar-height: 48px; }
@@ -209,7 +229,6 @@
   .shell-tabs [aria-current] { box-shadow: inset 0 3px var(--accent); }
   .shell-place { flex: 1; gap: 0; }
   .shell-place a { max-width: 100%; }
-  .shell .shell-actions > button { display: none; }
   .shell .shell-actions a:not([aria-label]) { font-size: 13px; }
   .shell .shell-actions:empty { display: none; }
   .shell-bar .shell-menu span { display: none; }

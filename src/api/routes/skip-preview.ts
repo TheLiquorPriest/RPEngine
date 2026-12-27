@@ -49,6 +49,10 @@ export const skipPreviewRoutes:Route[]=[
       const cut=await lockedCut(tx,{...ref(c),realityId:h.r,expectedHeadSeq:h.n,actorSeat:"Clerk",signal:c.signal});
       return previewTimeSkip(tx,cut,h.clock,target,{signal:c.signal,executor:blueprintGuestExecutor(c.supervisor,c.signal)});
     });
-    return {...visiblePreview(c,result),paused:h.rate===0,dryRun:true};
+    // The preview measures story time. Turn intake takes elapsed time before the reality scales it.
+    const advanceMs=h.rate>0 ? Math.round((result.throughClockMs-result.startClockMs)/h.rate) : 0;
+    if (!Number.isSafeInteger(advanceMs)) invalid("Choose a shorter span or adjust the clock rate.");
+    return {...visiblePreview(c,result),advanceMs,paused:h.rate===0,dryRun:true,
+      ...isShowrunner(c.viewer) && {clockRateRatio:h.rate}};
   },"main"),
 ];

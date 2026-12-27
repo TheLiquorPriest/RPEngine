@@ -16,6 +16,7 @@ import { recordChange, storyClient } from "./storyClient";
 import { useMode } from "../tokens";
 import { TransitionContext, useTransitionGuard, useUnsavedChanges, useMedia, useViewport, useTabCentering } from "./SheetStack";
 import { ReceiptPortal, Receipts, useReceipts } from "./ReceiptPortal";
+import { useRealities } from "./RealityDrawer";
 import { WorldRail, worldRoute } from "./WorldRail";
 import { Panel, requests, useVeil, forgetVeil, ShowrunnerGateContext } from "./lens";
 import { SculptingChat, WorkshopPosture } from "../workshop";
@@ -42,7 +43,7 @@ const navigate=(hash:string)=>{
 const http=studioRequests("");
 interface Session { sessionId:string;principalKind:"owner"|"seat_player";worldId?:string;branchId?:string;seatId?:string;csrfToken:string }
 type Seat={id:string;name:string};
-type Modal="confirm"|"peek"|"search"|"find"|"keys"|"more"|"seats"|"branches";
+type Modal="confirm"|"peek"|"search"|"find"|"keys"|"more"|"seats"|"branches"|"realities";
 type WindowPage=ChroniclePage & Pick<LiveStory,"thinking"|"recovery"> & {viewerSeatId?:string;rphSessionId?:string;scene?:CampfireScene & Pick<LiveStory,"thinking"|"recovery">};
 function parts(hash:string) {
   try {return hash.slice(2).split("?")[0].split("/").map(decodeURIComponent);}
@@ -545,7 +546,8 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
   const pov=useMemo(()=>veilOpen && scope.seatId ? storyClient({...scope,veilOpen:false},turn,!!readOnly,receipts.show,live.refresh) :
     reading,[reading,scope.seatId]);
   const sceneInfo=useSceneInfo(pov,showPlay && (scope.seatId || veilOpen && !solo) ? at : undefined,
-    scope.seatId,turn==null ? latest?.beats.findLast(b=>b.placeId)?.placeId ?? undefined : undefined);
+    scope.seatId,turn==null ? latest?.beats.findLast(b=>b.placeId)?.placeId ?? undefined : undefined,turn!=null);
+  const realities=useRealities(reading,turn==null && home ? page?.headSeq : undefined,veilOpen && !readOnly,()=>guard(()=>dialog("realities")));
   const switchingPov=useAction();
   function selectPov(id:string) {
     if (restricted || readOnly || at==null || switchingPov.busy) return;
@@ -626,7 +628,6 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
       postureMode={world.data?.defaultPostureMode} asOfTurnSeq={turn} jumpFrom={jumped.from} jumpTurnSeq={jump}
       assistantOpen={showDock} onCloseAssistant={()=>toggle(false)} onOpenAssistant={()=>toggle(true)}
       assistant={companion} sceneInfo={sceneInfo}
-      place={sceneInfo.place} storyDate={sceneInfo.storyDate} weather={sceneInfo.weather}
       createCharacter={solo && !restricted && !readOnly && !scope.seatId && (!veilOpen || !!autoPov.data) ? createCharacter : undefined}
       mode={mode} client={reading} povClient={pov} surfaceVoice={world.data?.surfaceVoice}
       personas={personas} whispers={whispers} onWhisper={showPlay && scope.seatId && !readOnly ? whisper : undefined}
@@ -647,7 +648,7 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
     <header class="shell-bar">
       <div class="shell-place">
         {restricted ? <strong>{name}</strong> : <a title={name} href="#/worlds">{name} ▾</a>}
-        {branch}
+        {branch}{desktop && realities.button}
       </div>
       {home && <nav aria-label="Postures" class="shell-tabs">
         {postures.filter(tab=>!restricted || tab==="Play" || tab==="World").map(tab=>
@@ -709,6 +710,7 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
       </ReadOnlyStory.Provider>
       {showDock && !embedded && pageReady && companion}
     </Receipts.Provider>
+    {modal==="realities" && home && turn==null && realities.drawer(close,()=>go(home+"/play"),!restricted)}
     {!restricted && <>
       {ready && !veilOpen && (needsPeek || modal==="peek" || modal==="confirm") &&
         <Dialog title="Switch to Showrunner?" close={keepDown}>
@@ -736,7 +738,7 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
           <PageButtons {...castPages} next={cast.data.nextCursor}/>
         </>}
       </Dialog>}
-      {modal==="branches" && <Dialog title="Choose a branch" close={close}>
+      {modal==="branches" && <Dialog title="Choose a branch" close={close}>{realities.manage}
         {!branches.data ? <Panel {...branches} home={home}/> :
           <div class="stack">{branches.data.items.filter(b=>["live","rehearsal"].includes(b.disposition)).map(b=>
             <button onClick={()=>go("#/w/"+enc(worldId)+"/b/"+enc(b.branchId.replace(worldId+":",""))+"/play")}>{b.label}</button>)}
@@ -749,10 +751,9 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
       const link=e.target instanceof Element && e.target.closest("a");
       if (link && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {e.preventDefault();go(link.hash);}
     }}>
-      {actions}
-      {search}
-      {lens}
+      {actions}{search}{lens}
       {home && !restricted && <button onClick={()=>dialog("branches")}>Branches · {label}</button>}
+      {realities.button || realities.manage}
       {home && !restricted && <a href={home+"/system/reading"}>Reading Comfort</a>}
       <button onClick={()=>dialog("keys")}>Keyboard shortcuts</button>
       <button onClick={signout}>Sign out</button>

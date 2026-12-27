@@ -12,7 +12,9 @@ import { explain, StudioError, words } from "../workshop/http";
 import { ReadStatus, useAction, useRead } from "../workshop/state";
 import { mintClientOpId, type WaitingDecisionItem, type ResolveDecisionReply } from "../live-store";
 import { ChronicleCanvas, type CastColorTarget, type SentInput, compileDisplayStyles, type DisplayStyle } from "./ChronicleCanvas";
+import { SkipPreviewDialog } from "./SkipPreviewDialog";
 import { FiveChannelComposer } from "./FiveChannelComposer";
+import { QuickDockRead } from "./MyWorldQuickDock";
 import { PovFolioDrawer } from "./PovFolioDrawer";
 import { ReadingComfort, readComfort, type Settings, type Snippet } from "./ReadingComfort";
 import { RecoveryCard, useDesktop, type ActionHost } from "./TurnActions";
@@ -234,7 +236,7 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
   const expectedHeadSeq = Math.max(page?.headSeq ?? 0, live?.headSeq ?? 0, store?.headStateSeq ?? 0);
   const at=props.asOfStateSeq ?? head;
   const localInfo=useSceneInfo(pov,props.sceneInfo || !active || !page ? undefined : at,seatId,
-    page?.items.at(-1)?.beats.findLast(b=>b.placeId)?.placeId ?? undefined);
+    page?.items.at(-1)?.beats.findLast(b=>b.placeId)?.placeId ?? undefined,props.asOfTurnSeq!=null);
   const info=props.sceneInfo ?? localInfo;
   const [folio, open] = useState(false);
   useLayoutEffect(()=>{if (!active && !wide) open(false);},[active,wide]);
@@ -404,6 +406,16 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
     if (owner) await client.settings.write("/settings/values", { scope: "global", values }, undefined, "PUT");
     override(old => ({ ...old, ...values }));
   }
+  const [skip,preview]=useState<{head:number;draft:string;seat?:string;resolve(ms?:number):void}>();
+  const finishPreview=(ms?:number)=>{skip?.resolve(ms);preview(undefined);};
+  useLayoutEffect(()=>{
+    if (skip && (!active || readOnly || work.current || decision || pinned || seatId!==skip.seat ||
+        expectedHeadSeq!==skip.head || skip.draft!==draft || drafts.other)) {
+      finishPreview();
+      announce("The scene or draft changed. Preview your skip again.");
+    }
+  },[skip,active,readOnly,work.current,decision,pinned,seatId,expectedHeadSeq,draft,drafts.other]);
+  useLayoutEffect(()=>()=>skip?.resolve(),[skip]);
   async function send(input: TurnInput, author: AuthorChannels, accepted: () => void) {
     sendingTurn(true);
     try {
@@ -416,14 +428,20 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
         announce("Move ready for this round.");
         return accepted();
       }
+      let advanceMs:number|undefined;
+      if (input.workflowOverride==="skip") {
+        advanceMs=await new Promise<number|undefined>(resolve=>preview({head:expectedHeadSeq,draft,seat:seatId,resolve}));
+        if (advanceMs==null) return;
+      }
       await work.submit({ path: "/turns/send", turnSeq: latest + 1, rawInput: input.rawInput,
         accepted(receipt) {
           rememberHold(input.holdAtOutline ? receipt.takeId : undefined);
           echo({turnSeq:receipt.turnSeq,takeId:receipt.takeId,author,direct:!!input.directPassThroughSeatId});
           accepted();
         },
-        workflowLabel: input.oocMode === "pure_ruling" ? "Answering ruling" : input.workflowOverride === "line" ? "Direct line" : "Writing scene",
-        body: { ...input, expectedHeadSeq, sceneFocalizerActorId: veilOpen && focalizer || undefined } });
+        workflowLabel: input.oocMode === "pure_ruling" ? "Answering ruling" :
+          input.workflowOverride === "line" ? "Direct line" : input.workflowOverride === "skip" ? "Advancing time" : "Writing scene",
+        body: { ...input, advanceMs, expectedHeadSeq, sceneFocalizerActorId: veilOpen && focalizer || undefined } });
     } finally {
       sendingTurn(false);
     }
@@ -469,11 +487,11 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
   }
   const closeDock=()=>{props.onCloseAssistant?.();open(false);};
   const showFolio=()=>{props.onCloseAssistant?.();briefing(false);open(true);};
-  const folioBody=<PovFolioDrawer visible={active && folio && !assistant} workspace={worldLink} {...{ worldId,branchId,seatId,owner,book,focalizer,focus,readOnly,info,veilOpen }}
+  const folioBody=<QuickDockRead.Provider value={info.dock}><PovFolioDrawer visible={active && folio && !assistant} workspace={worldLink} {...{ worldId,branchId,seatId,owner,book,focalizer,focus,readOnly,info,veilOpen }}
     povStatus={props.povStatus} head={at} embedded={wide} outline={scene?.draft?.outline} client={pov} openClient={client}
     personas={props.personas ?? []} createCharacter={owner ? props.createCharacter : undefined}
     onOpenReceipt={props.onOpenReceipt} onSeatChange={readOnly ? undefined : props.onSeatChange} whispers={props.whispers}
-    close={closeDock} onOpenWiki={id=>world("wiki"+(id?"/"+encode(id):""),"folio")} changed={refresh} showReceipt={offer}/>;
+    close={closeDock} onOpenWiki={id=>world("wiki"+(id?"/"+encode(id):""),"folio")} changed={refresh} showReceipt={offer}/></QuickDockRead.Provider>;
   return <section class="play" aria-label="Play" data-voice={voice} data-mode={mode} hidden={!active}>
     {!portal && <ReceiptPortal {...local}/>}
     <div class="play-reader" ref={reader}>
@@ -554,6 +572,8 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
             <ChangesTray {...{client,head}} changed={refresh}/>
           </div>}
       </div>
+      {skip && active && !readOnly && <SkipPreviewDialog client={client} head={skip.head} realityId={page?.realityId}
+        open={veilOpen} finish={finishPreview}/>}
       {!readOnly && <FiveChannelComposer {...{book,stageMove,client,head,drafts,hold,setHold,delegated}} tools={active && page && <>
         {vtt && !stageMove && <TableChip round={table.data} {...{client,seatId,draft}} owner={veilOpen}
           people={props.personas ?? []} refresh={table.refresh}/>}

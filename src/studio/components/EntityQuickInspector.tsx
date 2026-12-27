@@ -1,5 +1,6 @@
 // UX §4.1 and API §4. Preserve the underlying workspace and its exact viewing cut.
-import { useContext, useEffect, useState } from "preact/hooks";
+import { useContext } from "preact/hooks";
+import { useRead } from "../workshop/state";
 import type { FormArgs } from "../../blueprints/viewspec";
 import { PinToCaseboard } from "../graphs/PinToCaseboard";
 import { createHttpPlayClient } from "../play/client";
@@ -22,23 +23,27 @@ interface Detail {
   ownership:Relation[];
   roles:Relation[];
   perceivedStance?:{claimFacet:string;claimMd:string;stance?:string}[];
+  inspectorTarget?:{blueprintId:string;workspaceAppId:string;targetSpecId:string;label?:string};
   facets:Record<string,Facet[]>;
 }
 function label(value:string) {
   return words(value.replace(/_/g," ").replace(/([a-z])([A-Z])/g,"$1 $2").replace(/^./,c=>c.toUpperCase()),"Details");
 }
-function fullRecord(host:ViewHost<FormArgs>,entityId:string,kind:string) {
+function fullRecord(host:ViewHost<FormArgs>,entityId:string,{kind,inspectorTarget:target}:Detail) {
   const match=location.hash.match(/^(#\/w\/[^/?#]+\/b\/[^/?#]+)/);
   const root=host.worldId && host.branchId ?
     "#/w/"+encodeURIComponent(host.worldId)+"/b/"+encodeURIComponent(host.branchId) : match?.[1];
   if (!root) return;
-  // Same entity destinations as World search. System routes take record
-  // keys, which need not be the same as the underlying entity IDs.
   const area=kind==="person" ? "cast" : kind==="place" ? "map" : "belongings";
-  const destination=kind==="collective" ? "systems/collectives-governance/governance" : area+"/"+encodeURIComponent(entityId);
+  const destination=target ? ["systems",target.blueprintId,target.targetSpecId].map(encodeURIComponent).join("/") :
+    area+"/"+encodeURIComponent(entityId);
   const params=new URLSearchParams(location.hash.split("?")[1]);
   const query=new URLSearchParams();
   for (const key of ["asOfTurnSeq","realityId","seatId"]) if (params.has(key)) query.set(key,params.get(key)!);
+  if (target) {
+    query.set("entityId",entityId);
+    query.set("workspaceAppId",target.workspaceAppId);
+  }
   if (host.realityId) query.set("realityId",host.realityId);
   return root+"/world/"+destination+(query.size ? "?"+query : "");
 }
@@ -46,19 +51,14 @@ export function EntityQuickInspector({host,entityId,close,asOfStateSeq=host.asOf
   host:ViewHost<FormArgs>;entityId:string;close():void;asOfStateSeq?:number;
 }) {
   const scope=useContext(View);
-  const [attempt,retry]=useState(0),[data,show]=useState<Detail>(),[error,fail]=useState<unknown>();
-  useEffect(()=>{
-    const controller=new AbortController();
-    show(undefined);fail(undefined);
-    void readPage<Detail>({...host,asOfStateSeq},"/entities/"+encodeURIComponent(entityId)+"/quick-inspector",
-      new URLSearchParams(),controller.signal).then(show,e=>{if (!controller.signal.aborted) fail(e);});
-    return ()=>controller.abort();
-  },[entityId,attempt,asOfStateSeq,host.worldId,host.branchId,host.veil,host.seatId,host.realityId]);
-  const href=data && fullRecord(host,entityId,data.kind);
+  const {data,error,refresh}=useRead(signal=>readPage<Detail>({...host,asOfStateSeq},
+    "/entities/"+encodeURIComponent(entityId)+"/quick-inspector",new URLSearchParams(),signal),
+    [entityId,asOfStateSeq,host.worldId,host.branchId,host.veil,host.seatId,host.realityId]);
+  const href=data && fullRecord(host,entityId,data);
   return <Dialog drawer title={words(data?.displayName ?? "","") || "Details"} close={close}>
     <div class="stack fields">{error ?
       <div role="alert">{error instanceof PermissionRequired ? "You don’t have access to these details." : "Couldn’t load these details."}
-        <button onClick={()=>retry(attempt+1)}>Retry</button></div> :
+        <button onClick={refresh}>Retry</button></div> :
       !data ? <p role="status">Loading…</p> : <>
         <dl class="facts">
           <div><dt>Kind</dt><dd>{label(data.kind)}</dd></div>
@@ -74,7 +74,7 @@ export function EntityQuickInspector({host,entityId,close,asOfStateSeq=host.asOf
           <PinToCaseboard source={{sourceKind:"entity",sourceRef:entityId,title:data.displayName}}
             client={createHttpPlayClient({worldId:host.worldId,branchId:host.branchId,seatId:host.seatId,
               principalKind:host.veil==="open"?"owner":"seat_player",veilOpen:host.veil==="open"})}/>}
-        {href ? <a class="full-record" href={href} onClick={close}>Open Full Record ↗</a> :
+        {href ? <a class="full-record" href={href} onClick={close}>{words(data.inspectorTarget?.label ?? "","Open Full Record")} ↗</a> :
           <button onClick={()=>{close();host.openEntity(entityId);}}>Open Full Record ↗</button>}
         {Object.values(data.facets).flat().map(f=><section class="stack">
           <h4>{words(f.title,"Details")}</h4>

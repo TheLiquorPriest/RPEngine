@@ -1,5 +1,6 @@
 // UX §§9.6, 13.8–9, API §§12.2, 13.3 and CORE §15.6. Separate server consent from scoped client grants.
 import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
+import { CapabilityCatalog, ChangeComparison, type ChangeDiff } from "./CapabilityCatalog";
 import { SectionTabs } from "../shell/SectionTabs";
 import { collectionPage, type CollectionPage } from "../workshop/http";
 import { Action, Choice, Dialog, EntityPicker, id, PageButtons, Problem, query, ReadStatus, stamp, StoryPicker,
@@ -16,7 +17,7 @@ type Grant = McpGrant;
 type Server = { name: string; target: string; transport: string; approved: boolean; fingerprint: string; toolCount: number };
 type Request = {
   requestId: string; sourceLabel: string; wordedPreview: string; worldId: string; branchId: string; branchLabel?: string;
-  beforeAfterDiff?: { field: string; fieldLabel?: string; label?: string; before: unknown; after: unknown }[];
+  beforeAfterDiff?: ChangeDiff[];
 };
 const policies = [
   ["read_only", "Read Only"], ["draft_only", "Draft Preview Only"],
@@ -408,17 +409,6 @@ function Pair({ client, story, close, refresh, rows, error }: SectionProps & {
   </Dialog>;
 }
 
-function fieldName(key: string, label?: string) {
-  return title(label || key?.replace(/([a-z0-9])([A-Z])/g, "$1 $2"), "Change");
-}
-
-function value(v: unknown): string {
-  if (v == null) return "None";
-  if (Array.isArray(v)) return v.map(value).join(" · ");
-  if (typeof v === "object") return Object.entries(v).map(([key, item]) => fieldName(key) + " · " + value(item)).join("\n");
-  return words(String(v), "See technical details");
-}
-
 type ChangeReceipt = {
   requestId: string; receiptId?: string; wordedSummary?: string;
   undo?: { path: string; method: string; body: Record<string, unknown> };
@@ -462,11 +452,7 @@ function Review({ row, checked, toggle, conflict, disabled, decide, working, err
   const description = useId();
   // A checkbox change shouldn't reformat the whole page of long guidance diffs.
   const comparison = useMemo(() => diffs?.length ? <>
-    {diffs.map(d => <div class="stack">
-      <strong>{d.label && d.fieldLabel && d.label !== d.fieldLabel && words(d.label, "Record") + " · "}
-        {fieldName(d.field, d.fieldLabel || d.label)}</strong>
-      <div class="sys-comparison"><p>Before · {value(d.before)}</p><p>After · {value(d.after === row.wordedPreview ? preview : d.after)}</p></div>
-    </div>)}
+    <ChangeComparison diffs={diffs} original={row.wordedPreview} preview={preview} />
     <details><summary>Technical IDs</summary><pre>{JSON.stringify(diffs, null, 2)}</pre></details>
   </> : <p>The change preview is unavailable. Ask the client for a new request.</p>, [diffs, preview, row.wordedPreview]);
   return <article class="sys-line stack mcp-request">
@@ -627,6 +613,7 @@ export function IntegrationsMcpSection(props: SectionProps) {
   const approved = clients.data && collectionPage(clients.data);
   return <>
     <PendingRequests client={client} />
+    <CapabilityCatalog {...props} />
     <section class="sys-card stack">
       <h2>Connected External Harnesses</h2>
       <div class="row"><button class="primary" onClick={() => { grantsPage.reset(); show(true); }}>Pair a client · /mcp</button></div>

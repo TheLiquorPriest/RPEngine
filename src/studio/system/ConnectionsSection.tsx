@@ -1,5 +1,6 @@
 // UX §§9.10, 12.1, API §11.8 and CONTRACT §4. Keep provider secrets write-only and let Pi describe each model.
 import { useEffect, useState } from "preact/hooks";
+import { AcpPanel } from "./AcpPanel";
 import { SignInRequired, StudioError } from "../workshop/http";
 import { Action, branch, Choice, StoryPicker, count, Dialog, effort, id, PageButtons, Problem, query, ReadStatus, stamp, title, useAction, useGet, usePages,
   words, type SectionProps, type StudioClient } from "./controls";
@@ -14,7 +15,7 @@ type Report = { checkedAt: number; cases: { id: number; label: string; reason?: 
 export type Connection = {
   id: string; kind: Kind; label: string; provider: string; modelId?: string; baseUrl?: string; binaryPath?: string;
   fallbackConnectionId?: string; replyFormat: string; audioMode: string; pricing?: Prices; prices?: Record<string, Prices>;
-  acpStatus?: string; acpProbe?: Report; fingerprint?: string;
+  maxConcurrentAcpPrompts?: number; acpStatus?: string; acpProbe?: Report; fingerprint?: string;
 };
 export type Model = {
   modelId: string; name: string; efforts: string[]; source: "catalog" | "provider" | "override"; pricing: Prices;
@@ -115,7 +116,7 @@ function Edit({ client, item, app, close, refresh }: SectionProps & {
           <label>Session token<input type="password" name="env.AWS_SESSION_TOKEN" autoComplete="off" /></label>
         </>}
         {app && <label>Local application path (optional)<input name="binaryPath" defaultValue={item?.binaryPath} /></label>}
-        <small>{app ? "Choose the model in Antigravity, then test this connection to see the active model." :
+        <small>{app ? "Save, approve this app on the server and sign in to discover models." :
           "Save this connection, then choose a model in Model discovery."}</small>
       </fieldset>
       <button class="primary" type="submit" disabled={action.busy}>Save connection</button>
@@ -152,6 +153,10 @@ function Discovery({ client, item, refresh }: CardProps) {
         {model.limits.supportsVideo && <span class="pill">Video</span>}
       </div>
       <p>Effort · {model.efforts.map(effort).join(" · ") || "Unavailable"}</p>
+      {isApp(item) ? <Action primary disabled={model.modelId === item.modelId} perform={async () => {
+        await client.write(connectionPath(item), { modelId: model.modelId }, undefined, "PATCH");
+        refresh();
+      }}>{model.modelId === item.modelId ? "Default model" : "Use as default model"}</Action> :
       <form key={model.modelId} class="stack" onSubmit={e => {
         e.preventDefault();
         const form = new FormData(e.currentTarget);
@@ -170,26 +175,21 @@ function Discovery({ client, item, refresh }: CardProps) {
             placeholder={String(model.pricing[key] ?? "Unknown")} /></label>)}</div>
         <button class="primary" disabled={save.busy}>Use model and rates</button>
         <Problem error={save.error} />
-      </form>
-    </> : <p>No models found. Check sign-in or enter a local model in Edit.</p>}
+      </form>}
+    </> : <p>No models found. Check sign-in and refresh the model list.</p>}
   </div>;
 }
 
 function Direct(props: CardProps) {
-  const { client, item, all, refresh } = props;
-  const [open, show] = useState(false);
+  const { client, item, refresh } = props;
   const [login, sign] = useState(false);
   const [format, choose] = useState(item.replyFormat);
   const [audio, set] = useState(item.audioMode);
   const [test, report] = useState<string>();
   const path = connectionPath(item);
   return <>
-    <div class="row">
-      {item.kind === "oauth" && <button onClick={() => sign(true)}>Sign in</button>}
-      <button aria-expanded={open} onClick={() => show(!open)}>{open ? "Close models" : "Discover models"}</button>
-    </div>
+    {item.kind === "oauth" && <button onClick={() => sign(true)}>Sign in</button>}
     {login && <SignIn {...props} close={() => sign(false)} />}
-    {open && <Discovery {...props} />}
     <div class="sys-grid">
       <Choice label="Reply Format" value={format} onChange={choose}
         options={[["streaming_tags", "Streaming Tags"], ["two_step", "Two-Step"]]} />
@@ -206,7 +206,6 @@ function Direct(props: CardProps) {
       }}>Test Format</Action>
       {test && <p role="status">{test}</p>}
     </div>
-    <Fallback {...props} choices={all.filter(c => !isApp(c) && c.id !== item.id && c.modelId)} />
   </>;
 }
 
@@ -233,7 +232,7 @@ function Isolation({ item, client }: CardProps) {
       <span class="pill">Tier B · {approved && result?.cases.length === 3 && result.cases.every(row => row.passed) ?
         "Isolation passed" : result ? "Check isolation" : "Probe required"}</span>
     </div>
-    <p>Open Antigravity on this machine to connect. Test persona isolation before assigning story roles.</p>
+    <p>Test persona isolation before assigning story roles.</p>
     <Action disabled={!approved || !item.modelId} perform={async () => {
       set(undefined);
       set(await client.write<Report>(connectionPath(item) + "/acp-probe", {}));
@@ -251,21 +250,25 @@ function Isolation({ item, client }: CardProps) {
 function Card(props: CardProps) {
   const { item, client, refresh } = props;
   const [edit, set] = useState(false);
-  const [reported,record]=useState<string>();
+  const [open, show] = useState(false);
+  const [account, changed] = useState(0);
+  const approved = !isApp(item) || item.acpStatus === "approved";
   return <article class="sys-card stack">
     <div class="row"><h3>{connectionName(item)}</h3><small>{isApp(item) ? "Local app" : kinds[item.kind]}</small>
       <span>{words(item.modelId ?? "", "Choose a model")}</span></div>
-    {isApp(item) ? <Isolation {...props} /> : <Direct {...props} />}
+    {isApp(item) ? <AcpPanel client={client} path={connectionPath(item)} item={item} refresh={refresh}
+      signedIn={() => { changed(n => n + 1); show(true); }} /> : <Direct {...props} />}
     <div class="row">
-      <Action done="Connected" disabled={isApp(item) ? item.acpStatus !== "approved" : !item.modelId}
-        perform={async () => {
-          record(undefined);
-          const result=await client.write<{modelId?:string}>(connectionPath(item)+"/test",{});
-          if (isApp(item)) record(result.modelId);
-        }}>Test Connection</Action>
-      {reported && reported!==item.modelId && <Action perform={async()=>{
-        await client.write(connectionPath(item),{modelId:reported},undefined,"PATCH");record(undefined);refresh();
-      }}>Use active model · {words(reported,"Connected app")}</Action>}
+      <button aria-expanded={open} disabled={!approved} onClick={() => show(!open)}>
+        {open ? "Close models" : "Model discovery"}
+      </button>
+    </div>
+    {open && <Discovery key={account} {...props} />}
+    <Fallback {...props} choices={props.all.filter(c => c.id !== item.id && c.modelId)} />
+    {isApp(item) && <Isolation {...props} />}
+    <div class="row">
+      <Action done="Connected" disabled={!approved || !item.modelId}
+        perform={() => client.write(connectionPath(item) + "/test", {})}>Test Connection</Action>
       <button onClick={() => set(true)}>Edit</button>
       <Action confirm={"Remove “" + connectionName(item) + "”?"} perform={async () => {
         await client.write(connectionPath(item), {}, undefined, "DELETE");
@@ -287,7 +290,7 @@ export function ConnectionsSection({ client, story, baseUrl }: SectionProps) {
     {all ? cards(false) : <ReadStatus {...list} label="Connections" />}
     <section class="callout stack">
       <div class="row"><h2>Antigravity (Local Connected App)</h2><span class="pill">ACP</span></div>
-      <p>Connects through your local Antigravity app — RPE never handles or stores your Google credentials. Quota is tracked in Antigravity.</p>
+      <p>Sign in through your browser. Antigravity keeps each connection in an isolated profile on the server.</p>
       <p><strong>Role Fit</strong> · Studio and analysis roles can use the app right away. Story roles require passing all three isolation checks.</p>
       {cards(true)}
       <button onClick={() => set(true)}>Connect local app</button>

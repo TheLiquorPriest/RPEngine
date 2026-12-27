@@ -11,7 +11,6 @@ import { PageButtons, useAction, usePages, useRead } from "../workshop/state";
 import { explain, words } from "../workshop/http";
 import type { ChangeReceipt, VerbPreview } from "../workshop/client";
 import { Panel, PermissionDenied, Unavailable, type Client } from "./lens";
-import { mountedWorkspace,showcaseFor,workspaceTitle } from "../play/MyWorldQuickDock";
 import { tokenMove } from "../play/tokenMove";
 import { Receipts } from "./ReceiptPortal";
 
@@ -19,22 +18,24 @@ const slot="world.systems.workspace";
 const core=[["map","Atlas & Maps"],["belongings","Belongings"],["cast","Cast"],["story","Story"],["wiki","Wiki"]];
 type Legacy={items:Summary[];nextCursor:string|null;asOfStateSeq:number};
 type Workspace=WorkspacePage & {asOfStateSeq:number};
-// UX §13.3. Keep Blueprint and panel keys intact for reads, writes and old
-// bookmarks. Only their navigation is grouped by Showcase workspace.
-function workspaces(rows:Summary[]) {
+// UX §14.1. Group tabs by workspace, preserving the Blueprint and spec
+// of every deep link. Extension priority is resolved at the manifest cut.
+const tile=(row:Summary)=>row.quickDockTile ?? row.studioBindings?.quickDockTile;
+const order=(row:Summary)=>tile(row)?.order ?? Infinity;
+function workspaces(rows:Summary[],titles?:Record<string,string>) {
   const groups=new Map<string,Summary[]>();
   for (const item of rows) {
-    const id=showcaseFor(item)?.id ?? "pack:"+item.blueprintId;
+    const id=tile(item)?.workspaceAppId ?? item.workspaceAppId ?? item.blueprintId;
     if (!groups.has(id)) groups.set(id,[]);
     groups.get(id)!.push(item);
   }
   return [...groups].map(([id,members])=>{
-    const primary=mountedWorkspace(members,id) ?? members[0],app=showcaseFor(primary);
-    // UX §13.8. The manifest folds attached banking panels into their host's extensions.
-    const banking=members.some(m=>m.blueprintId==="economy-modern-banking" || m.extensions?.includes("economy-modern-banking"));
-    return {id,primary,members:[primary,...members.filter(m=>m!==primary)],
-      core:app?.core,title:app ? workspaceTitle(app,banking) : words(primary.title,"Workspace")};
-  });
+    members.sort((a,b)=>order(a)-order(b));
+    const primary=members[0],binding=tile(primary),route=binding?.coreRoute;
+    const override=titles?.[id];
+    return {id,primary,members,core:route==="map" || route==="belongings" ? route : undefined,
+      title:words(override ?? binding?.title ?? primary.title,"Workspace")};
+  }).sort((a,b)=>order(a.primary)-order(b.primary));
 }
 interface Props {
   scope:StudioScope & {asOfTurnSeq?:number};client:Client;worldClient:StageClient;liveStore?:ObservableLiveTurnStore;sub?:string;focus?:string;at:number;turn?:number;latest:number;
@@ -44,8 +45,8 @@ interface Props {
 }
 async function manifest(client:Client,base:string,at:number,realityId:string|undefined,cursor:string|undefined,signal:AbortSignal) {
   try {
-    const {rail}=await readWorkspaceManifest({asOfStateSeq:at,realityId,get:(path,s)=>client.get(base+path,s)},signal,cursor);
-    return {rail,nextCursor:null,legacy:false};
+    const {rail,workspaceTitles}=await readWorkspaceManifest({asOfStateSeq:at,realityId,get:(path,s)=>client.get(base+path,s)},signal,cursor);
+    return {rail,workspaceTitles,nextCursor:null,legacy:false};
   } catch (error) { if (!(error instanceof Unavailable)) throw error; }
   const data=await client.get<Legacy>(base+"/viewspecs/"+slot+query({asOfStateSeq:at,realityId,cursor,limit:50}),signal);
   if (data.asOfStateSeq!==at) throw Error("Workspace list changed");
@@ -83,7 +84,7 @@ export function WorldRail(props:Props) {
       set(next);
     }
   }
-  const groups=workspaces(list.data?.rail ?? []);
+  const groups=workspaces(list.data?.rail ?? [],list.data?.workspaceTitles);
   const rail=groups.filter(g=>!g.core).sort((a,b)=>Number(favorite(b.primary))-Number(favorite(a.primary)));
   // The path after a Core World home still identifies a place or belonging.
   // Resolve systems bookmarks against every mount, including the two Core homes.
@@ -91,7 +92,9 @@ export function WorldRail(props:Props) {
   const [blueprint,suffix]=paired ? [params.get("blueprintId") ?? undefined] : focus?.split(":",2) ?? [];
   const specId=paired ? params.get("specId") ?? undefined : suffix || props.specId;
   const recordId=suffix ? props.specId : props.recordId;
-  const active=paired ? groups.find(g=>g.core===sub) :
+  const inspector=params.get("workspaceAppId");
+  const active=inspector && sub==="systems" ? groups.find(g=>g.id===inspector && g.members.some(m=>m.blueprintId===blueprint)) ??
+    groups.find(g=>g.members.some(m=>m.blueprintId===blueprint)) ?? groups.find(g=>g.id===inspector) : paired ? groups.find(g=>g.core===sub) :
     sub==="systems" ? (blueprint ? groups.find(group=>group.id===blueprint ||
       group.members.some(m=>m.blueprintId===blueprint)) ?? groups.find(g=>g.members.some(m=>m.specId===focus)) : rail[0]) : undefined;
   const homeSection=active?.core ?? sub;
@@ -138,7 +141,7 @@ export function WorldRail(props:Props) {
   const picker=<nav aria-label="World" class="world-rail">
     <h2>Core World</h2>
     <div class="world-core">{core.map(([path,label])=>
-      <a key={path} href={link(path)} aria-current={homeSection===path?"page":undefined}>{label}</a>)}</div>
+      <a key={path} href={link(path)} aria-current={homeSection===path?"page":undefined}>{groups.find(g=>g.core===path)?.title ?? label}</a>)}</div>
     <div class="world-heading"><h2>World Systems</h2><button onClick={props.jump} aria-label="Jump to a world system">⌘K</button></div>
     {!list.data ? loading :
       noSystems ? empty :
@@ -169,7 +172,7 @@ export function WorldRail(props:Props) {
       if (!item || !panelVisible) return <Panel {...panel} missing/>;
       return <Systems key={JSON.stringify([item.blueprintId,selected,recordId,params.get("record"),params.get("tab")])}
         {...props} specId={selected} recordId={recordId} item={item} panelLink={panelLink}
-        financesTitle={active?.id==="finances-holdings" ? active.title : undefined}/>;
+        workspaceTitle={active?.title}/>;
     }
     if (paired && !fixed && !list.data && !list.error) return null;
     if (!core.some(([id])=>id===sub)) return null;
@@ -182,7 +185,7 @@ export function WorldRail(props:Props) {
   <div class={"world-frame"+(sub?" selected":"")}>
     {picker}
     {sub && <div class={views?"world-body stack":"world-body"}>
-      <a class="world-up" href={root+"/world"+query(lens)}>← World · {core.find(([id])=>id===homeSection)?.[1] ?? active?.title ?? "World Systems"}</a>
+      <a class="world-up" href={root+"/world"+query(lens)}>← World · {active?.title ?? core.find(([id])=>id===homeSection)?.[1] ?? "World Systems"}</a>
       {views}
       {!list.data && (sub==="systems" || paired && !fixed) && <div class="world-error">{loading}</div>}
       {content()}
@@ -190,8 +193,8 @@ export function WorldRail(props:Props) {
   </div></>;
 }
 
-function Systems({client,scope,item,panelLink,at,readOnly,params,refresh,financesTitle,...rest}:Props & {
-  item:Summary;panelLink(blueprintId:string,specId:string):string;financesTitle?:string;
+function Systems({client,scope,item,panelLink,at,readOnly,params,refresh,workspaceTitle,...rest}:Props & {
+  item:Summary;panelLink(blueprintId:string,specId:string):string;workspaceTitle?:string;
 }) {
   const base=branchPath(scope),root=home(scope);
   const pages=usePages(),showReceipt=useContext(Receipts);
@@ -241,7 +244,7 @@ function Systems({client,scope,item,panelLink,at,readOnly,params,refresh,finance
   const workspace=result && <ViewSpecRenderer document={result.spec} {...{...result,liveStore:rest.liveStore,specId:selected,
     blueprintId:item.blueprintId,entityId:entityId ?? scope.seatId,asOfStateSeq:at,extensions:result.extensions,extensionFaults:result.extensionFaults}} host={hostFor(item.blueprintId)} scope={{hostSlot:slot,
     audiences:scope.veilOpen?["pov_actor","gm_steward","author_horizon","workshop_architect"]:["pov_actor"],readOnly:!!readOnly}}/>;
-  const title=financesTitle ?? words(result?.spec?.title ?? item.title,"World system");
+  const title=workspaceTitle ?? words(result?.spec?.title ?? item.title,"World system");
   const ledger=result?.spec?.workspace && result.spec.nodes.some(node=>node.type==="LedgerTable");
   return <section class="stack" title={readOnly}>
     <h1>{title}</h1>

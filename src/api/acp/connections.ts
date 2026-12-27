@@ -120,7 +120,7 @@ async function setFallback(tx:TransactionSql,source:Row,destination?:string) {
     if (source.id===destination) invalid();
     if (destination) {
       const target=one(await tx<Row[]>`select * from rpe_v5.rpe_connection where id=${destination} limit 1 for share`);
-      if (target.profile.kind==="antigravity_acp" || !target.profile.modelId) invalid("Choose a direct connection with a model.");
+      if (!target.profile.modelId) invalid("Choose a connection with a model.");
       const [cycle]=await tx`with recursive links(id) as (values(${destination}::text) union
         select a.fallback_connection_id from rpe_v5.rpe_connection a join links on a.id=links.id)
         select id from links where id=${source.id} limit 1`;

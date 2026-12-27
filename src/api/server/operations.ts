@@ -21,6 +21,7 @@ import { effortDocument } from "../actions/actions";
 import { artifactRoutes } from "../routes/artifacts";
 import { liveSettlingRoutes } from "../routes/live-settling";
 import { retireProgress } from "../../pipeline/promises/settling-registry";
+import { skipPreviewRoutes } from "../routes/skip-preview";
 import { promiseRoutes } from "../routes/promises";
 import { windowsWorkspaceRoutes } from "../routes/windows-workspace";
 import { history, withTurnDeletion } from "./history";
@@ -30,7 +31,7 @@ import { graph } from "../routes/world-cast-wiki";
 import { library } from "../routes/library";
 import { ApiFault, branch, branchKey, head, invalid, key, match, missing, one, world, type Context, type Viewer, type Route } from "./wire";
 
-export const routes: Route[] = [catalogRoute(()=>routes),...hamfastRoutes,...atlasCaseboardRoutes,...promiseRoutes,...liveSettlingRoutes,...artifactRoutes,...windowsWorkspaceRoutes,...studioRoutes,...ingestionEpochRoutes,...systemOpsRoutes,...connectionsAcpRoutes,...hudRoutes,...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
+export const routes: Route[] = [catalogRoute(()=>routes),...hamfastRoutes,...atlasCaseboardRoutes,...skipPreviewRoutes,...promiseRoutes,...liveSettlingRoutes,...artifactRoutes,...windowsWorkspaceRoutes,...studioRoutes,...ingestionEpochRoutes,...systemOpsRoutes,...connectionsAcpRoutes,...hudRoutes,...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
 export type RpeV5Operation = (context: Context, input: Record<string, unknown>) => Promise<unknown>;
 export interface RpeV5ServiceHooks {
   evaluateMacros?: RpeV5Operation;

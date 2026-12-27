@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Dialog } from "../components";
 import type { Blueprint, BlueprintDraft, ConfigChange, EvolutionPreview, ForgeHost, WorkshopForgeClient } from "./client";
 import { BlueprintRoster, BlueprintControls, BlueprintUpdate } from "./BlueprintRoster";
-import { beginDraft, BlueprintWorkbench, MountedView } from "./BlueprintWorkbench";
+import { beginDraft, BlueprintWorkbench, MountedView, StudioBindingsPreview } from "./BlueprintWorkbench";
 import { DryRunSandbox } from "./DryRunSandbox";
 import { FrictionSeedPanel } from "./FrictionSeedPanel";
 import { ForgeError, type FaultActions } from "./BlueprintFaultCard";
@@ -281,6 +281,7 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
                   update(rule.blueprintId, change).catch(error => setFailure({ id: rule.blueprintId, error }))} />
               </details>
               {failure?.id === rule.blueprintId && <ForgeError actions={actions} error={failure.error} />}
+              <StudioBindingsPreview draft={rule} />
               <DryRunSandbox rule={rule} client={client} key={rule.blueprintId} actions={actions} />
             </> : editor && <BlueprintWorkbench key={rule.blueprintId} rule={rule} {...common}
               editor={editor}

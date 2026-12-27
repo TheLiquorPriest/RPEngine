@@ -441,7 +441,7 @@ export function RecoveryCard({ fault, client, home, showrunner, draft, restore, 
   const connections = useRead(async signal => {
     if (switching) return client.settings.get<Connection[]>("/connections", signal);
   }, [client, !!switching]);
-  const choices = connections.data?.filter(c => (swap || c.kind !== "antigravity_acp") && (!(swap || fallback) || c.id !== fault.connectionId));
+  const choices = connections.data?.filter(c => !(swap || fallback) || c.id !== fault.connectionId && !!c.modelId);
   const configured = connections.data?.find(c => c.id === fault.connectionId)?.fallbackConnectionId;
   const selected = choices?.find(c => c.id === chosen) ??
     (fallback ? choices?.find(c => c.id === configured) : undefined) ?? choices?.[0];
