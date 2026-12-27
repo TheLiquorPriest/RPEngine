@@ -49,10 +49,11 @@ async function adoptCharter(args) {
     delete charter.geometry;
   }
   const saved=await save("charters",charterId,charter,"Adopted "+charter.label);
-  const {orgKind,governanceStructure,headquartersPlaceId,parentCollectiveEntityId,primaryStoreId}=charter;
-  return {...saved,entityPatches:[{entityId:collectiveEntityId,attributes:{
-    orgKind,charterId,governanceStructure,headquartersPlaceId,parentCollectiveEntityId,primaryStoreId,
-  }}]};
+  const {orgKind,governanceStructure,summary,tags,headquartersPlaceId,parentCollectiveEntityId,primaryStoreId}=charter;
+  const attributes=Object.fromEntries(Object.entries({
+    orgKind,charterId,governanceStructure,summary,tags,headquartersPlaceId,parentCollectiveEntityId,primaryStoreId,
+  }).filter(([,value])=>value!==undefined));
+  return {...saved,entityPatches:[{entityId:collectiveEntityId,attributes}]};
 }
 async function upsert_collective({officers,...args}) {
   const saved=await adoptCharter(args);
@@ -160,7 +161,8 @@ async function upsertDirective(args) {
 async function settleDirectives(event) {
   const now=event.data?.dueClockMs ?? input.clockMs;
   let activated=0,expired=0;
-  for await (const row of rows("directives",{ownerEntityId:event.entityId,statusKey:["scheduled","active"]})) {
+  const filters=event.entityId ? {ownerEntityId:event.entityId,statusKey:["scheduled","active"]} : {statusKey:["scheduled","active"]};
+  for await (const row of rows("directives",filters)) {
     const status=directiveWindow(row,now);
     if (row.status===status) continue;
     await bp.put("directives",row.directiveId,{...row,status});

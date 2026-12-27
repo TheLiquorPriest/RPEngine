@@ -111,6 +111,7 @@ Both article upsert and batch triage accept an optional `salienceRank` (`1..1000
 | `bp.<packId>.<verbId>` | Call an enabled, unpaused verb directly with its own arguments under the same authority and approval rules. |
 | `bp.collectives-governance.upsert_collective` | Create or edit an organization as a steward. |
 | `bp.collectives-governance.issue_office_directive` | Issue a directive under an authorized office. |
+| `bp.collectives-governance.upsertDirective` | Create or update an institutional directive with optional `startAtClockMs` and `endAtClockMs` windows as a steward. |
 | `bp.economy-core.upsertRecurringFlow` | Schedule or amend a recurring payment. |
 | `bp.economy-core.update_account` | Edit or freeze an account. Closing requires zero balance and zero holds. |
 | `bp.economy-modern-banking.retire_payroll_profile` | Retire a payroll profile. This also stops its linked scheduled payment unless you pass `retireLinkedRecurringFlow: false`. |
