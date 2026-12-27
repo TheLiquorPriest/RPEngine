@@ -20,7 +20,7 @@ A question mark marks an optional field.
 
 | Type | Values or fields |
 | --- | --- |
-| `apiErrorCode` | `auth_required`, `seat_forbidden`, `membrane_forbidden`, `veil_locked`, `owner_consent_required`, `not_found`, `head_seq_conflict`, `blueprint_unique_key_conflict`, `branch_job_active`, `protected_unknown_locked`, `conflicts_unresolved`, `blueprint_budget_fault`, `schema_invalid`, `provider_policy_refusal`, `seat_fault`, `player_agency_violation`, `ref_restrict_conflict`, `swipe_causal_conflict`, `schema_rollback_requires_backup`, `conservation_undo_conflict`, `referential_closure_conflict`, `target_changed`, `already_answered`, `already_delivered`, `turn_lead_stop_confirm_required`, `outline_free_workflow`, `workflow_obligation_pending`, `movement_not_ready`, `missing_reconciliation_unit`, `promise_epoch_conflict`, `promise_state_conflict`, `line_review_required`, `promise_dependency_conflict`, `promise_canon_conflict`, `promise_posting_conflict`, `missing_promise_delivery`, `line_scene_required`, `draft_unapproved`, `invalid_artifact`, `auto_mend_unavailable`, `missing_revision`, `confirmation_required`, `page_too_large`, `invalid_workflow`, `invalid_skip_span`, `invalid_promise`, `missing_outline`, `empty_reply`, `missing_outcomes`, `missing_turn_checkpoint`, `claim_schema_unavailable`, `internal_fault` |
+| `apiErrorCode` | `auth_required`, `effort_locked`, `seat_forbidden`, `membrane_forbidden`, `veil_locked`, `owner_consent_required`, `not_found`, `head_seq_conflict`, `blueprint_unique_key_conflict`, `branch_job_active`, `protected_unknown_locked`, `conflicts_unresolved`, `blueprint_budget_fault`, `schema_invalid`, `provider_policy_refusal`, `seat_fault`, `player_agency_violation`, `ref_restrict_conflict`, `swipe_causal_conflict`, `schema_rollback_requires_backup`, `conservation_undo_conflict`, `referential_closure_conflict`, `target_changed`, `already_answered`, `already_delivered`, `turn_lead_stop_confirm_required`, `outline_free_workflow`, `workflow_obligation_pending`, `movement_not_ready`, `missing_reconciliation_unit`, `promise_epoch_conflict`, `promise_state_conflict`, `line_review_required`, `promise_dependency_conflict`, `promise_canon_conflict`, `promise_posting_conflict`, `missing_promise_delivery`, `line_scene_required`, `draft_unapproved`, `invalid_artifact`, `auto_mend_unavailable`, `missing_revision`, `confirmation_required`, `page_too_large`, `invalid_workflow`, `invalid_skip_span`, `invalid_promise`, `missing_outline`, `empty_reply`, `missing_outcomes`, `missing_turn_checkpoint`, `claim_schema_unavailable`, `internal_fault` |
 | `apiErrorEnvelope` | `error` |
 | `authPrincipal` | `authenticated`, `principalKind`, `worldId?`, `branchId?`, `seatId?`, `allowedPostures`, `veilPolicy` |
 | `authorityGrantKind` | `disburse_up_to`, `hire_or_dismiss`, `enter_restricted_place`, `speak_for`, `inspect_ledgers`, `vote`, `proxy`, `command`, `executor`, `treasury_spend`, `fleet_dispatch`, `property_access`, `roster_assign`, `policy_directive`, `comms_broadcast` |
@@ -36,13 +36,14 @@ A question mark marks an optional field.
 | `canonActivationRule` | `mode`, `boundEntityIds?`, `primaryKeys?`, `secondaryKeys?`, `secondaryLogic?`, `caseSensitive`, `wholeWord`, `scanDepthTurns`, `probability`, `vectorSemanticEnabled`, `persistence`, `inclusionGroup?`, `recursion`, `promptSlot`, `audienceLayers` |
 | `canonicalRelationType` | `string` |
 | `castBeliefRevision` | `worldId`, `branchId`, `actorId`, `stateSeq`, `realityId`, `literaryTurnSeq`, `retconFenceId?`, `retconDisposition?`, `rootClaimId?`, `beliefRevId`, `subjectKind`, `subjectId`, `claimFacet`, `stance`, `claimMd`, `confidenceBps`, `epistemicMode`, `supportingEpisodeIds`, `derivedFromBeliefRevIds`, `warpedFromBeliefRevId?`, `contradictsRefs`, `divergenceNote?`, `deleted` |
-| `castEpisode` | `worldId`, `branchId`, `actorId`, `stateSeq`, `realityId`, `literaryTurnSeq`, `retconFenceId?`, `retconDisposition?`, `rootClaimId?`, `episodeId`, `undated`, `worldClockMs`, `mode`, `rumorHops`, `sourceActorId?`, `sourceEpisodeId?`, `sourceReceiptIds`, `summaryMd`, `agendaLens`, `emotionalCharge`, `sensoryFidelity`, `retention`, `entityRefs`, `placeId?`, `struckAtStateSeq?`, `inferredByUnderstudy?` |
+| `castEpisode` | `enactedBySelf?`, `portrayalMode?`, `sourceArtifactId?`, `worldId`, `branchId`, `actorId`, `stateSeq`, `realityId`, `literaryTurnSeq`, `retconFenceId?`, `retconDisposition?`, `rootClaimId?`, `episodeId`, `undated`, `worldClockMs`, `mode`, `rumorHops`, `sourceActorId?`, `sourceEpisodeId?`, `sourceReceiptIds`, `summaryMd`, `agendaLens`, `emotionalCharge`, `sensoryFidelity`, `retention`, `entityRefs`, `placeId?`, `struckAtStateSeq?`, `inferredByUnderstudy?` |
 | `castObjection` | `objectionId`, `actorId`, `beatId`, `reason`, `disposition` |
-| `castSeatConfig` | `worldId`, `branchId`, `actorId`, `stateSeq`, `seatTier`, `ensembleGroupId?`, `understudyMode`, `castLineTrusted`, `competenceEnvelope`, `playerPersona?`, `geologicalSelf`, `speakerColorOklch?`, `workingSlots`, `crystallizedAtStateSeq?`, `spiritHardHaltTriggers?`, `deleted` |
+| `castSeatConfig` | `worldId`, `branchId`, `actorId`, `stateSeq`, `seatTier`, `ensembleGroupId?`, `understudyMode`, `livedElapsedMs`, `castLineTrusted`, `competenceEnvelope`, `playerPersona?`, `geologicalSelf`, `speakerColorOklch?`, `workingSlots`, `crystallizedAtStateSeq?`, `spiritHardHaltTriggers?`, `deleted` |
 | `clockRegime` | `micro_beat`, `scene`, `downtime`, `macro_epoch` |
 | `cognitiveProvenance` | `sourceReceiptIds`, `syntheticOrigin?`, `agendaLens`, `epistemicChain`, `fidelityState`, `confidence`, `warpedFrom?` |
 | `collectiveKind` | `string` |
 | `collectiveMeta` | `collectiveKind`, `parentCollectiveId?` |
+| `competenceDomain` | `tier`, `basis`, `source`, `blueprintId?` |
 | `competenceEnvelope` | `entityId`, `backgroundLensIds`, `domains`, `hardLimitations`, `conditions?`, `authorityGrants` |
 | `crossRealityPortalKind` | `dimensional`, `temporal`, `dream`, `astral` |
 | `crossRealityPortal` | `portalId`, `fromRealityId`, `fromPlaceId`, `toRealityId`, `toPlaceId`, `kind`, `bidirectional`, `permeability`, `transitRuleBlueprint?` |
@@ -53,6 +54,7 @@ A question mark marks an optional field.
 | `epistemicConfidence` | `verified_canon`, `character_testimony`, `rumor_chain`, `unresolved_contradiction` |
 | `eraAlias` | `alias`, `kind`, `validFromClockMs?`, `validUntilClockMs?`, `knownByScope`, `knownByCollectiveIds?`, `knownBySeatIds?` |
 | `fiveChannelInput` | `thought?`, `speech?`, `action?`, `proseGuidance?`, `ooc?` |
+| `horizonTier` | `turn`, `short`, `medium`, `long` |
 | `kernelEntity` | `entityId`, `kind`, `canonicalName`, `humanHandle?`, `aliases`, `pronouns`, `speakerColor?`, `voiceStyleTag?`, `standing`, `collectiveMeta?`, `isPublicBaseline?`, `createdAtStateSeq?`, `originBlueprintId?`, `aliveOrIntact`, `createdAtTurnSeq` |
 | `kernelRelation` | `relationId`, `type`, `fromEntityId`, `toEntityId`, `attributes`, `validFromClockMs`, `validUntilClockMs?`, `visibility` |
 | `keysetPageAsk` | `cursor?`, `q?`, `asOfStateSeq?`, `limit?`, `asOfTurnSeq?`, `realityId?` |
@@ -64,9 +66,10 @@ A question mark marks an optional field.
 | `memoryConfidence` | `certain`, `suspects`, `rationalizing` |
 | `memoryFidelity` | `vivid`, `settled`, `faded`, `warped` |
 | `memoryRetention` | `ephemeral`, `scar`, `oath`, `secret` |
-| `nativeCanonActivation` | `presencePolicy`, `paused?`, `boundEntityIds`, `customKeywordRule?`, `vectorSemanticEnabled`, `audienceLayers` |
+| `nativeCanonActivation` | `salienceRank?`, `presencePolicy`, `paused?`, `boundEntityIds`, `customKeywordRule?`, `vectorSemanticEnabled`, `audienceLayers` |
 | `nativePresencePolicy` | `always_active`, `when_connected_to_scene`, `reference_only` |
 | `newestInputMode` | `normal`, `directive`, `leave_out` |
+| `offscreenSpec` | `actorIds`, `placeId?`, `stakesSummary`, `maxExchanges?` |
 | `ontologicalLayer` | `1`, `2`, `3`, `4` |
 | `pacingPolicy` | `reply_first_stream_early`, `full_table_before_release` |
 | `pacingPosture` | `adaptive`, `unhurried`, `taut` |
@@ -74,6 +77,7 @@ A question mark marks an optional field.
 | `physicalScalars` | `massKg?`, `volumeL?`, `dimensionsM?`, `quantity`, `stackable` |
 | `playerPersona` | `observableIdentity`, `privateBackstory`, `outlets` |
 | `portalPermeability` | `traversal`, `visual`, `acoustic` |
+| `portrayalMode` | `dedicated_agent`, `ensemble_group`, `direct_authorial`, `post_release_agent` |
 | `pose` | `realityId`, `placeId`, `anchorZone?`, `posM?`, `footprintM?`, `posture?`, `facingDeg?`, `placementSource?` |
 | `postureMode` | `solo_play`, `vtt_table`, `book_showrun`, `world_forge` |
 | `principalKind` | `owner`, `seat_player`, `hud_companion` |
@@ -86,7 +90,7 @@ A question mark marks an optional field.
 | `ruleBindingPolicy` | `log_and_reconcile`, `hard_stop_before_release` |
 | `scalarAmount` | `kind`, `value`, `unit`, `minorUnits?` **or** `kind`, `prose`, `band` |
 | `seatRole` | `Author`, `Co-Writer`, `GM`, `Co-GM`, `Narrator`, `Editor`, `Keeper`, `Clerk`, `Stage Director`, `Referee`, `Principal Character`, `Ensemble`, `Understudy`, `Assistant`, `Workshop Architect`, `Corpus Excavator` |
-| `seatTier` | `principal`, `ensemble_member`, `extra`, `parked` |
+| `seatTier` | `principal`, `supporting`, `extra`, `parked` |
 | `secondaryKeyLogic` | `AND_ANY`, `AND_ALL`, `NOT_ANY`, `NOT_ALL` |
 | `sensoryClarity` | `clear`, `muffled`, `visual_only`, `indistinct`, `inaudible` |
 | `sensoryReceipt` | `sensoryId`, `branchId`, `realityId`, `actorId`, `turnSeq`, `beatIndex`, `sourceReceiptId?`, `clarity`, `perceivedText`, `encodingState`, `trippedStakeTelemetry?` |
@@ -138,6 +142,8 @@ The `rpe_v5` schema includes these core tables.
 - `rpe_chronicle_take`
 - `rpe_chronicle_turn`
 - `rpe_command_idempotency`
+- `rpe_diegetic_artifact`
+- `rpe_diegetic_artifact_head_ptr`
 - `rpe_display_style_rule`
 - `rpe_engine_friction`
 - `rpe_entity_rev`

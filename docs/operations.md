@@ -10,7 +10,7 @@ Each tool acts in the caller’s session and branch. Availability depends on the
 
 Take a practical action or check a standing record within your authority.
 
-Inputs — `blueprintId`, `verb`, `args`, `dryRun?`, `audience?`, `expectedHeadSeq?`
+Inputs — `blueprintId`, `asActorId?`, `actingAsOfficeId?`, `realityId?`, `verb`, `args`, `dryRun?`, `audience?`, `expectedHeadSeq?`
 
 ### `canon_check`
 
@@ -201,7 +201,7 @@ Shared route `POST /api/v1/worlds/:worldId/branches/:branchId/pictures`
 
 Change passage, sight or sound between adjacent places.
 
-Inputs — `fromPlaceId`, `toPlaceId`, `permeability`, `expectedHeadSeq?`, `realityId?`, `kind?`, `fromRealityId?`, `toRealityId?`, `bidirectional?`, `transitRuleBlueprint?`, `portalId?`
+Inputs — `fromPlaceId`, `toPlaceId`, `expectedHeadSeq?`, `realityId?`, `kind?`, `fromRealityId?`, `toRealityId?`, `bidirectional?`, `transitRuleBlueprint?`, `locked?`, `concealed?`, `visibleToEntityIds?`, `acousticAttenuationDb?`, `permeability?`, `portalId?`
 
 Shared route `POST /api/v1/worlds/:worldId/branches/:branchId/portals`
 
@@ -217,7 +217,7 @@ Shared route `PUT /api/v1/worlds/:worldId/branches/:branchId/entities/:entityId/
 
 File a world detail promise to settle in topological order after release.
 
-Inputs — `promiseId?`, `kind`, `publicTitle`, `beatIndex?`, `canonicalTargetId?`, `reconciliationUnitKey?`, `sovereigntyPole?`, `dependsOnIds?`, `affectedWorkspaceIds?`, `witnessSeatIds?`, `spec`
+Inputs — `promiseId?`, `kind`, `publicTitle?`, `title?`, `summary?`, `realityId?`, `horizonTier?`, `dueClockMs?`, `triggerConditionMd?`, `offscreenSpec?`, `beatIndex?`, `canonicalTargetId?`, `reconciliationUnitKey?`, `sovereigntyPole?`, `dependsOnIds?`, `affectedWorkspaceIds?`, `witnessSeatIds?`, `spec?`
 
 | Field | Meaning |
 | --- | --- |
@@ -236,7 +236,7 @@ Inputs — `promiseId?`, `kind`, `publicTitle`, `beatIndex?`, `canonicalTargetId
 
 Connect a secondary reality to a world revision within this branch.
 
-Inputs — `label`, `expectedHeadSeq?`, `realityId?`, `sourceKind?`, `sourceWorldId?`, `sourceRevisionId?`, `sourceTurnSeq?`, `clockEpochMs?`, `clockRateRatio?`, `activeScene?`, `linkedWorldId?`
+Inputs — `label`, `expectedHeadSeq?`, `realityId?`, `sourceKind?`, `sourceWorldId?`, `sourceRevisionId?`, `sourceTurnSeq?`, `clockMs?`, `clockEpochMs?`, `clockRateRatio?`, `activeScene?`, `linkedWorldId?`
 
 Shared route `POST /api/v1/worlds/:worldId/branches/:branchId/realities`
 
@@ -294,7 +294,7 @@ Shared route `POST /api/v1/worlds/:worldId/branches/:branchId/gm/trial`
 
 Amend the authorized Wiki section, binding or template.
 
-Inputs — `slug`, `title`, `markdownTemplate`, `expectedHeadSeq?`, `realityId?`, `collectionId?`, `entityId?`, `humanHandle?`, `publicTitle?`, `publicSlug?`, `epistemicTier?`, `nativeActivation?`, `tier2Subfacet?`, `tier3Scope?`, `retconFence?`, `needsPublicReview?`
+Inputs — `slug`, `title`, `markdownTemplate`, `expectedHeadSeq?`, `realityId?`, `salienceRank?`, `collectionId?`, `entityId?`, `humanHandle?`, `publicTitle?`, `publicSlug?`, `epistemicTier?`, `nativeActivation?`, `tier2Subfacet?`, `tier3Scope?`, `retconFence?`, `needsPublicReview?`
 
 Shared route `POST /api/v1/worlds/:worldId/branches/:branchId/wiki/articles`
 
