@@ -1,7 +1,7 @@
 // CORE §§5.2–3, 6.1, 6.4. Declarative company plans, workflow obligations and player authority.
 import type { Sql } from "postgres";
 import { phaseASeats } from "../seats";
-import { thresholdClassSchema } from "../../kernel/types";
+import { portrayalModeSchema, thresholdClassSchema } from "../../kernel/types";
 import { compile, obj, str, opt, arr, bool, num, int, oneOf } from "@earendil-works/pi-schema";
 import { parseFrontmatter } from "rp-harness";
 import { parseWorkflow, workflowPath as validPath } from "../../guidance/workflows";
@@ -12,7 +12,7 @@ import { extractAndStripThoughtSpans, parseFiveChannelInput, type CastSpeaker } 
 import { problem, type Beat, type BranchRef, type DB } from "../phase-a/store";
 
 export type PlayerInput={seatId:string;channels:FiveChannelInput;placeId?:string;quotedSpeech?:boolean};
-export type Participant=CastSpeaker & {placeId?:string;human:boolean;mode:UnderstudyMode;tier:string;castLineTrusted?:boolean;triggers?:SpiritHardHaltTrigger[];
+export type Participant=CastSpeaker & {placeId?:string;human:boolean;mode:UnderstudyMode;tier:string;ensembleGroupId?:string|null;castLineTrusted?:boolean;triggers?:SpiritHardHaltTrigger[];
   role:"understudy"|"character"|"ensemble";persona?:{observableIdentity:string;privateBackstory:string}};
 export const mindContract=obj({interiorThought:str(),sensoryReaction:str()});
 const mind=compile(mindContract);
@@ -96,7 +96,7 @@ export async function roster(sql:DB,ref:BranchRef,places:readonly string[],ids:r
   const cast:Participant[]=[];
   for (;;) {
   const rows=await sql`WITH ${lineage(sql,cut)}
-    SELECT e.entity_id,e.canonical_name,e.human_handle,e.place_id,s.speaker_color_oklch,s.seat_tier,s.spirit_hard_halt_triggers,
+    SELECT e.entity_id,e.canonical_name,e.human_handle,e.place_id,s.speaker_color_oklch,s.seat_tier,s.ensemble_group_id,s.spirit_hard_halt_triggers,
       coalesce(s.player_persona,case when nullif(e.state_json#>>'{attributes,observableIdentity}','') is not null then
         jsonb_build_object('observableIdentity',e.state_json#>>'{attributes,observableIdentity}','privateBackstory','') end) player_persona,
       coalesce(s.cast_line_trusted,false) AS cast_line_trusted,
@@ -113,7 +113,7 @@ export async function roster(sql:DB,ref:BranchRef,places:readonly string[],ids:r
     ORDER BY e.entity_id LIMIT 200`;
   cast.push(...rows.map((r):Participant=>({entityId:r.entity_id,canonicalName:r.canonical_name,humanHandle:r.human_handle,
     speakerColor:r.speaker_color_oklch ?? undefined,placeId:r.place_id ?? undefined,human:!!r.human,mode:r.mode,castLineTrusted:!!r.cast_line_trusted,
-    triggers:r.spirit_hard_halt_triggers,tier:r.seat_tier,persona:r.player_persona,role:r.human?"understudy":"character"})));
+    triggers:r.spirit_hard_halt_triggers,tier:r.seat_tier,ensembleGroupId:r.ensemble_group_id,persona:r.player_persona,role:r.human?"understudy":"character"})));
     if (rows.length<200) return cast;
   }
 }
@@ -123,7 +123,7 @@ export async function directiveDefault(sql:Sql,ref:BranchRef) {
     SELECT w.default_posture_mode='book_showrun' OR NOT (EXISTS(
       SELECT 1 FROM (${effective(sql,cut,{kind:"person"})}) e LEFT JOIN LATERAL (${seatRow(sql,sql`e.entity_id`)}) s ON true
       WHERE NOT e.deleted AND e.standing<>'retired' AND (e.state_json#>>'{attributes,pov}'='true' OR e.state_json#>>'{attributes,playing}'='user'
-        OR s.player_persona IS NOT NULL OR s.understudy_mode<>'off'))
+        OR s.player_persona IS NOT NULL OR s.understudy_mode='human_only'))
       OR EXISTS(SELECT 1 FROM rpe_v5.rpe_seat_grant g WHERE g.world_id=w.world_id AND g.revoked_at IS NULL
         AND (g.expires_at IS NULL OR g.expires_at>${Date.now()}) AND g.branch_id=ANY(${[ref.branchId,
           ref.branchId.slice(ref.branchId.indexOf(":")+1)]}::text[]))) AS directive
@@ -134,28 +134,26 @@ export function agency(beat:Beat,cast:readonly Participant[],players:readonly Pl
   submitted?:Beat,approved?:(actorId:string,action:string)=>boolean) {
   for (const thought of extractAndStripThoughtSpans(beat.prose).thoughts) {
     const person=cast.find(p=>p.entityId===thought.seatId);
-    if (!person?.human) continue;
+    if (!person?.human && String(person?.mode)!=="human_only" && !players.some(p=>p.seatId===thought.seatId)) continue;
     const submittedThought=players.find(p=>p.seatId===thought.seatId)?.channels.thought;
     if (thought.text===submittedThought) continue;
-    if (person.mode==="off" || !consulted.has(person.entityId) ||
+    if (!person || String(person.mode)==="human_only" || person.mode==="off" || !consulted.has(person.entityId) ||
       person.mode==="mind" && !beat.inferredByUnderstudy) violation();
     beat.inferredByUnderstudy=true;
     beat.playedBy="understudy";
   }
   const check=(id:string,action:string,channel:"speech"|"action")=>{
     const seat=cast.find(p=>p.entityId===id);
+    if (!seat?.human && String(seat?.mode)!=="human_only" && !players.some(p=>p.seatId===id)) return;
     if (channel==="speech" && submitted?.playerSeatId===id && submitted.prose===beat.prose) return;
-    if (String(seat?.mode)==="human_only") violation();
-    if (seat?.human || players.some(p=>p.seatId===id)) {
-      if (!seat?.human || seat.mode==="off" || seat.mode==="mind") violation();
-      if (seat.mode==="spirit" && !approved?.(id,action)) {
-        const player=players.find(p=>p.seatId===id);
-        if (channel==="speech" && !player?.channels.speech && silence.test(player?.channels.action?.toLowerCase() ?? "")) violation();
-        withinIntent(channel==="speech" ? playerIntent(player) : player?.channels.action,action);
-      }
-      beat.playedBy="understudy";
+    if (!seat?.human || String(seat.mode)==="human_only" || seat.mode==="off" || seat.mode==="mind") violation();
+    if (seat.mode==="spirit" && !approved?.(id,action)) {
+      const player=players.find(p=>p.seatId===id);
+      if (channel==="speech" && !player?.channels.speech && silence.test(player?.channels.action?.toLowerCase() ?? "")) violation();
+      withinIntent(channel==="speech" ? playerIntent(player) : player?.channels.action,action);
     }
-    if (seat?.human && !consulted.has(id) && (seat.mode!=="free" || beat.mode==="told")) violation();
+    beat.playedBy="understudy";
+    if (!consulted.has(id) && (seat.mode!=="free" || beat.mode==="told")) violation();
   };
   for (const act of attributedActs(beat)) check(act.actorId,act.action,act.channel);
 }
@@ -181,7 +179,7 @@ export function attributedMutations(receipts:unknown) {
     const kind=String(receipt.opKind ?? receipt.op_kind ?? receipt.kind ?? "");
     if (!/^(?:pose[._]|physical[._]|item[._]|asset[._]|belongings[._]|move$|transfer$|concession$)/.test(kind)) continue;
     const actor=receipt.actorEntityId ?? receipt.actorId ?? receipt.actorSeat ?? receipt.actor_seat;
-    if (typeof actor!=="string" || !actor) violation();
+    if (typeof actor!=="string" || !actor) continue;
     result.push({actorId:actor.replace(/^(?:character|understudy|ensemble):/,""),
       action:String(receipt.action ?? receipt.wordedSummary ?? receipt.worded_summary ?? kind)});
   }
@@ -220,7 +218,9 @@ export async function loadWorkflow(id:string,read:(path:string)=>Promise<string>
 
 // The Author names every movement and assigns its feeds. No host inference
 // from message length, punctuation, number of places or number of cast seats.
-export const movementFields={thresholdClass:opt(thresholdClassSchema),beatIndex:opt(int({minimum:0})),
+const id=str({minLength:1,maxLength:128,pattern:"^[a-zA-Z0-9_@.:-]+$"});
+export const movementFields={portrayals:opt(arr(obj({actorId:id,portrayalMode:portrayalModeSchema,ensembleGroupId:opt(id)}))),
+  thresholdClass:opt(thresholdClassSchema),beatIndex:opt(int({minimum:0})),
   partName:opt(name),activeCastIds:opt(arr(name)),stakesSummary:opt(str()),handoffHinge:opt(str())};
 export const companyPlanSchema=obj({workflowId:name,lineActorId:opt(name),answer:opt(name),
   seats:arr(oneOf([...phaseASeats])),cast:arr(name),beats:arr(obj({...movementFields,id:name,content:name,placeId:opt(name),
@@ -261,4 +261,50 @@ export function skipTrial(raw:string,plan:{startClock:number;endClock:number;com
   const remainingMs=plan.endClock-value.throughClockMs;
   plan.endClock=value.throughClockMs;
   return {...value,remainingMs};
+}
+
+export function movementCast(plan:CompanyPlan,m:CompanyPlan["movements"][number],cast:readonly Participant[]) {
+  const sections=plan.beats.filter(s=>m.feedsFromSectionIds.includes(s.id));
+  const strip=(id:string)=>id.replace(/^character:/,"");
+  const ids=new Set([...(m.activeCastIds ?? []),...sections.flatMap(s=>s.activeCastIds ?? s.members ?? [])].map(strip));
+  const requested=plan.cast.map(strip);
+  if (!ids.size) for (const id of requested) ids.add(id);
+  const choices=new Map<string,NonNullable<typeof m.portrayals>[number]>();
+  for (const group of [...sections,m]) {
+    const seen=new Set<string>();
+    for (const p of group.portrayals ?? []) {
+      const id=strip(p.actorId);
+      if (seen.has(id)) throw problem("invalid_workflow",409);
+      seen.add(id);
+      choices.set(id,p);
+      ids.add(id);
+    }
+  }
+  return [...ids].flatMap(actorId=>{
+    const choice=choices.get(actorId),portrayalMode=choice?.portrayalMode ?? "dedicated_agent";
+    if (portrayalMode==="post_release_agent") return [];
+    const person=cast.find(p=>p.entityId===actorId);
+    if (!person || m.placeId && person.placeId && person.placeId!==m.placeId) {
+      if (choice) throw problem("seat_forbidden",403);
+      return [];
+    }
+    if (person.human && portrayalMode!=="dedicated_agent") violation();
+    if (!choice && person.human && !requested.includes(actorId)) return [];
+    const group=choice?.ensembleGroupId ?? person.ensembleGroupId;
+    if (portrayalMode==="ensemble_group" && (!group || person.ensembleGroupId && person.ensembleGroupId!==group))
+      throw problem("invalid_workflow",409);
+    const actor=portrayalMode==="ensemble_group" ? "ensemble:"+group : "character:"+actorId;
+    return [{actor,actorId,portrayalMode,person}];
+  });
+}
+
+export function requireDeferredFilings(sections:CompanyPlan["beats"],movements:CompanyPlan["movements"],
+  filings:Iterable<import("./lanes").Filing>) {
+  const deferred=new Set(Array.from(filings).flatMap(item=>item.offscreenSpec?.actorIds ?? []));
+  for (const m of movements) {
+    const assigned=new Map([...sections.filter(s=>m.feedsFromSectionIds.includes(s.id)).flatMap(s=>s.portrayals ?? []),
+      ...m.portrayals ?? []].map(p=>[p.actorId.replace(/^character:/,""),p.portrayalMode]));
+    for (const [actor,mode] of assigned) if (mode==="post_release_agent" && !deferred.has(actor))
+      throw problem("invalid_promise",409);
+  }
 }

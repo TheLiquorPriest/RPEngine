@@ -6,6 +6,7 @@ import { flightLog } from "../../kernel/log";
 import { lineage } from "../../minds/tiers/access";
 import type { BlueprintExecutor } from "../../blueprints";
 import { json, localizeTurn, lockBranch, receipt, takeAt, visibleTurn, type BranchHead, type TurnRef } from "../phase-a/store";
+import { finishCharacters } from "./settling-registry";
 import { settlementClaims } from "./castlife";
 import { runEpoch } from "../company/checkpoints";
 import { reconcile, settleHooks } from "./clerk";
@@ -71,7 +72,10 @@ export async function runPhaseB1Settlement(sql:Sql,ref:SettlementRequest,executo
   if (ref.takeId && ref.takeId!==take.take_id) return {stage,status:"superseded" as const,elapsedMs:performance.now()-start};
   if (take.phase_b1_status==="settled") return {stage,status:"settled" as const,ticks:0,articles:0,elapsedMs:performance.now()-start};
   const target={...ref,takeId:take.take_id,pathEpoch};
-  await using leases=await settlementClaims(sql,target,"clerk",signal);
+  await using leases=await settlementClaims(sql,target,"clerk",signal).catch(error=>{
+    finishCharacters(sql,target,error);
+    throw error;
+  });
   try {
     await leases.checkHold();
     const result=await sql.begin(async tx=>{
@@ -81,9 +85,13 @@ export async function runPhaseB1Settlement(sql:Sql,ref:SettlementRequest,executo
       if (result.status==="settled") await leases.assert(tx);
       return result;
     });
-    if (result.status==="faulted") await leases.fault();
+    if (result.status==="faulted") {
+      finishCharacters(sql,target,result.error);
+      await leases.fault();
+    }
     return {...result,elapsedMs:performance.now()-start};
   } catch (error) {
+    finishCharacters(sql,target,error);
     if (signal?.aborted) throw error;
     if (!await activeEpoch(sql,target)) return {stage,status:"superseded" as const,elapsedMs:performance.now()-start};
     await leases.fault();

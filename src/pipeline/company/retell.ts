@@ -155,8 +155,8 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
     p.role="understudy";
   }
   const lineActor=line && cast.find(p=>p.entityId===lineId);
-  if (lineActor && lineActor.mode==="spirit" && !playerIntent(players.find(p=>p.seatId===lineId)).trim()) violation();
-  if (line && (!lineActor || lineActor.human && ["off","mind"].includes(lineActor.mode))) violation();
+  if (lineActor && lineActor.human && lineActor.mode==="spirit" && !playerIntent(players.find(p=>p.seatId===lineId)).trim()) violation();
+  if (line && (!lineActor || lineActor.human && ["off","mind","human_only"].includes(lineActor.mode))) violation();
   const trace={calls:[] as Data[],callPayloads:{}};
   // With no raw source the saved note is the whole directive. Pass it as
   // one literal piece so embedded quotes and markers stay part of the note.

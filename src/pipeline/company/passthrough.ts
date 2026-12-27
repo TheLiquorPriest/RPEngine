@@ -1,23 +1,21 @@
 // CORE §6.2. Explicit target identity and current physical presence are
 // preconditions for lending a single part. Cast never receive editorial input.
-import { sensoryDescription } from "../../minds/membrane";
-import { castText } from "../../guidance/world";
 import type { Sql } from "postgres";
 import type { SessionClient } from "rp-harness";
 import { advance } from "../../kernel/cow/write";
 import { lockBranch, json, receipt } from "../phase-a/store";
 import { getTier3Self } from "../../minds/tiers";
-import { projectProse } from "../prose";
-import { beatAudience, perceived, problem, type Beat } from "../phase-a/store";
+import { witnessedMoves } from "../phase-a/table";
+import { problem,type Beat } from "../phase-a/store";
 import type { Deliberation } from "../phase-a";
-import { roster, violation, type Participant } from "./workflows";
+import { violation,type Participant } from "./workflows";
 export async function trustedSpeaker(sql:Sql,plan:Deliberation,target:string) {
   const id=target.replace(/^character:/,"");
   const person=plan.cast.find(p=>p.entityId===id);
   if (!person?.placeId || !plan.places.includes(person.placeId)) throw problem("membrane_forbidden",403);
   const self=await getTier3Self(sql,{worldId:plan.worldId,branchId:plan.branchId,actorId:id,asOfStateSeq:plan.stateSeq});
   if (self?.castLineTrusted!==true || (self.seatTier!=="principal" && self.seatTier!=="supporting")) throw problem("line_review_required",409);
-  if (person.human && (person.mode==="off" || person.mode==="mind")) violation();
+  if (person.human && (String(person.mode)==="human_only" || person.mode==="off" || person.mode==="mind")) violation();
   return person;
 }
 export function directInput(plan:Deliberation,id:string) {
@@ -26,36 +24,6 @@ export function directInput(plan:Deliberation,id:string) {
   const own=plan.players.find(p=>p.seatId===actor);
   return {story:plan.inputFor("Principal Character").story,thought:own?.channels.thought,
     intent:own && {speech:own.channels.speech,action:own.channels.action}};
-}
-
-// Take-in begins only once the World and Chronicle transaction has committed.
-// Different actors advance independently. Each actor sees its own beats in order.
-export async function takeIn(sql:Sql,plan:Deliberation,beats:Beat[],
-  ensure:(p:Participant)=>Promise<void>,deliver:(actor:string,text:string)=>Promise<void>) {
-  const inbox=new Map<string,string[]>();
-  for (const beat of beats) {
-    const known=new Set(beatAudience(beat).knownSeatIds);
-    for (const witness of beat.witnesses ?? []) {
-      const actor=witness.actorId;
-      const part=known.has(actor)?projectProse(beat.prose,beat.speakerSpans ?? [],actor):
-        witness.clarity==="clear"?undefined:{clarity:witness.clarity,perceivedText:sensoryDescription(perceived(witness),witness.clarity)};
-      if (!part) continue;
-      const box=inbox.get(actor) ?? [];
-      const text=castText("proseLiteral" in part ? part.proseLiteral : part.perceivedText);
-      if (!text) continue;
-      box.push(text);
-      inbox.set(actor,box);
-    }
-  }
-  if (!inbox.size) return;
-  const people=await roster(sql,plan,[],[...inbox.keys()],plan.stateSeq);
-  const completed=await Promise.allSettled(people.map(async p=>{
-    if (p.human && p.mode==="off") return;
-    await ensure(p);
-    for (const text of inbox.get(p.entityId)!) await deliver(p.entityId,text);
-  }));
-  const failed=completed.flatMap(r=>r.status==="rejected"?[r.reason]:[]);
-  if (failed.length) throw new AggregateError(failed,"Some witnesses still need the saved scene.");
 }
 
 // An immutable notebook entry belongs to the take whose horizon the Author
@@ -89,4 +57,11 @@ export async function saveHorizon(sql:Sql,client:SessionClient,plan:Deliberation
   const posted=await client.mutateArtifact({action:"upsertPart",artifactId,partId:"horizon",
     expectedRevision:notebook.revision,authorSeatId:"lead",content:body,metadata:{turnSeq,takeId,pathEpoch}});
   if (!posted.ok) throw problem("target_changed",409);
+}
+
+// The collective can react only to what all of its participants perceived.
+// In particular, never lend it one of the members' private minds or desks.
+export function collectiveInput(parts:Beat[],people:Participant[]) {
+  const shared=people.map(p=>witnessedMoves(parts,p.entityId));
+  return [people.map(p=>p.canonicalName).join(", "),...shared[0].filter(text=>shared.every(lines=>lines.includes(text)))].join("\n");
 }

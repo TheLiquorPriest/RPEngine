@@ -8,6 +8,8 @@ import { beatSlice,problem,turnAt,type TakeRef,type TakeState } from "../phase-a
 import { ClaimGate,claimKeys } from "../claims";
 import { runEpoch } from "../company/checkpoints";
 
+import type { ConsolidationHooks } from "./keeper";
+
 type Envelope=TakeRef & {pathEpoch:number};
 type Stage=Extract<import("../claims").ClaimStage,"clerk"|"keeper"|"castlife">;
 const seatFor=(stage:Stage)=>stage==="castlife" ? "stage-director" : stage;
@@ -20,19 +22,17 @@ async function footprint(sql:Sql,ref:Envelope) {
   for (;;) {
     const rows=await sql`with ${turnAt(sql,ref)}, filed as (
       select distinct on (p.promise_id) p.promise_id,p.beat_index,p.canonical_target_id target,
-        p.reconciliation_unit_key unit,p.witness_seat_ids witnesses,p.spec_jsonb spec,p.offscreen_spec_jsonb offscreen,p.depends_on_ids parents
+        p.reconciliation_unit_key unit,p.witness_seat_ids witnesses,p.spec_jsonb spec,p.depends_on_ids parents
       from lineage l join rpe_v5.rpe_promise_ledger p on p.world_id=l.wid and p.branch_id=l.bid and p.state_seq<=l.cap
       join chosen t on t.active_take_id=p.take_id and t.path_epoch=p.path_epoch and t.turn_seq=p.literary_turn_seq
       where p.literary_turn_seq=${ref.turnSeq} and p.take_id=${ref.takeId} and p.path_epoch=${ref.pathEpoch}
-        and p.promise_id>${cursor} and not p.deleted and p.status not in ('superseded','dropped')
+        and p.kind<>'offscreen_character_beat' and p.promise_id>${cursor} and not p.deleted and p.status not in ('superseded','dropped')
       order by p.promise_id,l.hop desc,p.state_seq limit 100)
       select f.*,b.place_id,b.scene_focalizer_actor_id,b.speaker_spans from filed f
       left join (${beatSlice(sql,ref,ref.turnSeq,ref.takeId)}) b using(beat_index) order by f.promise_id limit 100`;
     for (const p of rows) {
       const actors=new Set<string>(p.witnesses),entities=new Set<string>(p.witnesses);
       const places=new Set<string>(),stores=new Set<string>();
-      for (const id of p.offscreen?.actorIds ?? []) { actors.add(id);entities.add(id); }
-      if (p.offscreen?.placeId) places.add(p.offscreen.placeId);
       if (p.target) {
         entities.add(p.target);
         places.add(p.target);
@@ -71,7 +71,20 @@ export async function settlementClaims(sql:Sql,ref:Envelope,stage:Stage,signal?:
     if (gate.contention) stop.abort(problem("claim_contention",409));
   });
   try {
-    await gate.acquire(await footprint(sql,ref));
+    const keys=await footprint(sql,ref);
+    if (stage==="keeper") {
+      let after="";
+      for (;;) {
+        const actors=await sql`SELECT DISTINCT k.key FROM rpe_v5.rpe_chronicle_beat b
+        CROSS JOIN LATERAL jsonb_object_keys(b.beat_actor_entry_points) k(key)
+        WHERE b.world_id=${ref.worldId} AND b.branch_id=${ref.branchId} AND b.turn_seq=${ref.turnSeq}
+          AND b.take_id=${ref.takeId} AND starts_with(k.key,'character:') AND k.key>${after} ORDER BY k.key LIMIT 200`;
+        keys.push(...claimKeys({actorIds:actors.map(r=>r.key.slice(10))}));
+        if (actors.length<200) break;
+        after=actors.at(-1)!.key;
+      }
+    }
+    await gate.acquire(keys);
     lifecycle.throwIfAborted();
   } catch (error) {
     await gate[Symbol.asyncDispose]();
@@ -139,4 +152,21 @@ export async function stageCastlife(tx:TransactionSql,ref:TakeRef & {pathEpoch:n
   flightLog.info({...ref,area:"turn",event:"castlife.staged",message:"Offstage schedule processed",
     data:{pathEpoch:ref.pathEpoch,events:events.length}});
   return events.length;
+}
+
+export type OffscreenRunner=(ref:Envelope,state:TakeState,signal?:AbortSignal,executor?:BlueprintExecutor)=>Promise<void>;
+
+// Agent conversations can take arbitrarily long. Never hold a branch
+// transaction or the unrelated schedule claims while they are running.
+export async function simulateOffscreen(sql:Sql,ref:Envelope,state:TakeState,hooks:ConsolidationHooks) {
+  if (hooks.offscreen) return hooks.offscreen(ref,state,hooks.signal,hooks.executor);
+  const {listPromises}=await import("../../kernel/promises");
+  let cursor:import("../../kernel/promises").PromiseQuery["cursor"];
+  do {
+    const due=await listPromises(sql,{worldId:ref.worldId,branchId:ref.branchId,realityId:state.realityId,
+      kind:"offscreen_character_beat",readyOnly:true,limit:64,cursor});
+    if (due.items.some(p=>p.turnSeq<=ref.turnSeq && (p.dueClockMs==null || p.dueClockMs<=state.endClock)))
+      throw problem("seat_fault",502);
+    cursor=due.nextCursor ?? undefined;
+  } while (cursor);
 }

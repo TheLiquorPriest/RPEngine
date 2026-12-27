@@ -16,6 +16,8 @@ import { SessionContract, type RphDaemonHandle, type HostGuidanceOverlayResult, 
   type RphDaemonOptions } from "rp-harness";
 import { createPiEmbeddingDriver, upsertSearchVectors } from "../../wiki/search";
 import { createPiSalienceTransport } from "../../minds/salience";
+import { settleBeatActors,type CastOptions } from "../../pipeline/company/settle-cast";
+import { runOffscreenPromises } from "../../pipeline/promises/offscreen";
 import type { ConsolidationHooks } from "../../pipeline/promises/clerk";
 import { ApiFault,head,type Context } from "./wire";
 
@@ -178,7 +180,19 @@ export async function createProviders(config: ModelSelection = {},host?: Guidanc
   if (gate && !classifier) throw new Error("Unknown salience model");
   const transport = gate && classifier && createPiSalienceTransport({ models,model:classifier,...gate });
   function consolidation(c: Context): ConsolidationHooks {
-    const hooks:ConsolidationHooks={};
+    const options=async():Promise<CastOptions>=>{
+      const {cut}=await head(c,{});
+      return {worldId:c.w,branchId:c.b,daemon:c.owner!.daemon,flightLog:c.owner!.flightLog,
+        model:config.chat ?? await (await import("./history")).defaultSavedModel(c.sql),
+        changed:()=>c.owner?.notifyBranch?.(c.b),
+        async guidance(path) {
+          const doc=await resolveArtifact(c.sql,c.w,cut,path,await shippedFile(workspace,path));
+          return doc?.content ?? "";
+        }};
+    };
+    const hooks:ConsolidationHooks={signal:c.signal,changed:()=>c.owner?.notifyBranch?.(c.b),
+      settleCast:async(ref,state,signal)=>settleBeatActors(c.sql,ref,state,await options(),signal),
+      offscreen:async(ref,state,signal,executor)=>runOffscreenPromises(c.sql,ref,state,options,signal,executor)};
     if (config.chat) {
       const model=models.getModel(config.chat.provider,config.chat.modelId);
       if (!model) throw new ApiFault("seat_fault","Choose an available Keeper connection.");

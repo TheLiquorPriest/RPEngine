@@ -3,7 +3,8 @@ import { advance } from "../../kernel/cow/write";
 import { flightLog } from "../../kernel/log";
 import { redactMuffledSpeech } from "../../kernel/spatial/sensory";
 import { positions, storedSeat, saveSeat } from "../../minds/tiers/seat";
-import { stageCastlife,settlementClaims } from "./castlife";
+import { finishCharacters,type Target } from "./settling-registry";
+import { stageCastlife,settlementClaims,simulateOffscreen } from "./castlife";
 import { effective, readCut } from "../../kernel/cow/read";
 import { artifactTranscript, syncArtifact, type DiegeticArtifact } from "../../blueprints/artifacts";
 import type { BlueprintExecutor } from "../../blueprints";
@@ -30,13 +31,13 @@ export interface Intersection {
   entityIds?: string[];
 }
 
-interface Waiting { sensoryId: string; actorId: string; perceivedText: string; clock: number }
+interface Waiting { portrayalMode?:Reflection["portrayalMode"]; sourceId:string; sensoryId: string; actorId: string; perceivedText: string; clock: number }
 type Regard=Omit<Tier3State["standingGraph"][string],"updatedAtTurnSeq">;
 type Subjective = Pick<Reflection,"sensoryId" | "subjectiveText"> &
   Partial<Pick<Reflection,"agendaLens" | "confidence" | "retention" | "emotionalCharge" | "claims">> & {regard?:Regard;active_plan?:{text:string;because:string}};
 
 async function encodeActor(tx: TransactionSql, ref: BranchRef & { takeId?: string }, realityId: string, seq: number,
-  actorId: string, page: Waiting[], stateSeq: number, reflected?: readonly Subjective[] | void) {
+  actorId: string, page: Waiting[], stateSeq: number, reflected?: readonly Subjective[] | void,frames?:Map<string,string>) {
   const key = { worldId: ref.worldId, branchId: ref.branchId, actorId };
   const slots = await listTier1Slots(tx,key);
   const self = await getTier3Self(tx,key);
@@ -53,7 +54,8 @@ async function encodeActor(tx: TransactionSql, ref: BranchRef & { takeId?: strin
         if (!source || source.perceivedText !== extractAndStripThoughtSpans(p.perceivedText).publicProse) throw problem("head_seq_conflict",409);
         const answer = reflections.get(p.sensoryId);
         return { sensoryId: p.sensoryId, worldClockMs: source.clock,
-          subjectiveText: answer?.subjectiveText ?? source.perceivedText, claims:answer?.claims,
+          enactedBySelf:!!source.portrayalMode,portrayalMode:source.portrayalMode,
+          subjectiveText:frames?.get(JSON.stringify([source.sourceId,actorId])) ?? answer?.subjectiveText ?? source.perceivedText, claims:answer?.claims,
           entityRefs:answer?.claims?.filter(c=>c.subjectKind!=="wiki").map(c=>c.subjectId),
           agendaLens: answer?.agendaLens ?? (lens || actorId), emotionalCharge: answer?.emotionalCharge ?? 0,
           confidence: answer?.confidence ?? (p.clarity === "clear" ? "certain" : "suspects"),
@@ -105,7 +107,7 @@ function intersects(sql: DB, reality: string, scope: Intersection) {
 async function waiting(sql: DB, ref: BranchRef, reality: string, seq: number, clock: number, scope?: Intersection) {
   const rows=await sql<(Waiting & Pick<Perception,'clarity'>)[]>`WITH ${sensory(sql,ref)}
     SELECT i.sensory_id AS "sensoryId",i.actor_id AS "actorId",i.clarity,i.perceived_text AS "perceivedText",
-      coalesce(r.world_clock_ms,${clock})::float8 AS clock
+      r.receipt_id AS "sourceId",r.after_slice->'enacted'->>i.actor_id AS "portrayalMode",coalesce(r.world_clock_ms,${clock})::float8 AS clock
     FROM sensory i LEFT JOIN rpe_v5.rpe_kernel_receipt r ON r.receipt_id=i.source_receipt_id
       AND r.world_id=${ref.worldId} AND r.reality_id=i.reality_id
     WHERE i.reality_id=${reality} AND i.encoding_state='heard_waiting'
@@ -160,7 +162,7 @@ async function takeIn(tx:TransactionSql,ref:BranchRef & { takeId?: string },seq:
 }
 
 export async function consolidate(tx: TransactionSql, ref: BranchRef & { takeId?: string }, reality: string, seq: number,
-  scope: Intersection | undefined, stateSeq: number, clock: number, scene=new Map<string,string>(),close=false) {
+  scope: Intersection | undefined, stateSeq: number, clock: number, scene=new Map<string,string>(),close=false,frames?:Map<string,string>) {
   if (scope && !scope.placeIds?.length && !scope.actorIds?.length && !scope.entityIds?.length)
     return { sensory: 0, promises: 0, intersectionMs: 0 };
   const started = performance.now();
@@ -175,7 +177,7 @@ export async function consolidate(tx: TransactionSql, ref: BranchRef & { takeId?
     const rows = await waiting(tx,ref,reality,seq,clock,scope);
     intersectionMs += performance.now() - start;
     for (const [actorId,page] of Map.groupBy(rows,row => row.actorId)) {
-      const encoded = await encodeActor(tx,ref,reality,seq,actorId,page,stateSeq);
+      const encoded = await encodeActor(tx,ref,reality,seq,actorId,page,stateSeq,undefined,frames);
       if (encoded !== page.length) throw problem("head_seq_conflict",409);
       scene.set(actorId,page.at(-1)!.perceivedText);
       sensory += encoded;
@@ -192,6 +194,9 @@ export async function clearBeatIndex(tx: TransactionSql, ref: TurnRef) {
 }
 
 export interface ConsolidationHooks {
+  settleCast?:(target:Target,state:import("../phase-a/store").TakeState,signal?:AbortSignal)=>Promise<Map<string,string>>;
+  offscreen?:import("./castlife").OffscreenRunner;
+  changed?:()=>void;
   signal?:AbortSignal;
   executor?:BlueprintExecutor;
   dream?:boolean;
@@ -251,7 +256,7 @@ async function bindArtifacts(tx:TransactionSql,ref:TurnRef & {takeId:string;path
       ), witnesses as (
         select entity_id from people where entity_id=any(${actorIds}::text[])
         union select entity_id from people join observers on actor_id=entity_id
-          where place_id=${beat.place_id} and state_json->>'presence' is distinct from 'away'
+          where cardinality(${actorIds}::text[])=0 and place_id=${beat.place_id} and state_json->>'presence' is distinct from 'away'
       ) insert into rpe_v5.rpe_cast_episode (episode_id,world_id,branch_id,reality_id,actor_id,
         state_seq,literary_turn_seq,world_clock_ms,summary_md,emotional_charge,retention,source_receipt_ids,
         mode,agenda_lens,sensory_fidelity,place_id,source_artifact_id)
@@ -357,6 +362,9 @@ async function consolidateTurn(sql: Sql, ref: TurnRef & {takeId:string;pathEpoch
         return indexed;
       });
       if (indexed === null) return { stage, status: "settled" as const, indexed: 0 };
+      if (!hooks.settleCast && Object.values(take.beat_actor_entry_points).some(points=>
+        Object.values(points).some(p=>p.needsSettlement))) throw problem("seat_fault",502);
+      const frames=await hooks.settleCast?.(ref,take.provenance,hooks.signal);
       const scene=new Map<string,string>();
       if (hooks.reflect) {
         for (;;) {
@@ -368,8 +376,8 @@ async function consolidateTurn(sql: Sql, ref: TurnRef & {takeId:string;pathEpoch
           for (const [actorId,rows] of actors) {
             const key={worldId,branchId,actorId};
             const [self,slots]=await Promise.all([getTier3Self(sql,key),listTier1Slots(sql,key)]);
-            const reflections=await hooks.reflect(rows.map(({sensoryId,actorId,perceivedText,clarity})=>
-              ({sensoryId,actorId,perceivedText,clarity})),{voiceFingerprint:self?.voiceFingerprint ?? "",
+            const reflections=await hooks.reflect(rows.map(({sensoryId,actorId,perceivedText,clarity,sourceId})=>
+              ({sensoryId,actorId,perceivedText:frames?.get(JSON.stringify([sourceId,actorId])) ?? perceivedText,clarity})),{voiceFingerprint:self?.voiceFingerprint ?? "",
               standingGraph:self?.standingGraph ?? {},coreConvictions:self?.coreConvictions ?? [],slots});
             const encoded=await sql.begin(async tx=>{
               const current=await ensureActive(tx);
@@ -377,7 +385,7 @@ async function consolidateTurn(sql: Sql, ref: TurnRef & {takeId:string;pathEpoch
               const head=await advance(tx,{...ref,realityId,expectedHeadSeq:current.headSeq,actorSeat:"Keeper",literaryTurnSeq:turnSeq});
               await receipt(tx,ref,{actor:"Keeper",kind:"settlement.keeper",summary:"Keeper consolidated witness reflections",
                 realityId,clock:take.provenance.endClock});
-              const count=await encodeActor(tx,ref,realityId,turnSeq,actorId,rows,head.seq,reflections);
+              const count=await encodeActor(tx,ref,realityId,turnSeq,actorId,rows,head.seq,reflections,frames);
               await leases.assert(tx);
               return count;
             });
@@ -423,7 +431,7 @@ async function consolidateTurn(sql: Sql, ref: TurnRef & {takeId:string;pathEpoch
           if (page.length<100) break;
           after=page.at(-1)!.actor_id;
         }
-        const counts=await consolidate(tx,ref,realityId,turnSeq,undefined,head.seq,take.provenance.endClock,scene,hooks.sceneClose);
+        const counts=await consolidate(tx,ref,realityId,turnSeq,undefined,head.seq,take.provenance.endClock,scene,hooks.sceneClose,frames);
         if (hooks.dream) await tx`update rpe_v5.rpe_cast_episode e set sensory_fidelity='faded'
           where world_id=${worldId} and branch_id=${branchId} and reality_id=${realityId} and literary_turn_seq<=${turnSeq}
             and retention='ephemeral' and sensory_fidelity<>'faded' and struck_at_state_seq is null
@@ -437,9 +445,12 @@ async function consolidateTurn(sql: Sql, ref: TurnRef & {takeId:string;pathEpoch
       });
       if (!counts) return {stage,status:"settled" as const,indexed:0};
       flightLog.info({...ref,area:"turn",event:"keeper.take_in",message:"Witness memories settled",data:{actors:scene.size}});
+      finishCharacters(sql,ref);
+      hooks.changed?.();
       await leases[Symbol.asyncDispose]();
       claims=undefined;
     }
+    await simulateOffscreen(sql,ref,take.provenance,hooks);
     const director=claims=await settlementClaims(sql,ref,"castlife",hooks.signal);
     await director.checkHold();
     return await sql.begin(async tx=>{
@@ -458,6 +469,8 @@ async function consolidateTurn(sql: Sql, ref: TurnRef & {takeId:string;pathEpoch
       return {stage,status:"settled" as const,indexed,...counts,sensory:reflected+(counts?.sensory ?? 0),castlife};
     });
   } catch (error) {
+    finishCharacters(sql,ref,error);
+    hooks.changed?.();
     if (error instanceof EpochChanged) return superseded(ref);
     if (hooks.signal?.aborted) throw error;
     const current=await sql.begin(async tx=>{

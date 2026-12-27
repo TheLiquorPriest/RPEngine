@@ -13,7 +13,7 @@ import { resolveCastObjection } from "../../minds/growth";
 import { flightLog } from "../../kernel/log";
 import { submit, openManagedSessionClient, type Observation } from "./session";
 export { openManagedSessionClient } from "./session";
-import { companyPlan, companyPlanSchema, loadWorkflow, skipTrial, skipTrialSchema, mindContract, mindReply, playerIntent, roster, violation, withinIntent, type Participant, type PlayerInput } from "./workflows";
+import { requireDeferredFilings, movementCast, companyPlan, companyPlanSchema, loadWorkflow, skipTrial, skipTrialSchema, mindContract, mindReply, playerIntent, roster, violation, withinIntent, type Participant, type PlayerInput } from "./workflows";
 import { auditCharacterMembrane } from "../zones";
 import { materialize, type SeatRun } from "../phase-a/material";
 import { extractAndStripThoughtSpans, projectProse, sanitizeProseAndExtractSpeakers } from "../prose";
@@ -21,9 +21,11 @@ import { recordSeatPrompt } from "../zones";
 import { resolve } from "node:path";
 import { laneRoles, CompanyRun, claimSteers } from "./lanes";
 import { retell } from "./retell";
-import { runEpoch } from "./checkpoints";
-import { ClaimGate, claimKeys } from "../claims";
-import { trustedSpeaker, directInput, takeIn, saveHorizon } from "./passthrough";
+import { entryHead } from "./settle-cast";
+import { runEpoch, replaceActorSpans } from "./checkpoints";
+import { LiveClaimGate, announceRelease } from "../promises/settling-registry";
+import { claimKeys } from "../claims";
+import { collectiveInput, trustedSpeaker, directInput, saveHorizon } from "./passthrough";
 import type { StudioConfig } from "../../guidance/studio";
 import type { EntryPoints } from "../phase-a/store";
 import type { Sql } from "postgres";
@@ -31,7 +33,7 @@ import { checkProtectedUnknowns } from "../../kernel/entities/locks";
 import { branch } from "../../kernel/cow/read";
 import type { TurnHost, Deliberation } from "../phase-a/index";
 import type { ReplyDraftPart } from "../phase-a/draft";
-import { beatSlice, problem, takeAt, type BranchRef, type Beat, type TurnRef, type Data } from "../phase-a/store";
+import { problem, type BranchRef, type Beat, type TurnRef, type Data } from "../phase-a/store";
 
 const lineReviewSchema=obj({voiceTrue:bool(),spontaneousTransfer:bool(),bindingCommitment:bool(),
   clerkPromiseIds:arr(str({minLength:1})),returnToSpeaker:opt(str({minLength:1}))});
@@ -88,7 +90,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       area:"draft",event,message,data:{runId,pathEpoch,...data}});
     const run=new CompanyRun(client,runId,takeId,pathEpoch,context.abortSignal,options.changed,audit,
       options.continuation ? takeId+"-continue-"+crypto.randomUUID():takeId);
-    run.claims=close.use(new ClaimGate(sql,{worldId,branchId},runId,author,"live_turn",context.abortSignal,
+    run.claims=close.use(new LiveClaimGate(sql,{worldId,branchId},runId,author,"live_turn",context.abortSignal,
       options.flightLog,options.changed));
     options.onCompany?.(run);
     audit("run.opened","The Company opened a turn.");
@@ -104,7 +106,14 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
     }
     const resolveSeat=async(actor:string,person?:Participant,lineActorId?:string)=>{
       context.abortSignal?.throwIfAborted();
-      try { return await lookupSeat(sql,options,actor,person,lineActorId); }
+      try {
+        const seat=await lookupSeat(sql,options,actor,person,lineActorId);
+        if (person?.role==="ensemble") {
+          seat.tools=seat.tools.filter(t=>t==="say" || t==="listen");
+          seat.toolSchema=JSON.stringify({tools:seat.tools});
+        }
+        return seat;
+      }
       catch (e) {
         reportSeatFault(identity(actor, person), e);
         throw e;
@@ -166,6 +175,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       if (!room.getSnapshot().room.members.includes(actorId)) await room.addMember({ actorId });
     }
     const settlement=async()=>{
+      if (options.continuation) await run.claims?.yield("released");
       for (const {actor} of settlementPasses) {
         if (actor==="stage-director") continue;
         await refresh(actor);
@@ -232,7 +242,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           seat.tools,seat.toolSchema,plan,person,placeId,index,run);
         const join=(segments:typeof prompt.systemBlocks)=>segments.map(b=>b.text).join("\n\n");
         if (person) audit("cast.membrane","Compiled witnessed arrival and personal stakes.",{
-          actorId:person.entityId,zoneTokens:prompt.breakdown.map(z=>z.estimatedTokens),
+          actorId:person.entityId,auditCharacterMembrane:0,zoneTokens:prompt.breakdown.map(z=>z.estimatedTokens),
           ...auditCharacterMembrane(prompt.blocks.map(b=>b.content).join("\n"))});
         const systemPrompt=join(prompt.systemBlocks.filter(b=>b.zone<2));
         const standing=await ensure(seat,systemPrompt,sessionClient);
@@ -248,7 +258,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         try {
           if (conversation.conversationId!==standing.conversationId && selected)
             await child.configure({model:selected,thinkingLevel:standing.thinkingLevel});
-          const before=child.getSnapshot().view.entries.at(-1)?.id ?? 0;
+          const before=child.getSnapshot().view.entries.at(-1)?.id ?? await entryHead(sql,id,conversation.conversationId);
           const result=await submit(child,join([...prompt.workingSetBlocks,...prompt.volatileBlocks]),callId,observer,signal,runId,
             conversation.conversationId===standing.conversationId?{client:sessionClient,actorId:actor}:undefined);
           const current=child.getSnapshot().view.entries;
@@ -388,8 +398,8 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         const target=plan.directPassThroughSeatId;
         run.direct=!!target;
         run.workflowId=requestedWorkflow;
-        const eligibleForLine=(p:Participant)=>p.castLineTrusted && p.tier==="principal" && p.placeId &&
-          plan.places.includes(p.placeId) && (!p.human || p.mode!=="off" && p.mode!=="mind");
+        const eligibleForLine=(p:Participant)=>p.castLineTrusted===true && (p.tier==="principal" || p.tier==="supporting") && p.placeId &&
+          plan.places.includes(p.placeId) && (!p.human || p.mode!=="off" && p.mode!=="mind" && String(p.mode)!=="human_only");
         const checkSpeaker=(actorId=plan.lineActorId ?? violation())=>{
           if (plan.lineActorId && actorId.replace(/^character:/,"")!==plan.lineActorId) violation();
           return trustedSpeaker(sql,plan,actorId);
@@ -403,9 +413,9 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
             runEpochId:runId,workflowId:requestedWorkflow,outline:plan.outline,lineActorId:plan.lineActorId,
             input:plan.inputFor("Author"),players:plan.players,places:plan.places,retelling:plan.retelling,
             room:company,pacingPosture:run.pacingPosture,seats:[...members,"referee"],alerts:[...plan.alerts.keys()].filter(id=>plan.active.some(p=>p.entityId===id)),
-            cast:plan.active.map(p=>({id:p.entityId,placeId:p.placeId,role:p.role,mode:p.mode,castLineTrusted:!!p.castLineTrusted})),
+            cast:plan.active.map(p=>({id:p.entityId,placeId:p.placeId,role:p.role,mode:p.mode,tier:p.tier,ensembleGroupId:p.ensembleGroupId,castLineTrusted:!!p.castLineTrusted})),
             ...requestedWorkflow==="auto" && {allowedWorkflows:lineEligible ? ["line",...withoutLine] : withoutLine},
-            ...escalate && {escalationReason:"line_requires_cast_line_trusted_principal"},
+            ...escalate && {escalationReason:"line_requires_cast_line_trusted_speaker"},
             outputSchema:companyPlanSchema};
           return companyPlan(await speak(await resolveSeat(author),JSON.stringify(payload),
             run.artifactKey+(escalate ? "/author/escalate" : "/author"),plan));
@@ -508,7 +518,8 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           } while (lineFeedback);
           if (!run.direct && p && !reviewedLine) throw problem("line_review_required",409);
           if (p) plan.consulted.add(p.entityId);
-          yield {authorSeatId:actor,partName:"0",prose,placeId:p?.placeId ?? plan.places[0],mode:"asked" as const};
+          yield {authorSeatId:actor,partName:"0",prose,entryPoints:{...plan.entries},
+            portrayals:p?[{actorId:p.entityId,portrayalMode:"dedicated_agent" as const,bid:prose}]:[],placeId:p?.placeId ?? plan.places[0],mode:"asked" as const};
           return;
         }
         if (!selected || !selected.movements.length) throw problem("empty_reply",409);
@@ -517,56 +528,73 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         // Narrator owns assigned movements. Editor receives only existing
         // parts. Only an objection or explicit fracture reopens Author work.
         const crew=[...seats].filter(s=>s!==author && s!=="editor" && s!==narrator && members.concat("referee").includes(s));
-        const requested=new Set(selected.cast.map(id=>id.replace(/^character:/,"")));
-        const actors=plan.active.filter(p=>requested.has(p.entityId));
-        if ([...requested].some(id=>!plan.cast.some(p=>p.entityId===id))) throw problem("seat_forbidden",403);
-        const available=new Set(actors.map(p=>p.entityId));
-        const castSeats=actors.map(p=>"character:"+p.entityId);
+        const assignments=(m:typeof selected.movements[number])=>
+          movementCast({...selected,beats:run.sections},run.movements.get(m.partId) ?? m,plan.active);
+        if (selected.cast.some(id=>!plan.cast.some(p=>p.entityId===id.replace(/^character:/,"")) &&
+          ![...selected.movements,...run.sections].some(b=>b.portrayals?.some(p=>p.actorId===id && p.portrayalMode==="post_release_agent"))))
+          throw problem("seat_forbidden",403);
+        const planned=selected.movements.flatMap(assignments);
+        const available=new Set(planned.map(p=>p.actorId));
+        const castSeats=[...new Set([...available].map(id=>"character:"+id).concat(planned.map(p=>p.actor)))];
         run.lanes.set("Cast",castSeats);
         await run.claims?.acquire(claimKeys({actorIds:[...available]}));
-        await Promise.all(actors.map(p=>refresh("character:"+p.entityId,p)));
-        if (castSeats.length) await channel(run.laneRoom("Cast"),castSeats,true);
+        await Promise.all(plan.active.filter(p=>available.has(p.entityId)).map(p=>refresh("character:"+p.entityId,p)));
+        if (castSeats.length) await channel(run.laneRoom("Cast"),castSeats.filter(a=>a.startsWith("character:")),true);
         await run.check("table.seat");
-        await run.openKnots({...selected,beats:run.sections.map(b=>({...b,members:b.members?.filter(id=>available.has(id))}))},available,close);
+        await run.openKnots({...selected,beats:run.sections.map(b=>({...b,members:b.members?.filter(id=>
+          selected.movements.some(m=>m.feedsFromSectionIds.includes(b.id) && assignments(m).some(a=>
+            a.actorId===id && a.portrayalMode==="dedicated_agent")))}))},available,close);
         await run.check("beat.dispatch");
-        const requests=[...crew.map(actor=>({actor,person:undefined as Participant|undefined})),
-          ...actors.map(person=>({actor:"character:"+person.entityId,person}))];
-        const jobs=requests.map(async ({actor,person})=>{
-          const prior=plan.castResults.find(r=>r.actor===actor);
+        const dispatch=async(actor:string,person?:Participant,partId?:string,index=inputCount,collective?:string)=>{
+          const prior=plan.castResults.find(r=>r.actor===actor && (r as {partId?:string}).partId===partId);
           if (prior) {if (person && prior.consulted) plan.consulted.add(person.entityId);return prior;}
           const seat=await resolveSeat(actor,person),placeId=person?.placeId;
           const own=plan.players.find(p=>p.seatId===person?.entityId);
           const mind=person?.human && person.mode==="mind";
           const body=person ? {mode:person.human?person.mode:undefined,
-            thought:own?.channels.thought,intent:own && {speech:own.channels.speech,action:own.channels.action},
+            thought:own?.channels.thought,intent:collective ?? (own && {speech:own.channels.speech,action:own.channels.action}),
             outputSchema:mind?mindContract:undefined} : {room:actor==="referee"?run.laneRoom("GM"):company,
             runEpochId:runId,beats:run.sections,lockedRevision:run.lockedRevision,outcomes:plan.outcomes,
             input:plan.inputFor(roles[seat.role]),...actor===author && {seats:[...seats],cast:[...available],movements:selected.movements}};
-          const raw=await speak(seat,JSON.stringify(body),run.artifactKey+"/company/"+actor,plan,placeId,inputCount);
+          const raw=await speak(seat,JSON.stringify(body),run.artifactKey+"/company/"+actor+"/"+(partId ?? "crew"),plan,placeId,index);
           if (person?.human && person.mode==="spirit" && raw.trim()) {
             const {proseLiteral}=sanitizeProseAndExtractSpeakers(raw,plan.cast);
             if (!await run.confirmSpirit(person,proseLiteral)) withinIntent(playerIntent(own),proseLiteral);
           }
-          const result={actor,placeId,consulted:!!person && plan.consulted.has(person.entityId),
+          const result={actor,partId,placeId,consulted:!!person && plan.consulted.has(person.entityId),
             reply:mind?undefined:raw,...mind && {mind:mindReply(raw),inferredByUnderstudy:true}};
           plan.castResults.push(result);
           return result;
-        });
+        };
+        const jobs=crew.map(actor=>dispatch(actor));
         const finished=Promise.allSettled(jobs);
+        const points=new Map<string,EntryPoints>();
         const feeds=async(m:typeof selected.movements[number])=>{
           const sections=run.sections.filter(b=>m.feedsFromSectionIds.includes(b.id));
-          // Only active seats select bids. The writer receives the remaining commitments as prose.
-          const knownActors=new Set(requests.flatMap(({actor,person})=>person ? [actor,person.entityId] : [actor]));
-          const seatCommitments=m.commitments.filter(c=>knownActors.has(c) || knownActors.has(c.replace(/^character:/,"")));
-          const proseCommitments=m.commitments.filter(c=>!knownActors.has(c) && !knownActors.has(c.replace(/^character:/,"")));
-          const needed=new Set([...seatCommitments,...seatCommitments.map(c=>c.replace(/^character:/,"")),
-            ...sections.flatMap(b=>b.members ?? [])]);
-          const bids=await Promise.all(jobs.filter((_,i)=>{
-            const {actor,person}=requests[i];
-            if (needed.has(actor) || person && needed.has(person.entityId)) return true;
-            return person ? (!person.placeId || person.placeId===m.placeId) : !seatCommitments.length;
-          }));
-          run.closeFeeds([...sections.map(b=>b.id),...bids.flatMap(b=>[b.actor,b.actor.replace(/^character:/,"")]),...proseCommitments]);
+          const cast=assignments(m),actors=new Map<string,Participant>();
+          await run.claims?.acquire(claimKeys({actorIds:cast.map(a=>a.actorId)}));
+          for (const a of cast) if (!available.has(a.actorId)) {
+            await refresh("character:"+a.actorId,a.person);
+            available.add(a.actorId);
+            castSeats.push("character:"+a.actorId);
+          }
+          for (const a of cast) {
+            if (a.portrayalMode==="direct_authorial") continue;
+            if (a.portrayalMode==="dedicated_agent") actors.set(a.actor,a.person);
+            else actors.set(a.actor,{entityId:a.actor,role:"ensemble",tier:"supporting",human:false,mode:"off",
+              placeId:a.person.placeId,canonicalName:cast.filter(b=>b.actor===a.actor).map(b=>b.person.canonicalName).join(", ")});
+          }
+          const ids=cast.flatMap(a=>[a.actor,a.actorId,"character:"+a.actorId]);
+          const known=new Set([...crew,...ids]);
+          const proseCommitments=m.commitments.filter(c=>!known.has(c));
+          const needed=new Set(m.commitments.filter(c=>known.has(c)));
+          const index=inputCount+selected.movements.findIndex(item=>item.partId===m.partId);
+          const bids=await Promise.all([...jobs.filter((_,i)=>!needed.size || needed.has(crew[i])),
+            ...Array.from(actors,([actor,p])=>dispatch(actor,p,m.partId,index,
+              p.role==="ensemble" ? collectiveInput(plan.parts,cast.filter(a=>a.actor===actor).map(a=>a.person)) : undefined))]);
+          points.set(m.partId,Object.fromEntries([...actors.keys()].flatMap(actor=>
+            plan.entries[actor] ? [[actor,plan.entries[actor]]] : [])));
+          run.closeFeeds([...sections.map(b=>b.id),...bids.map(b=>b.actor),...ids,...proseCommitments]);
           return {bids,proseCommitments};
         };
         try {
@@ -607,8 +635,11 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
                 await run.ready();
               } while (run.superseded().includes(movement));
               if (run.atCutoff) break;
+              requireDeferredFilings(run.sections,[movement],run.filings.values());
               yield {authorSeatId:m.writer,partName:m.partId,prose,placeId:movement.placeId,sceneFocalizerActorId:m.sceneFocalizerActorId,
-                entryPoints:{...plan.entries},mode:"asked" as const};
+                entryPoints:{...Object.fromEntries(Object.entries(plan.entries).filter(([a])=>! /^(character|ensemble):/.test(a))),...points.get(m.partId)},
+                portrayals:assignments(m).map(({actorId,actor,portrayalMode})=>({actorId,portrayalMode,
+                  bid:plan.castResults.find(r=>r.actor===actor && (r as {partId?:string}).partId===m.partId)?.reply})),mode:"asked" as const};
             }
             if (run.atCutoff) break;
             for (const result of await finished) if (result.status==="rejected" && !run.atCutoff) throw result.reason;
@@ -630,12 +661,9 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         }
       },
       postRelease(plan,beats) {
-        const witnesses=takeIn(sql,plan,beats,async p=>{await refresh("character:"+p.entityId,p);},deliver);
-        const collected=Promise.allSettled([witnesses]);
-        close.defer(async()=>{
-          const [outcome]=await collected;
-          if (outcome.status==="rejected") throw outcome.reason;
-        });
+        for (const beat of beats) if (beat.portrayals) beat.portrayals=beat.portrayals.map(({bid,...choice})=>choice);
+        announceRelease(sql,plan,pathEpoch,beats,run.filings.values());
+        options.changed?.();
         if (!run.direct) return;
         // Own a separate Chord handle. withHost may dispose the release
         // session as soon as settlement finishes, even on a slow provider.
@@ -659,35 +687,8 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         options.trackHorizon?.(pending);
       },
       async replaceSpan(ref) {
-        const old=await takeAt(sql,ref,ref.replacedTakeId),points=old.beat_actor_entry_points ?? {};
-        const ranges=new Map<string,{first:number;last:number;conversationId?:number}>();
-        for (const [idx,actors] of Object.entries(points)) {
-          if (+idx<ref.fromBeatIndex || ref.kept && +idx!==ref.fromBeatIndex) continue;
-          for (const [actor,entry] of Object.entries(actors)) {
-            const prior=points[+idx-1]?.[actor];
-            if (prior?.entryId===entry.entryId || !entry.firstEntryId) continue;
-            const range=ranges.get(actor);
-            ranges.set(actor,{first:Math.min(range?.first ?? Infinity,+entry.firstEntryId),
-              last:Math.max(range?.last ?? 0,+entry.entryId),conversationId:entry.conversationId});
-          }
-        }
-        const rows=await sql`SELECT prose_literal,membrane_acl FROM (${beatSlice(sql,ref,ref.turnSeq,ref.takeId)}) b
-          WHERE beat_index>=${ref.fromBeatIndex} AND (NOT ${ref.kept} OR beat_index=${ref.fromBeatIndex})
-          ORDER BY beat_index LIMIT 24`;
-        for (const [actor,range] of ranges) {
-          const standing=client.getSnapshot().actors.find(a=>a.id===actor);
-          if (!standing || range.conversationId && standing.conversationId!==range.conversationId) continue;
-          const child=await client.openChild(standing.conversationId);
-          try {
-            const entryIds=child.getSnapshot().view.entries.filter(e=>e.id>=range.first && e.id<=range.last).map(e=>e.id);
-            if (!entryIds.length) continue;
-            const seat=actor.startsWith("character:") ? actor.slice(10):undefined;
-            const replacement=rows.filter(b=>!seat || b.membrane_acl.knownSeatIds?.includes(seat))
-              .map(b=>extractAndStripThoughtSpans(b.prose_literal).renderForViewer(seat)).join("\n");
-            if (!await client.excise({actorId:actor,conversationId:standing.conversationId,entryIds,replacement}))
-              throw problem("conflicts_unresolved",409);
-          } finally { await child.close(); }
-        }
+        await replaceActorSpans(sql,client,ref);
+        await run.claims?.yield("released");
       },
       retell:(ref,change)=>retell(sql,host,run,worldId,branchId,ref,change),
       async impersonate(actorId,mode,intent) {

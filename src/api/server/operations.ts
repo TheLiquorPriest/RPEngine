@@ -19,6 +19,8 @@ import { hamfastRoutes, branchPov } from "../routes/v53-hamfast";
 import { catalogRoute, protectEffort } from "../actions";
 import { effortDocument } from "../actions/actions";
 import { artifactRoutes } from "../routes/artifacts";
+import { liveSettlingRoutes } from "../routes/live-settling";
+import { retireProgress } from "../../pipeline/promises/settling-registry";
 import { promiseRoutes } from "../routes/promises";
 import { windowsWorkspaceRoutes } from "../routes/windows-workspace";
 import { history, withTurnDeletion } from "./history";
@@ -28,7 +30,7 @@ import { graph } from "../routes/world-cast-wiki";
 import { library } from "../routes/library";
 import { ApiFault, branch, branchKey, head, invalid, key, match, missing, one, world, type Context, type Viewer, type Route } from "./wire";
 
-export const routes: Route[] = [catalogRoute(()=>routes),...hamfastRoutes,...atlasCaseboardRoutes,...promiseRoutes,...artifactRoutes,...windowsWorkspaceRoutes,...studioRoutes,...ingestionEpochRoutes,...systemOpsRoutes,...connectionsAcpRoutes,...hudRoutes,...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
+export const routes: Route[] = [catalogRoute(()=>routes),...hamfastRoutes,...atlasCaseboardRoutes,...promiseRoutes,...liveSettlingRoutes,...artifactRoutes,...windowsWorkspaceRoutes,...studioRoutes,...ingestionEpochRoutes,...systemOpsRoutes,...connectionsAcpRoutes,...hudRoutes,...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
 export type RpeV5Operation = (context: Context, input: Record<string, unknown>) => Promise<unknown>;
 export interface RpeV5ServiceHooks {
   evaluateMacros?: RpeV5Operation;
@@ -152,6 +154,8 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
       method === "DELETE" && path === branch + "/turns/:turnSeq"
         ? await withTurnDeletion(c, input as { expectedHeadSeq?: number }, dispatchWorker)
         : await dispatchWorker(input);
+    if (method==="DELETE" && path===branch+"/turns/:turnSeq")
+      retireProgress(c.sql,{worldId:w,branchId:b},Number(params.turnSeq));
     if (path==="/integrations/pending-requests/batch-approve")
       return await finishBatch(c,result as Parameters<typeof finishBatch>[1]);
     // The actor has committed before the owner tells live sessions to reload.

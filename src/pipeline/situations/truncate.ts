@@ -185,6 +185,13 @@ export async function archiveFromTurn(tx:TransactionSql,ref:TurnRef & {expectedH
     const headSeq = Number(first.post_turn_state_seq)>0 || Number(first.pre_turn_state_seq)>0
       ? Number(first.pre_turn_state_seq) : Number(first.prior_committed_state_seq ?? Number(first.committed_state_seq)-1);
     if (!Number.isSafeInteger(headSeq) || headSeq<0 || headSeq>h.headSeq) throw problem("schema_invalid");
+    // Keep per-beat settlement pins with the undo archive. The owner
+    // restores the first archived turn's checkpoint after this transaction.
+    await tx`UPDATE rpe_v5.rpe_chronicle_take k SET beat_actor_entry_points=k.beat_actor_entry_points || pins.entries
+      FROM (SELECT take_id,jsonb_object_agg(beat_index,beat_actor_entry_points) entries
+        FROM rpe_v5.rpe_chronicle_beat WHERE world_id=${worldId} AND branch_id=${branchId}
+        AND turn_seq=${turnSeq} AND beat_actor_entry_points<>'{}'::jsonb GROUP BY take_id) pins
+      WHERE k.world_id=${worldId} AND k.branch_id=${branchId} AND k.turn_seq=${turnSeq} AND k.take_id=pins.take_id`;
     const headTurnSeq = turnSeq-1;
     const cut = await readCut(tx,{ worldId,branchId,asOfStateSeq:headSeq,asOfTurnSeq:headTurnSeq });
     const { ancestry, base } = await slicesAt(tx,h,headSeq);

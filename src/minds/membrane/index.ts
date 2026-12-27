@@ -120,6 +120,8 @@ export async function markSensoryAlerted(sql: MindSql, key: ActorKey & {
 }
 
 export interface Reflection {
+  enactedBySelf?: boolean;
+  portrayalMode?: import("../../kernel/types").PortrayalMode;
   sensoryId: string;
   subjectiveText: string;
   agendaLens: string;
@@ -184,7 +186,7 @@ async function encodeBatch(sql: MindSql, input: Consolidation, waiting: Percepti
     };
     if (!kernelValidators.tier2KeystoneMemory.check(memory) || !r.agendaLens.trim() || !r.subjectiveText.trim()
       || !Number.isFinite(r.worldClockMs) || !Number.isFinite(r.emotionalCharge)) throw new TypeError("Invalid reflection");
-    return { sensoryId: r.sensoryId, ...memory, clarity: receipt.clarity,
+    return { sensoryId: r.sensoryId, ...memory,enactedBySelf:r.enactedBySelf ?? false,portrayalMode:r.portrayalMode, clarity: receipt.clarity,
       realityId: receipt.realityId, claims: r.claims ?? (r.claim ? [r.claim] : []) };
   });
   if (byId.size) throw new TypeError("Each waiting perception needs an encoding");
@@ -195,14 +197,14 @@ async function encodeBatch(sql: MindSql, input: Consolidation, waiting: Percepti
     const successful = encoded.filter(r => ids.has(r.sensoryId));
     const rows = await tx`INSERT INTO rpe_v5.rpe_cast_episode (episode_id,world_id,branch_id,reality_id,actor_id,
         state_seq,literary_turn_seq,world_clock_ms,summary_md,emotional_charge,retention,source_receipt_ids,
-        mode,agenda_lens,sensory_fidelity,entity_refs,place_id)
+        mode,agenda_lens,sensory_fidelity,entity_refs,place_id,enacted_by_self,portrayal_mode)
       SELECT "memoryId",${worldId},${branchId},"realityId",${actorId},${head},"turnSeq","worldClockMs","subjectiveText",
         "emotionalCharge",retention,ARRAY[(provenance#>>'{sourceReceiptIds,0}')::uuid],
         CASE WHEN clarity IN ('muffled','indistinct') THEN 'overheard' ELSE 'witnessed' END,provenance->>'agendaLens',
-        CASE WHEN clarity='visual_only' THEN 'visual_only' WHEN clarity='clear' THEN 'vivid' ELSE 'muffled' END,"entityRefs","placeId"
+        CASE WHEN clarity='visual_only' THEN 'visual_only' WHEN clarity='clear' THEN 'vivid' ELSE 'muffled' END,"entityRefs","placeId","enactedBySelf","portrayalMode"
       FROM jsonb_to_recordset(${JSON.stringify(successful)}::text::jsonb) AS r(
         "memoryId" uuid,"realityId" text,"turnSeq" bigint,clarity text,"worldClockMs" float8,"subjectiveText" text,
-        "emotionalCharge" float8,retention text,"entityRefs" text[],"placeId" text,provenance jsonb) LIMIT ${successful.length}`;
+        "emotionalCharge" float8,retention text,"entityRefs" text[],"placeId" text,provenance jsonb,"enactedBySelf" boolean,"portrayalMode" text) LIMIT ${successful.length}`;
     if (rows.count !== successful.length) throw new MembraneForbiddenError();
     await recordChanges(tx,input,"memory",input.turnSeq ?? head,successful.map(r => ({
       id:r.memoryId,actorId,previous:null,next:{provenance:r.provenance},

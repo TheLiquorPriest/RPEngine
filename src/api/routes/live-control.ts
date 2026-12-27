@@ -19,6 +19,7 @@ import { pov } from "../server/blueprint";
 import { movementFields } from "../../pipeline/company/workflows";
 import { branch,bytes,change,denied,empty,head,id,invalid,missing,page,ref,route,seq,type Context,type Head,type Route } from "../server/wire";
 import { graph } from "./world-cast-wiki";
+import { liveSummary } from "./live-settling";
 import { stage } from "./stage";
 import { settlementPasses } from "../../pipeline/seats";
 import { deskPane,deskRevisions } from "./windows-workspace";
@@ -601,27 +602,34 @@ async function settlement(c:Context,h:Head) {
   return {settlingTurnSeq:row?.seq ?? null,stage:row?.stage ?? "idle",pendingWorldDetailsCount:row?.n ?? 0,
     affectedWorkspaceIds:row?.ids ?? []};
 }
-async function board(c:Context) {
+async function board(c:Context,showSettling:boolean) {
   const h=await head(c,{}),t=active(c),run=t?.company;
   const settling=registry(c).settling.get(c.b)?.values().next().value;
   const snap=(run ?? settling?.company)?.client.getSnapshot();
-  const [state,actors,summary,queue]=await Promise.all([snap ?? passiveState(c,h.cut.rphSessionId),
-    snap?.actors ?? c.owner!.daemon.readPlane.readActors(h.cut.rphSessionId),settlement(c,h),decisions(c,h)]);
+  const [state,actors,queue]=await Promise.all([snap ?? passiveState(c,h.cut.rphSessionId),
+    snap?.actors ?? c.owner!.daemon.readPlane.readActors(h.cut.rphSessionId),decisions(c,h)]);
+  const live=liveSummary(c,h);
   const holds=state.holds,needsYouNow=queue.map(d=>d.item);
   const scoped={sessionHeld:!!holds?.sessionHold,roomHeldIds:open(c)?Object.keys(holds?.roomHolds ?? {}):[],
     actorHeldIds:open(c)?Object.keys(holds?.actorHolds ?? {}):[],
     standingPausedActorIds:open(c)?actors.filter(a=>a.standingPaused).map(a=>a.id):[]};
   const header={headStateSeq:h.n,headTurnSeq:h.cut.asOfTurnSeq,headEventSeq:observeHead(c,state.headEventSeq),
-    holds:scoped,pollActive:!!(t || settling)};
+    holds:scoped,pollActive:!!t || live.settling};
   if (!open(c)) return {...header,view:{veil:"down",...await perception(c,h,t),needsYouNow,
-    settlementStatus:settling || summary.stage!=="idle"?"updating":"idle",canStop:header.pollActive,canSwitchToShowrunner:true}};
-  const [revs,summaries,commandReceipts]=await Promise.all([revisions(c,h.cut.rphSessionId,actors),windows(c,h,t?.takeId),receipts(c)]);
+    settlementStatus:live.settling?"updating":"idle",canStop:!!(t || settling),canSwitchToShowrunner:true}};
+  const [revs,summaries,commandReceipts,summary]=await Promise.all([
+    revisions(c,h.cut.rphSessionId,actors),windows(c,h,t?.takeId),receipts(c),settlement(c,h)]);
   const lanes=Object.keys(laneRoles).map(id=>{
     const laneId=id.toLowerCase().replaceAll(" ","-");
     const seatIds=run?.lanes.get(id) ?? actors.filter(a=>laneRoles[id as keyof typeof laneRoles].includes(a.id) ||
       id==="Cast" && a.id.startsWith("character:")).map(a=>a.id);
     return {laneId,label:id,seatIds,executionRev:groupRev("room:"+(run?.laneRoom(id) ?? "lane-"+laneId),seatIds,revs)};
   });
+  const movement=run && [...run.movements.values()].find(m=>m.beatIndex===(run.currentDraftingBeatIndex || 1));
+  const assignments=new Map((showSettling && movement ? [
+    ...run!.sections.filter(b=>movement.feedsFromSectionIds.includes(b.id)).flatMap(b=>b.portrayals ?? []),
+    ...movement.portrayals ?? []] : []).map(p=>[p.actorId.replace(/^character:/,""),p.portrayalMode]));
+  const detail=showSettling ? live : undefined;
   const seats=actors.map(a=>{
     const s=t?.seats.get(a.id),metrics=run?.metrics.get(a.id);
     const roomHeld=Object.keys(holds?.roomHolds ?? {}).some(room=>snap?.rooms.some(r=>r.id===room && r.members.includes(a.id)) ||
@@ -631,7 +639,12 @@ async function board(c:Context) {
       needsYouNow.some(d=>d.seatId===a.id)?"asking":s?.status==="faulted"?"failed":s?.status==="ready"?"done":
       s?.currentTool?"tool":s?.status ?? "idle";
     const laneId=lanes.find(l=>l.seatIds.includes(a.id))?.laneId;
-    return {seatId:a.id,conversationId:String(run?.conversations.get(a.id) ?? a.conversationId),laneId,
+    const actorId=a.id.replace(/^character:/,"");
+    const portrayalMode=showSettling && a.id.startsWith("character:") ?
+      assignments.get(actorId) ?? (detail?.offscreenSimulations.some(s=>s.status==="running" && s.actorIds.includes(actorId)) ?
+        "post_release_agent" : movement?.activeCastIds?.includes(actorId) || run?.lineActorId===actorId ||
+          run?.lanes.get("Cast")?.includes(a.id) ? "dedicated_agent" : undefined) : undefined;
+    return {seatId:a.id,portrayalMode,conversationId:String(run?.conversations.get(a.id) ?? a.conversationId),laneId,
       seatDisplayName:a.name,role:a.role,status,executionRev:revs.get(a.id),standingPaused:a.standingPaused,
       connectionName:s?.connectionName ?? a.model?.provider,modelId:s?.modelId ?? a.model?.modelId,effort:s?.effort ?? a.thinkingLevel,
       currentToolLabel:s?.currentTool && humanizeToolName(s.currentTool),cacheHitRatio:metrics?.cacheHitRatio,
@@ -640,7 +653,7 @@ async function board(c:Context) {
     .sort((a,b)=>Number(b.seatId==="lead")-Number(a.seatId==="lead"));
   const activeSeats=seats.filter(s=>!["idle","done"].includes(s.status));
   const waitEdges=Object.values(snap?.waitGraph?.edges ?? {}).map(e=>({fromNodeId:e.waiterNodeId,toNodeIds:e.targetNodeIds,kind:e.kind}));
-  return {...header,view:{veil:"showrunner",activeSeatCount:activeSeats.length,activeSeats,author:seats.find(s=>s.seatId==="lead"),
+  return {...header,view:{veil:"showrunner",...detail,activeSeatCount:activeSeats.length,activeSeats,author:seats.find(s=>s.seatId==="lead"),
     runEnvelope:t ? {turnSeq:t.turnSeq,takeId:t.takeId,beatIndex:run?.currentDraftingBeatIndex || t.beat || 0,
     lastReleasedBeatIndex:run?.lastReleasedBeatIndex ?? 0,cutoffAfterBeatIndex:run?.cutoffAfterBeatIndex,
     pathEpoch:run?.pathEpoch ?? 1,stateSeq:t.headSeq,workflowId:run?.workflowId ?? t.workflowKind,startedAtMs:t.startedAtMs,
@@ -688,7 +701,7 @@ async function events(c:Context,q:{afterEventSeq:number;limit?:number}) {
 const amend=obj({action:oneOf(["begin","save_relock","cancel"]),expectedRevision:seq,
   outlineDraft:opt(obj({beats:arr(obj({...movementFields,id,content:requiredText,placeId:opt(id),acousticZoneId:opt(id),members:opt(arr(id))}))}))});
 export const liveControlRoutes:Route[]=[
-  route("GET",live,"owner_any_veil",obj({peek}),(c,q)=>board(sheet(c,q.peek))),
+  route("GET",live,"owner_any_veil",obj({peek}),(c,q)=>board(sheet(c,q.peek),open(c))),
   route("GET",live+"/events","owner_any_veil",obj({afterEventSeq:seq,limit:page.limit,peek}),
     (c,q)=>events(sheet(c,q.peek),q)),
   route("POST",live+"/steers","owner_any_veil",steer,steerSeat,"main"),

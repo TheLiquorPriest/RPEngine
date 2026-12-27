@@ -402,7 +402,8 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       if (!ids.length) return;
       const {roster,violation}=await import("../../pipeline/company/workflows");
       for (const seat of await roster(c.sql,ref(c),[],ids,asOfStateSeq)) {
-        if (seat.human && seat.mode!=="free") violation();
+        if (!seat.human && String(seat.mode)!=="human_only") continue;
+        if (seat.mode!=="free") violation();
         const [consulted]=await c.sql`SELECT 1 FROM rpe_v5.rpe_turn_seat_context_trace t
           WHERE t.world_id=${w} AND t.branch_id=${b} AND t.literary_turn_seq=${live && active ? active.turnSeq:h.cut.asOfTurnSeq+1}
             AND t.seat_id=${"character:"+seat.entityId} AND t.take_id=coalesce(${live?.takeId ?? null},

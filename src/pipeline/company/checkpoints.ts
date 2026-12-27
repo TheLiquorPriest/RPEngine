@@ -2,7 +2,9 @@
 // append desk and Promise versions in the transaction that installs the take.
 import type { Sql,TransactionSql } from "postgres";
 import type { SessionClient } from "rp-harness";
-import { json,problem,type TakeRef,type TurnRef,type BranchRef } from "../phase-a/store";
+import { flightLog } from "../../kernel/log";
+import { extractAndStripThoughtSpans } from "../prose";
+import { json,problem,beatSlice,takeAt,storedBeats,type DB,type EntryPoints,type TakeRef,type TurnRef,type BranchRef } from "../phase-a/store";
 
 export function runEpoch(ref:TakeRef,pathEpoch:number) {
   return ref.branchId+":"+ref.turnSeq+":"+ref.takeId+":e"+pathEpoch;
@@ -132,6 +134,20 @@ async function legacySeats(sql: Sql, ref: TurnRef, sessionId: string, actors: Ac
   return seats;
 }
 
+export async function mergedBeatPoints(sql:DB,ref:TakeRef,points:Record<number,EntryPoints>) {
+  const merged={...points};
+  let cursor=-1;
+  for (;;) {
+    const rows=await sql`SELECT beat_index,beat_actor_entry_points FROM (${storedBeats(sql,ref,ref.turnSeq,ref.takeId)}) b
+      WHERE beat_index>${cursor} ORDER BY beat_index LIMIT 64`;
+    for (const row of rows) {
+      cursor=row.beat_index;
+      merged[cursor]={...merged[cursor],...row.beat_actor_entry_points};
+    }
+    if (rows.length<64) return merged;
+  }
+}
+
 export async function restoreTranscripts(sql: Sql, ref: TurnRef, old: string, sessionId: string,
   client: SessionClient, fresh: boolean) {
   const [row] = await sql`SELECT path_epoch, pre_draft_checkpoint_jsonb, pre_release_checkpoint_jsonb, beat_actor_entry_points
@@ -143,10 +159,19 @@ export async function restoreTranscripts(sql: Sql, ref: TurnRef, old: string, se
   if (!stop.ok) throw problem("target_changed", 409);
   const actors = client.getSnapshot().actors;
   if (!actors.length) return point?.seats ? point : undefined;
+  const points=await mergedBeatPoints(sql,{...ref,takeId:old},row.beat_actor_entry_points ?? {});
   if (!point?.seats || !Object.keys(point.seats).length) {
-    const seats = await legacySeats(sql, ref, sessionId, actors, fresh, row.beat_actor_entry_points ?? {});
+    const seats = await legacySeats(sql, ref, sessionId, actors, fresh, points);
     if (!seats) return;
     point = { seats, desks: point?.desks ?? {} };
+  }
+  for (const beat of Object.values(points)) for (const [key,p] of Object.entries(beat)) {
+    if (!key.startsWith("character:") || !p.delivery && !p.portrayalMode) continue;
+    const conversationId=p.conversationId ?? p.delivery?.conversationId;
+    const entryId=Number(p.previousEntryId ?? p.delivery?.before);
+    if (!conversationId || !Number.isSafeInteger(entryId) || entryId<0) continue;
+    const pin=point.seats[key];
+    if (!pin || entryId<pin.entryId) point.seats[key]={conversationId,entryId};
   }
   const heads = await sql`SELECT c.id, e.id AS entry, c.record::jsonb->'parent' AS parent
     FROM rph_conversations c LEFT JOIN LATERAL (
@@ -191,6 +216,8 @@ export async function restoreTranscripts(sql: Sql, ref: TurnRef, old: string, se
   // Finish every in-flight mutation before the caller closes the client or rolls back.
   const failed = results.find(r => r.status === "rejected");
   if (failed) throw failed.reason;
+  flightLog.info({...ref,takeId:old,area:"turn",event:"turn.excised",message:"Restored standing conversations.",
+    data:{fresh,actors:Object.keys(point.seats).filter(key=>key.startsWith("character:"))}});
   return point;
 }
 export async function installRevision(tx:TransactionSql,ref:TakeRef,mode:string,stateSeq:number) {
@@ -229,11 +256,65 @@ export async function installRevision(tx:TransactionSql,ref:TakeRef,mode:string,
       WHERE (a.world_id,a.branch_id,a.scope_kind,a.rel_path)=(m.world_id,m.branch_id,m.scope_kind,m.rel_path)
       AND a.state_seq<=m.mark ORDER BY a.state_seq DESC LIMIT 1) p ON true
     WHERE m.state_seq>m.mark AND NOT m.housekeeping_checkpoint`;
-  await tx`INSERT INTO rpe_v5.rpe_promise_ledger SELECT world_id,branch_id,promise_id,${stateSeq},reality_id,
-    literary_turn_seq,${takeId},beat_index,${t.path_epoch},kind,'promised',canonical_target_id,reconciliation_unit_key,
-    depends_on_ids,public_title,spec_jsonb,'[]'::jsonb,'',sovereignty_pole,sovereignty_snapshot,affected_workspace_ids,
-    witness_seat_ids,NULL,NULL,false,${Date.now()} FROM (
-      SELECT DISTINCT ON (promise_id) * FROM rpe_v5.rpe_promise_ledger WHERE world_id=${worldId} AND branch_id=${branchId}
-      AND literary_turn_seq=${turnSeq} ORDER BY promise_id,state_seq DESC) p
-    WHERE NOT deleted AND take_id=${previous.take_id} AND status IN ('settled','landed_otherwise','claimed','promised')`;
+  await tx`INSERT INTO rpe_v5.rpe_promise_ledger
+    SELECT (jsonb_populate_record(p,jsonb_build_object('state_seq',${stateSeq}::bigint,'take_id',${takeId}::text,
+      'path_epoch',${t.path_epoch}::int,'status','promised','patches_jsonb','[]'::jsonb,'prose_additions_md','',
+      'landed_otherwise_jsonb',NULL,'settled_at_state_seq',NULL,'created_at',${Date.now()}::bigint))).*
+    FROM rpe_v5.rpe_promise_ledger p JOIN (
+      SELECT DISTINCT ON (promise_id) promise_id,state_seq FROM rpe_v5.rpe_promise_ledger
+      WHERE world_id=${worldId} AND branch_id=${branchId} AND literary_turn_seq=${turnSeq}
+      ORDER BY promise_id,state_seq DESC) last USING(promise_id,state_seq)
+    WHERE p.world_id=${worldId} AND p.branch_id=${branchId} AND NOT p.deleted AND p.take_id=${previous.take_id}
+      AND p.status IN ('settled','landed_otherwise','claimed','promised')`;
+}
+
+
+export async function replaceActorSpans(sql:Sql,client:SessionClient,
+  ref:TakeRef & {replacedTakeId:string;fromBeatIndex:number;kept:boolean}) {
+  const old=await takeAt(sql,ref,ref.replacedTakeId);
+  const points=await mergedBeatPoints(sql,{...ref,branchId:old.branch_id,takeId:old.take_id},old.beat_actor_entry_points);
+  const ranges=new Map<string,{first:number;last:number;conversationId?:number}[]>();
+  for (const [idx,actors] of Object.entries(points)) {
+    if (+idx<ref.fromBeatIndex || ref.kept && +idx!==ref.fromBeatIndex) continue;
+    for (const [actor,p] of Object.entries(actors)) {
+      const list=ranges.get(actor) ?? [];
+      if (p.firstEntryId && points[+idx-1]?.[actor]?.entryId!==p.entryId)
+        list.push({first:+p.firstEntryId,last:+p.entryId,conversationId:p.conversationId});
+      if (p.delivery?.entryId) list.push({first:p.delivery.entryId,last:p.delivery.entryId,conversationId:p.delivery.conversationId});
+      if (list.length) ranges.set(actor,list);
+    }
+  }
+  const rows:string[]=[];
+  let after=ref.fromBeatIndex-1;
+  for (;;) {
+    const page=await sql`SELECT beat_index,prose_literal FROM (${beatSlice(sql,ref,ref.turnSeq,ref.takeId)}) b
+      WHERE beat_index>${after} AND (NOT ${ref.kept} OR beat_index=${ref.fromBeatIndex}) ORDER BY beat_index LIMIT 24`;
+    rows.push(...page.map(b=>extractAndStripThoughtSpans(b.prose_literal).publicProse));
+    if (page.length<24) break;
+    after=page.at(-1)!.beat_index;
+  }
+  for (const [actor,list] of ranges) {
+    const standing=client.getSnapshot().actors.find(a=>a.id===actor);
+    if (!standing) continue;
+    const child=await client.openChild(standing.conversationId);
+    try {
+      const ids=new Set<number>();
+      for (const {first,last} of list) {
+        let minEntryId=first;
+        while (minEntryId<=last) {
+          const page=await child.entries({minEntryId,maxEntryId:last,order:"ascending",limit:128});
+          if (!page.items.length) break;
+          for (const entry of page.items) if (entry.kind!=="rph.excise" && entry.kind!=="rph.window") ids.add(entry.id);
+          minEntryId=page.items.at(-1)!.id+1;
+        }
+      }
+      const entryIds=[...ids].sort((a,b)=>a-b);
+      if (!entryIds.length) continue;
+      const replacement=/^(character|ensemble):/.test(actor) ? undefined :
+        rows.join("\n");
+      if (!await client.excise({actorId:actor,conversationId:standing.conversationId,entryIds,replacement}))
+        throw problem("conflicts_unresolved",409);
+      flightLog.info({...ref,area:"turn",event:"turn.excised",message:"Retracted replaced entries.",data:{actor,entryIds}});
+    } finally {await child.close();}
+  }
 }

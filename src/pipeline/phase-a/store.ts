@@ -3,7 +3,7 @@ import type { Sql, TransactionSql, Fragment } from "postgres";
 import { branch, realityAt, scopeAt } from "../../kernel/cow/read";
 import { installRevision } from "../company/checkpoints";
 import { muffledToken, type MuffledAcousticToken } from "./spatial";
-import type { BeatExecutionMode, TurnWorkflowKind } from "../../kernel/types";
+import type { BeatExecutionMode, PortrayalMode, TurnWorkflowKind } from "../../kernel/types";
 import { lineage } from "../../minds/tiers/access";
 import { extractAndStripThoughtSpans, type SpeakerSpan } from "../prose";
 
@@ -62,7 +62,9 @@ export async function lockBranch(tx: TransactionSql, ref: BranchRef, expectedHea
   return head;
 }
 
-export type EntryPoints = Record<string,{entryId:string;activeCanonRevs:Record<string,string>;firstEntryId?:string;previousEntryId?:string;conversationId?:number}>;
+export type EntryPoints = Record<string,{entryId:string;activeCanonRevs:Record<string,string>;firstEntryId?:string;previousEntryId?:string;conversationId?:number;
+  portrayalMode?:PortrayalMode;enactedBySelf?:boolean;needsSettlement?:boolean;
+  delivery?:{conversationId:number;before:number;entryId?:number;roomId:string}}>;
 export type BeatMembraneAcl = { visibility:"public"|"restricted"|"secret"; knownSeatIds:string[] };
 export function beatAudience(beat:Beat):BeatMembraneAcl {
   if (!beat.placeId || !beat.witnesses?.length) return {visibility:"secret",knownSeatIds:[]};
@@ -84,6 +86,7 @@ export interface Beat {
   sceneFocalizerActorId?:string;
   membraneAcl?:BeatMembraneAcl;
   entryPoints?:EntryPoints;
+  portrayals?:{actorId:string;portrayalMode:PortrayalMode;bid?:string}[];
   trace?:{calls:Data[];callPayloads:Record<string,unknown>};
   playedBy?:"understudy";
   inferredByUnderstudy?:boolean;
@@ -104,6 +107,7 @@ export interface Witness {
   clarity: "clear" | "visual_only" | "muffled" | "indistinct";
 }
 export interface StoredBeat {
+  beat_actor_entry_points:EntryPoints;
   artifacts_jsonb:import("../../kernel/prose").DiegeticArtifact[];
   scene_focalizer_actor_id:string|null; membrane_acl:BeatMembraneAcl;
   beat_index: number; part_name: string; prose_literal: string; speaker_spans: SpeakerSpan[];
@@ -214,9 +218,9 @@ export async function localizeTurn(tx: TransactionSql, ref: TurnRef, take: Take)
   for (;;) {
     const [page]: { take_id: string; beat_index: number; size: number }[] = await tx`WITH copied AS (INSERT INTO rpe_v5.rpe_chronicle_beat
       (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,world_clock_ms,prose_literal,
-        speaker_spans,artifacts_jsonb,membrane_acl,receipt_ids)
+        speaker_spans,artifacts_jsonb,membrane_acl,receipt_ids,beat_actor_entry_points)
       SELECT world_id,${branchId},turn_seq,take_id,beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,world_clock_ms,prose_literal,
-        speaker_spans,artifacts_jsonb,membrane_acl,receipt_ids FROM rpe_v5.rpe_chronicle_beat b WHERE ${source}
+        speaker_spans,artifacts_jsonb,membrane_acl,receipt_ids,beat_actor_entry_points FROM rpe_v5.rpe_chronicle_beat b WHERE ${source}
         AND EXISTS (SELECT 1 FROM rpe_v5.rpe_chronicle_take k WHERE k.world_id=b.world_id AND k.branch_id=${branchId}
           AND k.turn_seq=b.turn_seq AND k.take_id=b.take_id LIMIT 1)
         ${last ? tx`AND (take_id,beat_index)>(${last.take_id},${last.beat_index})` : tx``}
@@ -286,11 +290,12 @@ export async function persistMovement(tx:TransactionSql,ref:TakeRef,beat:Beat,in
   realityId:string,spans:readonly SpeakerSpan[],receiptId?:string) {
   const saved=await tx`INSERT INTO rpe_v5.rpe_chronicle_beat AS prior
     (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,
-      membrane_acl,world_clock_ms,prose_literal,speaker_spans,artifacts_jsonb,receipt_ids)
+      membrane_acl,world_clock_ms,prose_literal,speaker_spans,artifacts_jsonb,receipt_ids,beat_actor_entry_points)
     VALUES (${ref.worldId},${ref.branchId},${ref.turnSeq},${ref.takeId},${index},${beat.partName},${realityId},
       ${beat.placeId ?? null},${beat.sceneFocalizerActorId ?? null},${json(tx,beatAudience(beat))},${clock},${beat.prose},
-      ${json(tx,spans)},${json(tx,beat.artifacts ?? [])},${receiptId?[receiptId]:[]}::uuid[])
-    ON CONFLICT (world_id,branch_id,turn_seq,take_id,beat_index) DO UPDATE SET receipt_ids=excluded.receipt_ids
+      ${json(tx,spans)},${json(tx,beat.artifacts ?? [])},${receiptId?[receiptId]:[]}::uuid[],${json(tx,beat.entryPoints ?? {})})
+    ON CONFLICT (world_id,branch_id,turn_seq,take_id,beat_index) DO UPDATE SET receipt_ids=excluded.receipt_ids,
+      beat_actor_entry_points=excluded.beat_actor_entry_points
       WHERE cardinality(prior.receipt_ids)=0 AND prior.part_name=excluded.part_name
         AND prior.prose_literal=excluded.prose_literal AND prior.place_id IS NOT DISTINCT FROM excluded.place_id
         AND prior.speaker_spans=excluded.speaker_spans AND prior.artifacts_jsonb=excluded.artifacts_jsonb
@@ -302,12 +307,55 @@ export async function storeBeat(tx: TransactionSql, ref: TakeRef, beat: Beat, in
   realityId: string, spans: readonly SpeakerSpan[], kind = "beat", before?: Data) {
   const membraneAcl=beatAudience(beat);
   const prose=extractAndStripThoughtSpans(beat.prose).publicProse;
+  const entries=beat.entryPoints={...beat.entryPoints};
+  // A previous movement's canon cursor is not evidence of another wake.
+  for (const key of Object.keys(entries)) if (key.startsWith("character:") &&
+    !beat.portrayals?.some(p=>p.portrayalMode==="dedicated_agent" && key==="character:"+p.actorId)) delete entries[key];
+  const enacted:Record<string,PortrayalMode>=Object.create(null);
+  const own=new Map<string,string[]>();
+  const add=(actor:string,text:string)=>{
+    const acts=own.get(actor) ?? [];
+    acts.push(text);
+    own.set(actor,acts);
+  };
+  for (const span of spans) add(span.speakerEntityId,beat.prose.slice(span.start,span.end));
+  for (const act of beat.mutations ?? []) add(act.actorId,act.action);
+  const clean=(text:string)=>text.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]/gu,"");
+  const cast=new Map(beat.portrayals?.map(p=>[p.actorId,p]));
+  for (const actorId of own.keys()) if (!cast.has(actorId) && actorId!==beat.playerSeatId)
+    cast.set(actorId,{actorId,portrayalMode:"direct_authorial"});
+  for (const [actorId,{portrayalMode,bid}] of cast) {
+    if (portrayalMode==="post_release_agent") continue;
+    const key="character:"+actorId,dedicated=portrayalMode==="dedicated_agent";
+    const point=dedicated ? entries[key] : undefined;
+    const actions=own.get(actorId) ?? [];
+    const normalized=clean(bid ?? "");
+    const edited=!!normalized && actions.some(text=>clean(text) && !normalized.includes(clean(text)));
+    const enactedBySelf=!!actions.length || !dedicated || beat.authorSeatId===key || !!bid?.trim();
+    if (enactedBySelf) enacted[actorId]=portrayalMode;
+    entries[key]={...point ?? {entryId:"0",activeCanonRevs:{}},portrayalMode,enactedBySelf,
+      needsSettlement:!point || edited};
+  }
   const id = await receipt(tx, ref, { actor: beat.authorSeatId, kind, summary: prose,
     realityId, clock, index, placeId: beat.placeId, entityIds: beat.entityIds, before,
-    after: { prose, membraneAcl, playedBy:beat.playedBy,inferredByUnderstudy:beat.inferredByUnderstudy, mode:beat.mode,beatId:beat.beatId,wake:false } });
+    after: { prose, membraneAcl,enacted,actions:beat.mutations, playedBy:beat.playedBy,inferredByUnderstudy:beat.inferredByUnderstudy, mode:beat.mode,beatId:beat.beatId,wake:false } });
   await persistMovement(tx,ref,beat,index,clock,realityId,spans,id);
   const sensoryIds: string[] = [];
-  for (const w of beat.witnesses ?? []) sensoryIds.push(await witness(tx, ref, realityId, index, id, w));
+  const observers=new Map(beat.witnesses?.map(w=>[w.actorId,w]));
+  for (const [actorId,parts] of own) if (!observers.has(actorId) && enacted[actorId] && kind==="beat" && beat.witnesses)
+    observers.set(actorId,{actorId,clarity:"clear",perceivedText:parts.join("\n")});
+  const admitted:Witness[]=[];
+  for (const w of observers.values()) {
+    if (w.clarity==="clear" && !membraneAcl.knownSeatIds.includes(w.actorId)) {
+      const text=own.get(w.actorId)?.join("\n");
+      if (text) admitted.push({...w,perceivedText:text});
+    } else admitted.push(w);
+  }
+  for (const w of admitted) sensoryIds.push(await witness(tx,ref,realityId,index,id,w));
+  if (beat.witnesses) beat.witnesses=admitted;
+  await tx`UPDATE rpe_v5.rpe_chronicle_take SET beat_actor_entry_points=jsonb_set(beat_actor_entry_points,
+    ARRAY[${String(index)}]::text[],${json(tx,entries)}) WHERE world_id=${ref.worldId} AND branch_id=${ref.branchId}
+    AND turn_seq=${ref.turnSeq} AND take_id=${ref.takeId}`;
   return sensoryIds;
 }
 
