@@ -108,8 +108,8 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
   if (method!=="GET" && (path.startsWith("/guidance/") || path.startsWith("/files/") || path.endsWith("/cast/:actorId/settings"))) {
     // A complete editor save can legitimately echo the existing effort.
     // Only the YAML writer can compare that value with its locked preimage.
-    const {content,...metadata}=raw;
-    const yaml=typeof raw.path==="string" && effortDocument(raw.path);
+    const {content,path:docPath,...metadata}=raw;
+    const yaml=!path.endsWith("/cast/:actorId/settings") && typeof docPath==="string" && effortDocument(docPath);
     protectEffort(yaml ? metadata : raw);
   }
   const input = upload ? {} : route.parse(raw) as Record<string, unknown>;

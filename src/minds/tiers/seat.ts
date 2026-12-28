@@ -1,11 +1,11 @@
-// CORE §§5.1–5.2. A single copy-on-write row owns configuration, self and slots.
+// CORE §§5.1–5.2, 17.7. A single copy-on-write row owns configuration, self and slots.
 // Live grants are folded only at read time, so vacating an office takes effect immediately.
 import type { TransactionSql } from "postgres";
 import { readCut } from "../../kernel/cow/read";
 import { listAuthorityGrantsForActor } from "../../kernel/entities/relations";
 import { kernelValidators, type CastSeatConfig, type Tier1WorkingSlot } from "../../kernel/types";
 import { lineage, seatRow, onBranch, recordChanges, requireWriter, type ActorKey, type MindKey,
-  type MindSql, type MindWrite, type SeatCaller, type Viewer, canInspect, isOwnSeat, MembraneForbiddenError } from "./access";
+  type MindSql, type MindWrite, type SeatCaller, type Viewer, canInspect, isOwnSeat } from "./access";
 
 export type WorkingSlot = Tier1WorkingSlot & { slotIndex: number };
 type Fields = Omit<CastSeatConfig, "worldId" | "branchId" | "actorId" | "stateSeq" | "deleted">;
@@ -15,6 +15,37 @@ type Changes = Partial<Omit<Fields, "ensembleGroupId" | "playerPersona" | "speak
 };
 const emptySelf = { voiceFingerprint: "", coreConvictions: [], scarsAndTraumas: [], instinctiveReflexes: [],
   originLensIds: [], standingGraph: {}, pendingGrowthProposals: [] };
+
+// The supervisor carries these fields across the worker boundary. The API
+// maps domain errors by code without a dependency from minds to the server.
+class SeatFault extends Error {
+  readonly status: 403 | 422;
+  constructor(readonly code: "schema_invalid" | "membrane_forbidden", message: string) {
+    super(message);
+    this.status = code === "membrane_forbidden" ? 403 : 422;
+  }
+}
+function forbidden(): never {
+  throw new SeatFault("membrane_forbidden", "This seat cannot access that record.");
+}
+
+function standingGraph(graph: Record<string, unknown> | undefined, stateSeq: number) {
+  const numeric = (value: unknown) => {
+    const n = typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
+    return Number.isFinite(n) ? n : 0;
+  };
+  return Object.fromEntries(Object.entries(graph ?? {}).map(([key, value]) => {
+    const entry = value && typeof value === "object" ? value as Record<string, unknown> : {};
+    const seq = numeric(entry.updatedAtStateSeq ?? entry.updatedAtTurnSeq ?? stateSeq);
+    return [key, {
+      targetEntityId: typeof entry.targetEntityId === "string" && entry.targetEntityId.trim() ? entry.targetEntityId : key,
+      trust: numeric(entry.trust), affection: numeric(entry.affection),
+      leverage: typeof entry.leverage === "string" ? entry.leverage : "",
+      summary: typeof entry.summary === "string" ? entry.summary : typeof value === "string" ? value : "",
+      updatedAtStateSeq: Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(seq))),
+    }];
+  }));
+}
 
 export async function storedSeat(sql: MindSql, key: ActorKey): Promise<CastSeatConfig | undefined> {
   const [r] = await sql`WITH ${lineage(sql, key)} ${seatRow(sql, sql`${key.actorId}`)}`;
@@ -28,7 +59,11 @@ export async function storedSeat(sql: MindSql, key: ActorKey): Promise<CastSeatC
     ...(r.crystallized_at_state_seq != null && { crystallizedAtStateSeq: Number(r.crystallized_at_state_seq) }),
     competenceEnvelope: { entityId: key.actorId, domains: {}, hardLimitations: [], backgroundLensIds: [],
       authorityGrants: [], ...r.competence_envelope },
-    geologicalSelf: { ...emptySelf, ...r.geological_self }, workingSlots: r.working_slots, deleted: false };
+    geologicalSelf: { ...emptySelf, ...r.geological_self,
+      standingGraph: standingGraph(r.geological_self?.standingGraph, Number(r.state_seq ?? 0)) },
+    workingSlots: r.working_slots.map((s: Tier1WorkingSlot) => s.kind === "active_plan" &&
+      (typeof s.because !== "string" || !s.because.trim()) ? { ...s, because: s.text || "Migrated plan" } : s),
+    deleted: false };
 }
 
 export async function getSeatConfig(sql: MindSql, key: MindKey & Partial<Viewer> & SeatCaller) {
@@ -36,7 +71,7 @@ export async function getSeatConfig(sql: MindSql, key: MindKey & Partial<Viewer>
     canInspect({ callerPrincipal: key.callerPrincipal, veilState: key.veilState ?? "down" })
     : (!key.callerSeatId && !key.callerRole) || key.callerSeatId === key.actorId ||
       key.callerSeatId === `character:${key.actorId}` || (key.callerRole === "Author" && key.veilState !== "down");
-  if (!self) throw new MembraneForbiddenError();
+  if (!self) forbidden();
   const cut = await readCut(sql, key);
   const row = await storedSeat(sql, { ...key, asOfStateSeq: cut.seq });
   if (!row) return;
@@ -56,24 +91,31 @@ export async function saveSeat(tx: TransactionSql, key: MindKey & SeatCaller, he
   const slots = positions(patch.workingSlots ?? before?.workingSlots ?? []);
   if (slots.length > 12 || new Set(slots.map(s => s.slotId)).size !== slots.length
     || new Set(slots.map(s => s.slotIndex)).size !== slots.length
-    || slots.some(s => !s.slotId.trim() || !s.text.trim())) throw new RangeError("Invalid working slots");
+    || slots.some(s => typeof s.slotId !== "string" || !s.slotId.trim() || typeof s.text !== "string" || !s.text.trim()))
+    throw new SeatFault("schema_invalid", "Invalid working slots.");
   // Preserve pre-upgrade plans on unrelated writes. Every new motivation
   // belongs to the person whose seat is changing.
   for (const s of slots) {
     const previous=before?.workingSlots.find(p=>p.slotId===s.slotId);
     if (s.kind==="active_plan" && (previous?.kind!==s.kind || previous.text!==s.text || previous.because!==s.because ||
       previous.updatedAtTurnSeq!==s.updatedAtTurnSeq)) {
-      if (!s.because?.trim()) throw new TypeError("An active plan needs a reason");
+      if (typeof s.because !== "string" || !s.because.trim())
+        throw new SeatFault("schema_invalid", "Provide a 'because' reason for an active plan.");
       if (key.callerSeatId?.replace(/^(character|ensemble|understudy|player):/,"")!==actorId && key.callerRole!=="Keeper" && !key.explicitShowrunnerEdit)
-        throw new MembraneForbiddenError();
+        forbidden();
     }
     if (s.kind==="material_pressure" && before?.workingSlots.some(p=>p.kind==="active_plan" &&
-        (p.slotIndex===s.slotIndex || p.slotId===s.slotId))) throw new RangeError("A plan occupies this slot");
+        (p.slotIndex===s.slotIndex || p.slotId===s.slotId))) throw new SeatFault("schema_invalid", "A plan occupies this slot.");
   }
   const geologicalSelf = { ...emptySelf, ...(patch.geologicalSelf ?? before?.geologicalSelf) };
-  // Migrated selves can exceed the budget. Carry them forward on unrelated seat updates.
-  if (patch.geologicalSelf !== undefined && Math.ceil(Buffer.byteLength(JSON.stringify(geologicalSelf)) / 4) > 1200)
-    throw new RangeError("Geological self exceeds 1200 tokens");
+  // Relationships and pending growth have their own lifecycles. Measure
+  // just the six identity pillars, and only on an explicit self write.
+  if (patch.geologicalSelf !== undefined) {
+    const { ideal, voiceFingerprint, coreConvictions, scarsAndTraumas, instinctiveReflexes, originLensIds } = geologicalSelf;
+    const prosePillars = { ideal, voiceFingerprint, coreConvictions, scarsAndTraumas, instinctiveReflexes, originLensIds };
+    if (Math.ceil(Buffer.byteLength(JSON.stringify(prosePillars)) / 4) > 16384)
+      throw new SeatFault("schema_invalid", "Character identity prose exceeds the 64 KiB limit.");
+  }
   const competenceEnvelope = patch.competenceEnvelope ?? before?.competenceEnvelope ??
     { entityId: actorId, domains: {}, hardLimitations: [], backgroundLensIds: [], authorityGrants: [] };
   const group = patch.ensembleGroupId === undefined ? before?.ensembleGroupId : patch.ensembleGroupId;
@@ -90,7 +132,7 @@ export async function saveSeat(tx: TransactionSql, key: MindKey & SeatCaller, he
     ...(color != null && { speakerColorOklch: color }), ...(crystal != null && { crystallizedAtStateSeq: crystal }) };
   if (!kernelValidators.castSeatConfig.check(next) || competenceEnvelope.entityId !== actorId
     || !Number.isSafeInteger(next.livedElapsedMs) || (geologicalSelf.actorId && geologicalSelf.actorId !== actorId)
-    || (crystal != null && crystal > head)) throw new TypeError("Invalid seat configuration");
+    || (crystal != null && crystal > head)) throw new SeatFault("schema_invalid", "Invalid seat configuration.");
   // A non-self edit must carry the exact historical Self, including legacy
   // fields that the typed read fills with defaults for presentation.
   const selfImage=before && patch.geologicalSelf===undefined ?
@@ -117,7 +159,7 @@ export async function saveSeat(tx: TransactionSql, key: MindKey & SeatCaller, he
 
 export async function upsertSeatConfig(sql: MindSql, input: MindWrite & Changes) {
   requireWriter(input);
-  if (input.livedElapsedMs !== undefined && !input.explicitShowrunnerEdit) throw new MembraneForbiddenError();
+  if (input.livedElapsedMs !== undefined && !input.explicitShowrunnerEdit) forbidden();
   return onBranch(sql, input, async (tx, head) => saveSeat(tx, input, head, await storedSeat(tx, input), input));
 }
 
@@ -128,7 +170,8 @@ export async function listTier1Slots(sql: MindSql, key: MindKey) {
 export async function upsertTier1Slot(sql: MindSql, input: MindWrite & WorkingSlot) {
   requireWriter(input);
   const { slotId, slotIndex, kind, text, updatedAtTurnSeq, sourceBlueprintId } = input;
-  if (kind==="active_plan" && !input.because?.trim()) throw new TypeError("An active plan needs a reason");
+  if (kind==="active_plan" && (typeof input.because !== "string" || !input.because.trim()))
+    throw new SeatFault("schema_invalid", "Provide a 'because' reason for an active plan.");
   const next = { slotId, slotIndex, kind, text, updatedAtTurnSeq, ...(kind==="active_plan" && {because:input.because}), ...(sourceBlueprintId != null && { sourceBlueprintId }) };
   return onBranch(sql, input, async (tx, head) => {
     const old = await storedSeat(tx, input);

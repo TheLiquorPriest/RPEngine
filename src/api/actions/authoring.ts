@@ -1,5 +1,5 @@
-// API §§5, 11, 13 and CORE §15. External clients can edit branch prose.
-// Never forward arbitrary file, agent configuration or seat settings payloads.
+// API §§5, 11, 13, 15.5 and CORE §§15, 17.6. Share the file editor's
+// revision and protected-field checks across stewardship and approval.
 import { bool, int, type Static, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { readState } from "../../kernel/cow/read";
 import { readPrivateDeskDoc } from "../../minds/desk";
@@ -7,13 +7,15 @@ import { safePath } from "../../guidance/artifacts";
 import { readScopedFile, readScopedLayers } from "../system/files";
 import { ApiFault, branch, conflict, denied, id, invalid, label, missing, page, ref, revision, shortId,
   type Context, type Route } from "../server/wire";
-import { change, checked, effortDocument, EffortLocked, fields, inverse, protectEffort, schemaFor, usingRoute, type Write } from "./actions";
+import { change, checked, effortDocument, EffortLocked, fields, inverse, isGuidanceDocument, protectActionEffort,
+  protectEffort, schemaFor, usingRoute, type Write } from "./actions";
 
 export const artifacts = "/guidance/artifacts";
 export const content = artifacts + "/content";
 export const guidanceScope = (c: Context) => ({worldId:c.w,branchId:shortId(c.b)});
 export const guidanceLayer=oneOf(["branch","world","user_global","global"]);
-export const layerFor=(layer:unknown)=>layer==="global" || layer==="user_global" ? "user_global" : layer==="world" ? "world" : "branch";
+export const layerFor=(layer:unknown):"user_global"|"world"|"branch"=>
+  layer==="global" || layer==="user_global" ? "user_global" : layer==="world" ? "world" : "branch";
 const mode = oneOf(["append","replace"]);
 const quarantine = "/guidance/quarantine/:artifactId/restore";
 const settings = "/cast/:actorId/settings";
@@ -29,6 +31,7 @@ async function optional<T>(read: Promise<T>) {
 export const readGuidanceSchema=obj({path:label,layer:opt(oneOf(["shipped","effective","branch","world","user_global"])),
   includeLayers:opt(bool()),actorRole:opt(str()),offset:opt(int({minimum:0})),asOfStateSeq:page.asOfStateSeq,asOfTurnSeq:page.asOfTurnSeq});
 export async function readGuidance(c:Context,{layer,includeLayers,...q}:Static<typeof readGuidanceSchema>) {
+  if (!isGuidanceDocument(q.path)) invalid("Choose a guidance file.");
   const ask={...q,...guidanceScope(c),layer:layer==="effective" ? undefined : layer};
   return includeLayers ? readScopedLayers(c,ask) : readScopedFile(c,ask,true);
 }
@@ -53,25 +56,27 @@ export function guidanceWrites(routes: Route[]): Write[] {
     name:"guidance.delete_override", description:"Remove an override and inherit guidance without changing effort.",
     schema:obj({path:label,layer:opt(guidanceLayer),expectedRevision:opt(id)}),
     async prepare(c,args) {
-      protectEffort(args);
+      protectActionEffort("guidance.delete_override",args);
       const path=String(args.path);
-      if (!safePath(path) || !effortDocument(path) && !path.endsWith(".md")) invalid("Choose a guidance override.");
-      const target={...guidanceScope(c),layer:layerFor(args.layer) as ReturnType<typeof layerFor>,path};
+      if (!isGuidanceDocument(path)) invalid("Choose a guidance override.");
+      const target={...guidanceScope(c),layer:layerFor(args.layer),path};
       const prior=await readScopedFile(c,{...target,full:true},"delete");
       if (args.expectedRevision && prior.revision!==args.expectedRevision) conflict();
       return change("Remove the override for "+path+".",path,prior,"Inherited guidance",
         checked(routes,c,content,{...target,expectedRevision:prior.revision},"DELETE"));
     },
   },{
-    name:"guidance.upsert_supplement", description:"Save a Markdown supplement or full override. Agent effort is locked.",
+    name:"guidance.upsert_supplement", description:"Save a Markdown or YAML supplement or full override. Agent effort is locked.",
     schema:obj({path:label,content:str(),mode,layer:opt(guidanceLayer),expectedRevision:opt(id)}),
     async prepare(c,args) {
+      protectActionEffort("guidance.upsert_supplement",args);
       const path = String(args.path);
-      if (!safePath(path) || !path.endsWith(".md")) invalid("Choose a Markdown guidance file.");
-      const target = {...guidanceScope(c),layer:layerFor(args.layer) as ReturnType<typeof layerFor>,path};
-      const prior = await optional(readScopedFile(c,{...target,full:true}));
+      if (!isGuidanceDocument(path)) invalid("Choose a guidance file.");
+      const target = {...guidanceScope(c),layer:layerFor(args.layer),path};
+      const proposed={layer:target.layer,content:String(args.content),mode:args.mode as Static<typeof mode>,off:false};
+      const prior = await optional(readScopedFile(c,{...target,full:true},proposed));
       if (args.expectedRevision && prior?.revision!==args.expectedRevision) conflict();
-      const input = {...target,content:args.content,mode:args.mode,off:false,...prior && {expectedRevision:prior.revision}};
+      const input = {...target,...proposed,...prior ? {expectedRevision:prior.revision} : {expectedAbsent:true}};
       const before = prior && {content:prior.content,mode:prior.mode,off:prior.off,revision:prior.revision,byteSize:prior.byteSize};
       return change((args.mode==="append" ? "Save a supplement to " : "Replace the effective text of ")+path+".",
         path,before ?? "No override",args,checked(routes,c,content,input,"PUT"),

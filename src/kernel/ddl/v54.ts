@@ -1,4 +1,4 @@
-// CORE 16.1. Keep every historical revision, including the original trust and grouping choices.
+// CORE §§16.1, 17.7. Keep every historical revision, including the original trust and grouping choices.
 export const v54Ddl = `
 DO $$
 DECLARE migrated BIGINT := 0;
@@ -19,6 +19,58 @@ BEGIN
     ALTER TABLE rpe_v5.rpe_promise_ledger ADD CONSTRAINT rpe_promise_ledger_kind_check
       CHECK (kind IN ('inventory_currency','spatial_travel','entity_detail','clock_obligation','consequence_ruling','offscreen_character_beat'));
   END IF;
+END $$;
+-- Older installations may still constrain individual slot rows or the
+-- kind extracted from working_slots. Keep other checks and legacy values.
+DO $$
+DECLARE
+  target regclass;
+  guard record;
+  widened text;
+BEGIN
+  FOREACH target IN ARRAY ARRAY[
+    to_regclass('rpe_v5.rpe_cast_working_slot'),
+    to_regclass('rpe_v5.rpe_cast_tier1_slot'),
+    to_regclass('rpe_v5.rpe_cast_seat_config')
+  ] LOOP
+    CONTINUE WHEN target IS NULL;
+    FOR guard IN
+      SELECT c.conname,pg_get_constraintdef(c.oid) AS definition,
+        pg_get_expr(c.conbin,c.conrelid) AS expression,c.convalidated,c.connoinherit,
+        a.attnum IS NOT NULL AND c.conkey=ARRAY[a.attnum] AS kind_only
+      FROM pg_constraint c LEFT JOIN pg_attribute a ON a.attrelid=c.conrelid
+        AND a.attname='kind' AND a.attnum=ANY(c.conkey)
+      WHERE c.conrelid=target AND c.contype='c' AND c.conislocal
+        AND (a.attnum IS NOT NULL OR EXISTS (
+          SELECT FROM pg_attribute s WHERE s.attrelid=target AND s.attname='working_slots'
+            AND s.attnum=ANY(c.conkey) AND position('kind' IN pg_get_constraintdef(c.oid))>0))
+        AND position('active_plan' IN pg_get_constraintdef(c.oid))=0
+    LOOP
+      IF guard.kind_only THEN
+        widened := format('CHECK ((%s) OR kind = %L)',guard.expression,'active_plan')
+          || CASE WHEN guard.connoinherit THEN ' NO INHERIT' ELSE '' END
+          || CASE WHEN guard.convalidated THEN '' ELSE ' NOT VALID' END;
+      ELSE
+        -- PostgreSQL deparses IN (...) as = ANY (ARRAY[...]). Extend
+        -- just the slot list, preserving surrounding JSON and row checks.
+        widened := regexp_replace(guard.definition,
+          $re$(= ANY [(]ARRAY[[])(?='(scene_read|active_want|acute_fear|unspoken_subtext|material_pressure)')$re$,
+          $replacement$\\1'active_plan', $replacement$,'g');
+        -- JSONPath checks either enumerate allowed kinds or look for
+        -- an entry outside that list. Keep the predicate on the same slot.
+        widened := regexp_replace(widened,
+          $re$(@[.]"kind" == "(scene_read|active_want|acute_fear|unspoken_subtext|material_pressure)")$re$,
+          $replacement$(\\1 || @."kind" == "active_plan")$replacement$);
+        widened := regexp_replace(widened,
+          $re$(@[.]"kind" != "(scene_read|active_want|acute_fear|unspoken_subtext|material_pressure)")$re$,
+          $replacement$(\\1 && @."kind" != "active_plan")$replacement$);
+      END IF;
+      IF widened <> guard.definition THEN
+        EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I, ADD CONSTRAINT %I %s',
+          target,guard.conname,guard.conname,widened);
+      END IF;
+    END LOOP;
+  END LOOP;
 END $$;
 ALTER TABLE rpe_v5.rpe_cast_seat_config
   ADD COLUMN IF NOT EXISTS lived_elapsed_ms BIGINT NOT NULL DEFAULT 0,

@@ -5,6 +5,7 @@ import { atomic, type Database } from "../../kernel/cow/read";
 import { lockBranch } from "../../kernel/cow/write";
 import type { BlueprintAudience } from "../../blueprints";
 import { seatRoleSchema, type SeatRole } from "../../kernel/types";
+import { safePath } from "../../guidance/artifacts";
 import { authorizeRequest } from "../auth";
 import { ApiFault, branch, denied, ref, invalid, missing, shortId, type Context, type Head, type Params,
   type Route, type Viewer } from "../server/wire";
@@ -47,11 +48,26 @@ export class EffortLocked extends ApiFault {
   constructor() { super("effort_locked","This change would modify protected effort settings."); }
 }
 
-// Config is never an editable target. Seat and profile YAML instead require
-// a comparison against the inherited document under the writer's path lock.
+// CORE §17.6. Only canonical guidance documents can defer the raw string
+// check to the locked comparison of the stored and effective YAML.
+export function isGuidanceConfigYaml(path:string):boolean {
+  return safePath(path) && /^(?:RPE-global|\.agents\/[^/]+\/(?:skills|tools|prompts|rules|agent|config)|\.tools\/[^/]+)\.ya?ml$/.test(path);
+}
+export function isGuidanceDocument(path:string) {
+  return path.endsWith(".md") ? safePath(path) : isGuidanceConfigYaml(path);
+}
 export function effortDocument(path:string) {
-  if (/(^|\/)\.agents\/[^/]+\/config\.ya?ml$/i.test(path)) throw new EffortLocked();
-  return /(^|\/)(?:\.agents\/[^/]+\/agent|RPE-global)\.ya?ml$/i.test(path);
+  // The general file editor also reaches older nested seat and profile files.
+  return isGuidanceConfigYaml(path) || /(^|\/)(?:\.agents\/[^/]+\/(?:agent|config)|RPE-global)\.ya?ml$/i.test(path);
+}
+export function protectActionEffort(name:string,args:Args) {
+  if (name==="guidance.read_effective_guidance" || name==="guidance.list_overrides") return;
+  if ((name==="guidance.upsert_supplement" || name==="guidance.delete_override") &&
+      typeof args.path==="string" && isGuidanceConfigYaml(args.path)) {
+    const {path,content,...metadata}=args;
+    return protectEffort(metadata);
+  }
+  protectEffort(args);
 }
 
 // Run before RPH validates the tool schema (also for rph_call), and again
@@ -81,7 +97,7 @@ export function writeSchema(schema:Schema,locked:boolean):Schema {
 }
 
 export function checkPolicy(s: Scope, args: Args, name:string) {
-  protectEffort(args);
+  protectActionEffort(name,args);
   if (trialCall(name,args)) return;
   if (s.internal) {
     if (trialSeat(s) || s.role==="Assistant" && !s.approved) denied();

@@ -11,7 +11,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { arr, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { McpActionRegistry, McpDispatcher, createMcpHttpHandler, mcpResult, type RphDaemonHandle } from "rp-harness";
 import { flightLog } from "../../kernel/log";
-import { checkPolicy, trialCall, protectEffort, EffortLocked, grantViewer, roles, type Args, type Scope } from "../actions/actions";
+import { checkPolicy, trialCall, protectActionEffort, EffortLocked, grantViewer, roles, type Args, type Scope } from "../actions/actions";
 import { characterView, isCast } from "../actions/projection";
 import { active, verbs } from "../actions/blueprints";
 import { TrackedTimerRegistry } from "../../supervisor";
@@ -122,7 +122,7 @@ class Registry extends McpActionRegistry {
       role,tool:action,data:{readOnly:read || trialCall(action,args ?? {}) || this.scope.writePolicy==="draft_only",writePolicy:this.scope.writePolicy},
     });
     try {
-      if (!read || action==="blueprints.invoke_verb") protectEffort(args);
+      if (!read || action==="blueprints.invoke_verb") protectActionEffort(action,args ?? {});
       if (action==="cast_mind.configure_seat" && Object.keys(args ?? {}).some(k=>/config|effort|thinking/i.test(k)))
         throw new EffortLocked();
       if (isCast(this.scope) && (action==="cast_mind.configure_seat" || args?.asActorId!=null)) denied();

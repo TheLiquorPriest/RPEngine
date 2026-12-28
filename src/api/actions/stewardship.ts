@@ -10,6 +10,7 @@ import { lineage } from "../../minds/tiers/access";
 import { livedMemory, memories, memoryColumns } from "../../minds/tiers";
 import { readPrivateDeskDoc } from "../../minds/desk";
 import { safePath } from "../../guidance/artifacts";
+import { missingPlanReason } from "../routes/mind";
 import { ApiFault, branch, denied, id, invalid, label, missing, ref, revision, type Route, type Context, type Head } from "../server/wire";
 import { change, checked, fields, protectEffort, schemaFor, type Args, type Write } from "./actions";
 
@@ -32,6 +33,15 @@ async function person(c:Context,h:Head,actorId:string) {
     await isHumanActor(c.sql,h.cut,actorId);
   return {who,seat,human};
 }
+// CORE §17.7. An upsert can replace the occupant of an index even when
+// the supplied ID is new. Protect both endpoints before taking a trial lock.
+function workingSlot(seat:Awaited<ReturnType<typeof storedSeat>>,human:boolean,slotId:unknown,input:Args) {
+  const slots=positions(seat?.workingSlots ?? []);
+  const named=slots.find(s=>s.slotId===slotId),indexed=slots.find(s=>s.slotIndex===input.slotIndex);
+  const old=named ?? indexed,effectiveKind=input.kind ?? old?.kind;
+  if (human && (effectiveKind==="active_plan" || old?.kind==="active_plan" || indexed?.kind==="active_plan")) agency();
+  return {slots,named,old,effectiveKind};
+}
 // Reject agency violations before a trial takes the branch lock. Live
 // preparation repeats these checks against the locked revision.
 const protectedSettings=["understudyMode","castLineTrusted","spiritHardHaltTriggers","ideal","voiceFingerprint","geologicalSelf","competenceEnvelope"];
@@ -39,6 +49,10 @@ export function protectAttributes(attributes:unknown) {
   if (Object.keys(attributes ?? {}).some(k=>["playing","pov","tier3","privateBackstory","playerPersona","competenceEnvelope"].includes(k))) agency();
 }
 export async function authorizeTrial(c:Context,h:Head,name:string,a:Args) {
+  if (name==="cast_mind.curate_mind" && a.section==="tier1") {
+    const {seat,human}=await person(c,h,String(a.actorId));
+    workingSlot(seat,human,a.slotId,a);
+  }
   if (name==="cast_mind.merge_duplicate_actor" && a.sourceActorId!==a.targetActorId) {
     const [from,to]=await Promise.all([person(c,h,String(a.sourceActorId)),person(c,h,String(a.targetActorId))]);
     if (from.human && !to.human) agency();
@@ -123,21 +137,33 @@ export function stewardship(routes:Route[],desk:boolean):Write[] {
         return change("Update how "+subject+" sees this person.","Relationship",seat?.geologicalSelf.standingGraph[target],input,
           checked(routes,c,actor+"/relationships",args,"POST",params));
       }
-      if (section==="tier1" && ["clear","delete","upsert"].includes(String(action))) {
-        const slotsNow=positions(seat?.workingSlots ?? []);
-        const old=slotsNow.find(s=>slotId ? s.slotId===slotId : s.slotIndex===input.slotIndex);
-        if (slotId && input.slotIndex!=null && old && old.slotIndex!==input.slotIndex) invalid();
-        if (action==="upsert") return change("Update what "+subject+" is keeping in mind.","Working memory",old,input,
-          checked(routes,c,actor+"/tier1",{...args,...slotId!=null && {slotId}},"POST",params));
-        if (!old) missing();
-        if (Object.keys(input).some(k=>k!=="slotIndex" && !(k in revision))) invalid();
-        return change("Clear a working memory for "+subject+".","Working memory",old,null,
-          checked(routes,c,slots,pin(h),"DELETE",{...params,slotId:old.slotId}));
-      }
-      if (section==="tier1" && slotId && (!action || action==="edit")) {
-        const before=seat?.workingSlots.find(s=>s.slotId===slotId || s.slotIndex===input.slotIndex);
-        return change("Update what "+subject+" is keeping in mind.","Working memory",before,input,
-          checked(routes,c,slots,args,"PATCH",{...params,slotId:String(slotId)}));
+      if (section==="tier1") {
+        const {slots:occupied,named,old,effectiveKind}=workingSlot(seat,human,slotId,input);
+        if (!action && (input.slotIndex!=null || slotId!=null && !named)) action="upsert";
+        if (action!=="edit" && named && input.slotIndex!=null && named.slotIndex!==input.slotIndex) invalid();
+        if (action==="clear" || action==="delete") {
+          if (!old || slotId!=null && !named) missing();
+          if (Object.keys(input).some(k=>k!=="slotIndex" && !(k in revision))) invalid();
+          return change("Clear a working memory for "+subject+".","Working memory",old,null,
+            checked(routes,c,slots,pin(h),"DELETE",{...params,slotId:old.slotId}));
+        }
+        if (action!=="upsert" && (action && action!=="edit" || !slotId)) invalid("Choose a working slot to edit.");
+        const {reason,because,...values}=input;
+        if (effectiveKind==="active_plan") {
+          if (because!==undefined && !String(because).trim()) missingPlanReason();
+          values.because=String(because ?? reason ?? old?.because ?? input.text ?? "").trim();
+          if (!values.because) missingPlanReason();
+        } else if (because!==undefined) invalid("Only an active plan has a 'because' reason.");
+        if (action==="upsert") {
+          if (values.slotIndex==null && slotId==null) invalid("Choose a working slot.");
+          values.slotIndex ??= named?.slotIndex ?? Array.from({length:12},(_,i)=>i+1)
+            .find(index=>!occupied.some(s=>s.slotIndex===index)) ?? invalid("Clear a working slot first.");
+          if (slotId!=null) values.slotId=slotId;
+        }
+        const request={...values,...pin(h)};
+        return change("Update what "+subject+" is keeping in mind.","Working memory",old,values,
+          action==="upsert" ? checked(routes,c,actor+"/tier1",request,"POST",params) :
+            checked(routes,c,slots,request,"PATCH",{...params,slotId:String(slotId)}));
       }
       if (section==="beliefs" && (!action || action==="edit")) {
         const [old]=await sql`with ${lineage(sql,h.cut)} select * from (${beliefRows(sql,sql`${id}`)}) b

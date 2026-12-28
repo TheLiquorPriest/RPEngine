@@ -21,7 +21,7 @@ import { consolidateSensoryInbox, readFourLensMindSheet, inspectEpistemicDiverge
 import { resolveCastObjection, resolveGrowthProposal } from "../../minds/growth";
 import { listPrivateDeskDocs, readPrivateDeskDoc, writePrivateDeskDoc, deletePrivateDeskDoc } from "../../minds/desk";
 import { promoteEnsembleToPrincipal } from "../../minds/ensemble";
-import { selfRow, listTier1Slots, upsertTier1Slot, upsertSeatConfig, getSeatConfig, storedSeat,
+import { selfRow, listTier1Slots, upsertSeatConfig, getSeatConfig, storedSeat,
   listCastBeliefs, previewEpisodeStrike, strikeEpisode, strikeChoices, upsertCastBelief, claimModeSchema, recordTier2Memory, memories, memoryColumns, livedMemory } from "../../minds/tiers";
 import { lineage as seatLineage, recordChanges, seatRow, transition } from "../../minds/tiers/access";
 import { storedBeats } from "../../pipeline/phase-a/store";
@@ -717,16 +717,6 @@ export const graph: Route[] = [
     change(c,q,async (tx,turnSeq)=>await promoteEnsembleToPrincipal(tx,{ ...ref(c),turnSeq,
       groupId:c.params.groupId,memberEntityId:c.params.memberEntityId }))),
   route("PATCH",actor+"/settings","owner",settings,configure),
-  route("PATCH",actor+"/tier1/:slotId","owner",obj({ ...revision,slotIndex:opt(int({ minimum:1,maximum:12 })),
-    kind:opt(oneOf(["scene_read","active_want","acute_fear","unspoken_subtext","material_pressure","active_plan"])),text:label,because:opt(label) }),
-    (c,q)=>change(c,q,async (tx,updatedAtTurnSeq)=>{
-      const slotId = c.params.slotId,old = (await listTier1Slots(tx,author(c))).find(x=>x.slotId===slotId);
-      const kind=q.kind ?? old?.kind ?? invalid();
-      if (q.because!==undefined && kind!=="active_plan") invalid();
-      const slot = { ...old,slotId,updatedAtTurnSeq,text:q.text,slotIndex:q.slotIndex ?? old?.slotIndex ?? invalid(),kind,
-        ...(kind!=="active_plan" ? {because:undefined} : q.because!==undefined && {because:q.because}) };
-      return upsertTier1Slot(tx,{ ...author(c),...slot });
-    })),
   route("PATCH",actor+"/memories/:memoryId","owner",obj({ ...revision,action:opt(oneOf(["hide_secret","strike"])),subjectiveText:opt(label),provenance:opt(cognitiveProvenanceSchema),
     emotionalCharge:opt(num()),retention:opt(memoryRetentionSchema),entityRefs:opt(arr(id)),placeId:opt(id) }),
     async (c,q)=>{

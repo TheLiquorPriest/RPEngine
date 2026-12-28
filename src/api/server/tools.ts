@@ -26,8 +26,8 @@ import { BlueprintAudienceSchema,isInspection } from "../../blueprints";
 import { turnsFor } from "./active-turns";
 import { claimKeys } from "../../pipeline/claims";
 import { ApiFault } from "./wire";
-import { active as activeBlueprints, projectActionsForSeat, protectEffort, type Action, type Scope } from "../actions";
-import { trialCall } from "../actions/actions";
+import { active as activeBlueprints, projectActionsForSeat, type Action, type Scope } from "../actions";
+import { protectActionEffort, trialCall } from "../actions/actions";
 import { agency } from "../actions/stewardship";
 import { castInline, characterWords, sessionSchema } from "../actions/projection";
 import { pov } from "./blueprint";
@@ -307,7 +307,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
   }
   async function invoke(call:HostToolCall,signal:AbortSignal) {
     const d=daemon(),summary=await d.catalog.getSession(call.sessionId);
-    if (call.tool.includes(".") || call.tool==="bp_invoke") protectEffort(call.args);
+    if (call.tool.includes(".") || call.tool==="bp_invoke") protectActionEffort(call.tool,call.args);
     const systemAccess=summary?.kind==="assistant" || summary?.kind==="job" ?
       await systemToolAccess(d.pg.sql,d.catalog,call,(call.tool.includes(".") ? await available(call.sessionId,call.tool) : systemDefinitions).find(spec=>spec.name===call.tool) ?? denied()) : undefined;
     const {worldId:w,branchId:b}=systemAccess ?? summary?.scope ?? {};

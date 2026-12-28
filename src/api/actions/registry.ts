@@ -22,7 +22,7 @@ import { isInspection } from "../server/blueprint";
 import { branch, bytes, conflict, denied, head, id, invalid, label, empty,
   page, ref, seq, shortId, wire, type Context, type Route } from "../server/wire";
 import { applyPlan, park, transaction, withWriteGrant } from "../mcp/approval";
-import { checkPolicy, checked, protectEffort, presentation, rolledBack, trialSeat, writeSchema, fields, schemaFor, usingRoute, type Args, type Scope, type Write } from "./actions";
+import { checkPolicy, checked, protectActionEffort, presentation, rolledBack, trialSeat, writeSchema, fields, schemaFor, usingRoute, type Args, type Scope, type Write } from "./actions";
 import { authorizeTrial, stewardship } from "./stewardship";
 import { artifacts, castWrites, readGuidance, readGuidanceSchema, guidanceLayer, layerFor, guidanceScope, guidanceWrites, quarantined } from "./authoring";
 import { atlasLayers, catalog, describeAsk, describePack, mountWrites, invokeAsk, invokeVerb, queryAsk, records, spatialWrites, type active, verbs } from "./blueprints";
@@ -230,7 +230,7 @@ export function projectActionsForSeat(s:Scope,routes:Route[],mounts:Awaited<Retu
       const title=cast ? characterWords(action.title,action.name) : action.title;
       const description=cast ? characterWords(action.description,title) : action.description;
       actions.set(name,{...action,name,inputSchema,title,description,async run(args,signal){
-        if (!action.readOnly) protectEffort(args);
+        if (!action.readOnly) protectActionEffort(name,args);
         if (cast) checkCharacterInput(args,!s.internal && domain==="bp" && !action.readOnly);
         if (!compile(inputSchema).check(args)) invalid();
         if (s.asOfStateSeq!==undefined && action.readOnly && domain!=="bp" && properties?.asOfStateSeq) {
@@ -439,7 +439,7 @@ export function projectActionsForSeat(s:Scope,routes:Route[],mounts:Awaited<Retu
   if (guidance) {
     add("guidance",[
       tool("list_overrides",obj({cursor:page.cursor,limit:page.limit,asOfStateSeq:page.asOfStateSeq,
-        asOfTurnSeq:page.asOfTurnSeq,layer:opt(guidanceLayer),q:opt(str())}),c,(ctx,{layer,...q})=>
+        asOfTurnSeq:page.asOfTurnSeq,layer:opt(guidanceLayer),path:opt(label),q:opt(str())}),c,(ctx,{layer,...q})=>
         checked(routes,ctx,artifacts,{...q,...guidanceScope(ctx),layer:layerFor(layer)})()),
       tool("read_effective_guidance",readGuidanceSchema,c,readGuidance),
       tool("list_quarantined",obj({limit:page.limit,cursor:page.cursor,q:opt(label),
