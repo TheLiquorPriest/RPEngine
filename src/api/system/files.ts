@@ -235,19 +235,32 @@ async function assertEffortUntouched(tx:TransactionSql,q:FileAsk,current:string|
     return;
   }
   const next=change==="suppress" ? undefined : change;
-  // Compare raw layer fields too. A null in a supplement can disappear
-  // during composition, and matching inherited values can mask a deletion.
-  const saved=prior ? effortFields(prior.content) : new Map();
-  const proposed=next ? effortFields(next.content) : new Map();
-  if (!Bun.deepEquals(saved,proposed) || saved.size && prior?.off!==next?.off) throw new EffortLocked();
   function active(rows:Part[]) {
     let effective:Part|undefined;
     try { effective=resolveParts(q.path,rows,current); }
     catch { invalid("YAML content could not be parsed."); }
     return effective && !effective.off ? effortFields(effective.content) : new Map();
   }
+  const beforeEff=active(parts);
   const after=change==="suppress" ? new Map() : active(next ? [...inherited,next] : inherited);
-  if (!Bun.deepEquals(active(parts),after)) throw new EffortLocked();
+  if (!Bun.deepEquals(beforeEff,after)) throw new EffortLocked();
+  // Compare raw layer fields too: null-key supplements, toggling off, or
+  // deleting/changing a layer that holds a different effort value must fail.
+  // Allow first-time mode="replace" overrides (and their Undo deletion) when
+  // they echo the exact inherited effort map unchanged.
+  const saved=prior ? effortFields(prior.content) : new Map();
+  const proposed=next ? effortFields(next.content) : new Map();
+  if ([...proposed.values()].some(v=>v==null)) throw new EffortLocked();
+  if (prior?.off || next?.off) {
+    if (!Bun.deepEquals(saved,proposed) || saved.size && prior?.off!==next?.off) throw new EffortLocked();
+  } else if (!next) {
+    const inheritedEff=active(inherited);
+    if (saved.size && !(prior?.mode==="replace" && Bun.deepEquals(saved,inheritedEff))) throw new EffortLocked();
+  } else if (next.mode==="append") {
+    if (!Bun.deepEquals(saved,proposed)) throw new EffortLocked();
+  } else if (prior && !Bun.deepEquals(saved,proposed) && !Bun.deepEquals(proposed,beforeEff)) {
+    throw new EffortLocked();
+  }
 }
 
 // CORE §§15.1, 15.6.5. Both the returned PUT and the stored receipt undo the

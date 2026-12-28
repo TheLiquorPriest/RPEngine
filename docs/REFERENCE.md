@@ -39,6 +39,7 @@ A question mark marks an optional field.
 | `castEpisode` | `enactedBySelf?`, `portrayalMode?`, `sourceArtifactId?`, `worldId`, `branchId`, `actorId`, `stateSeq`, `realityId`, `literaryTurnSeq`, `retconFenceId?`, `retconDisposition?`, `rootClaimId?`, `episodeId`, `undated`, `worldClockMs`, `mode`, `rumorHops`, `sourceActorId?`, `sourceEpisodeId?`, `sourceReceiptIds`, `summaryMd`, `agendaLens`, `emotionalCharge`, `sensoryFidelity`, `retention`, `entityRefs`, `placeId?`, `struckAtStateSeq?`, `inferredByUnderstudy?` |
 | `castObjection` | `objectionId`, `actorId`, `beatId`, `reason`, `disposition` |
 | `castSeatConfig` | `worldId`, `branchId`, `actorId`, `stateSeq`, `seatTier`, `ensembleGroupId?`, `understudyMode`, `livedElapsedMs`, `castLineTrusted`, `competenceEnvelope`, `playerPersona?`, `geologicalSelf`, `speakerColorOklch?`, `workingSlots`, `crystallizedAtStateSeq?`, `spiritHardHaltTriggers?`, `deleted` |
+| `characterGender` | `male`, `female` |
 | `clockRegime` | `micro_beat`, `scene`, `downtime`, `macro_epoch` |
 | `cognitiveProvenance` | `sourceReceiptIds`, `syntheticOrigin?`, `agendaLens`, `epistemicChain`, `fidelityState`, `confidence`, `warpedFrom?` |
 | `collectiveKind` | `string` |
@@ -55,7 +56,7 @@ A question mark marks an optional field.
 | `eraAlias` | `alias`, `kind`, `validFromClockMs?`, `validUntilClockMs?`, `knownByScope`, `knownByCollectiveIds?`, `knownBySeatIds?` |
 | `fiveChannelInput` | `thought?`, `speech?`, `action?`, `proseGuidance?`, `ooc?` |
 | `horizonTier` | `turn`, `short`, `medium`, `long` |
-| `kernelEntity` | `entityId`, `kind`, `canonicalName`, `humanHandle?`, `aliases`, `pronouns`, `speakerColor?`, `voiceStyleTag?`, `standing`, `collectiveMeta?`, `isPublicBaseline?`, `createdAtStateSeq?`, `originBlueprintId?`, `aliveOrIntact`, `createdAtTurnSeq` |
+| `kernelEntity` | `entityId`, `kind`, `canonicalName`, `humanHandle?`, `aliases`, `gender?`, `speakerColor?`, `voiceStyleTag?`, `standing`, `collectiveMeta?`, `isPublicBaseline?`, `createdAtStateSeq?`, `originBlueprintId?`, `aliveOrIntact`, `createdAtTurnSeq` |
 | `kernelRelation` | `relationId`, `type`, `fromEntityId`, `toEntityId`, `attributes`, `validFromClockMs`, `validUntilClockMs?`, `visibility` |
 | `keysetPageAsk` | `cursor?`, `q?`, `asOfStateSeq?`, `limit?`, `asOfTurnSeq?`, `realityId?` |
 | `legacyTriggerFacetReadOnly` | `readOnlyMigrationFacet`, `retired`, `memberCollectionIds?`, `fallbackOnlyWhenUnbound`, `primaryKeys`, `secondaryKeys?`, `selective`, `selectiveLogic`, `useProbability`, `probability`, `stickyTurns?`, `cooldownTurns?`, `delayTurns?`, `excludeGreeting`, `useRegex`, `outletName?`, `priority?`, `orderValue?`, `scanDepthMessages?`, `preventRecursion?`, `excludeRecursion?`, `delayUntilRecursion?`, `outletOnly?`, `inclusionGroup?` |
