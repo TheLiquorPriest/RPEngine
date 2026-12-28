@@ -2,6 +2,30 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.11.00 "Largo" (alpha), 28 Dec 2026
+
+Paired with RPH `2.1.1.17.00` "Oatbarton" and `pi-multiplex` `1.0.0`.
+
+Before you press Update: `4.1.1.11.00` keeps your database schema, saved prose, worlds, and agent effort settings untouched with no migration pause required. On startup it adds a fast World Book lookup index and normalizes existing characters cleanly to binary gender (**Male** or **Female**).
+
+### Added
+
+- **Test Preview Across World, Cast, World Book, Guidance & Blueprint Actions:** Every non-turn stewardship action and Blueprint verb can now run as a safe **Test Preview** across Studio and **External Tools (MCP)** without modifying your branch, queuing approval requests, or triggering notifications—showing the real before-and-after impact before you commit.
+- **Simulation & Readiness Previews:** Added six zero-turn simulation and readiness previews—**Preview time skip**, hypothetical **Waking Context Preview**, **Company seat context preview** (`Author`, `GM`, `Co-GM`, `Stage Director`, `Narrator`, `Keeper`, `Clerk`), **Room sensory reach preview** (including unmapped rooms), **Artifact delivery preview**, **Episode strike preview**, and **Turn pre-flight check**—grouped cleanly under **Simulation & Readiness Previews** in **Capabilities**.
+- **Preserve Post-Turn World Edits on Delete Turn & Replay Afresh:** Deleting a turn or running **Replay Afresh** now detects world, cast, and World Book edits made after that turn and checks **Keep world & World Book edits made after Turn N** by default—rewinding the turn's prose, memories, exhibits, and standing character transcripts while preserving your later world curation, with one-click **Undo**.
+- **Agent Configuration File Stewardship (With Effort Protection):** External tools (**MCP**) and the built-in **Assistant** can now inspect, edit, and reset role and tool configuration files with one-click **Undo** while strictly keeping all agent effort and thinking-level settings locked and untouched.
+
+### Changed
+
+- **Strictly Binary Character Gender (`Male` | `Female`):** Replaced open-input pronoun fields and gender-neutral defaults across **Create Your Character**, **Create Person or Item**, **My Persona**, **Character Settings**, **Cast Mind Dossiers**, starter worlds, and story macros with a clean two-option **Gender** selector (**Male** | **Female**) and automatic startup normalization for existing worlds.
+- **Faster Waking Context & World Book Previews:** Indexed World Book receipt lookups, bounded article revision scans, and streamlined belief and Blueprint witness queries so **Waking Context Preview** stays fast (`< 50 ms`) even on large multi-revision World Books and casts with hundreds of beliefs, paired with a compact collapsible **Activated & filtered context** breakdown on the dossier.
+- **Expanded Character Identity Budgets & Active-Plan Curation:** Raised the character core-identity prose budget to `64 KiB` (counting relationship graphs separately), normalized legacy relationship and working-slot entries on read, and added active-plan curation for non-player characters with clear validation messages and human player-character agency protection.
+
+### Mended
+
+- **Multi-Party & Officer Contract Signing:** Designated officers and counterparties can now sign and countersign zero-value and multi-party contracts cleanly without false authority rejections.
+- **Veil DOWN `My Persona` Access & Responsive Polish:** Players and owners in **Veil DOWN** can now view and update their active character's **My Persona** (including **Gender**) directly from **Story Folio** without lifting the Veil, and verified zero horizontal scrolling, `44×44` touch targets, and crisp contrast across desktop (`1280×800`), phone (`440×956` and `356×800`), Light and Dark themes, and `200%` text zoom.
+
 ## 4.1.1.10.00 "Jago" (alpha), 27 Dec 2026
 
 Paired with RPH `2.1.1.17.00` "Oatbarton" and `pi-multiplex` `1.0.0`.
