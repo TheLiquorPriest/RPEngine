@@ -183,8 +183,8 @@ async function exclusions(c:Context,h:Head,scope:WikiScope,allowMinds:boolean,al
     c.signal.throwIfAborted();
     const rows=await sql`with ${wikiLineage(sql,scope,v,h.at)},
       collections as (${shelf(sql,scope,"collection",true)}),
-      latest as (${revisions(sql,scope,sql`a.slug>${cursor}`)})
-      select slug,title,public_slug,reason from (select slug,title,public_slug,case
+      latest as materialized (${revisions(sql,scope,sql`a.slug>${cursor}`,200)}),
+      denied as (select slug,title,public_slug,case
         when (${!allowMinds} and (epistemic_tier in ('character_perspective','shared_belief') or doc->>'layer'='3'))
           or (${!allowHorizon} and doc->>'layer'='4' and retcon_fence is null) then 'Excluded by seat epistemic ceiling'
         when ${!v.omniscient} and retcon_fence is not null and retcon_fence->>'retracted' is distinct from 'true'
@@ -192,13 +192,17 @@ async function exclusions(c:Context,h:Head,scope:WikiScope,allowMinds:boolean,al
         when not (${visibleDoc(sql,v)} and native_activation->'audienceLayers' ? ${audience}) then
           case when needs_public_review then 'Needs review before sharing'
             when epistemic_tier='meta_secret' then 'Private to story staff' else 'Outside this seat’s view' end
-        end reason from latest where not deleted and ${entryEnabled(sql)} and ${inEnabledCollection(sql)}) denied
-        where reason is not null order by slug limit 200`;
+        end reason from latest where slug is not null and not deleted and ${entryEnabled(sql)} and ${inEnabledCollection(sql)})
+      select scan.page_slug,d.slug,d.title,d.public_slug,d.reason from latest scan
+        left join denied d on d.slug=scan.page_slug and d.reason is not null
+      order by scan.page_slug limit 200`;
     for (const r of rows) {
-      const entry={slug:r.slug,title:r.title,reason:r.reason};
-      blocked.set(r.slug,entry);
-      if (!v.omniscient && r.public_slug) blocked.set(r.public_slug,entry);
-      cursor=r.slug;
+      if (r.slug!=null && r.reason!=null) {
+        const entry={slug:r.slug,title:r.title,reason:r.reason};
+        blocked.set(r.slug,entry);
+        if (!v.omniscient && r.public_slug) blocked.set(r.public_slug,entry);
+      }
+      cursor=r.page_slug;
     }
     if (rows.length<200) return blocked;
   }
@@ -293,7 +297,7 @@ async function compilePreview(c:Context,h:Head,q:Scene,role:keyof typeof roles,p
   c.signal.throwIfAborted();
   const [memories,activation]=await Promise.all([
     cast ? recallMemories(sql,{...context,query:sampleText,entityRefs:presentEntityIds,limit:8}) : [],
-    simulateBeatActivation(sql,scope,{seatId,seatRole:role,sampleText,turnSeq,worldClockMs,placeId,sceneId:placeId ?? h.r,
+    simulateBeatActivation(sql,scope,{signal:c.signal,seatId,seatRole:role,sampleText,turnSeq,worldClockMs,placeId,sceneId:placeId ?? h.r,
       presentEntityIds,priorTurns,inlineTokenBudget,maxRecursionPasses,asOfStateSeq:h.at,audience:cast ? "public_cast" : undefined})]);
   c.signal.throwIfAborted();
   const articles=activation.activated.filter(a=>a.trigger==="retcon_fence" || !blocked.has(a.slug));

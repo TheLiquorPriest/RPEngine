@@ -235,7 +235,7 @@ function author(c: Context) {
 async function writeDesk(c: Context, q: { contentMd?: string; expectedHeadSeq?: number; realityId?:string }) {
   await entity(c,await head(c,q),c.params.actorId,"person");
   return await change(c,q,async (tx,turnSeq)=>{
-    const args = { ...access(c),turnSeq,docPath:c.params.docPath };
+    const args = { ...access(c),turnSeq,literaryTurnSeq:null,docPath:c.params.docPath };
     if (q.contentMd != null) return await writePrivateDeskDoc(tx,{ ...args,contentMd:q.contentMd });
     if (!await deletePrivateDeskDoc(tx,args)) missing();
     return { docPath:args.docPath,deleted:true };
@@ -787,10 +787,10 @@ export const graph: Route[] = [
   route("POST",actor+"/growth/:proposalId","owner",obj({ ...revision,decision:oneOf(["accept","edit","strike"]),
     editedText:opt(label),reason:opt(label) }),(c,q)=>change(c,q,async (tx,turnSeq)=>{
     if ((q.decision==="edit")!==!!q.editedText) invalid();
-    return await resolveGrowthProposal(tx,{ ...ref(c),actorId:c.params.actorId,callerPrincipal:c.viewer,...q,turnSeq,proposalId:c.params.proposalId });
+    return await resolveGrowthProposal(tx,{ ...ref(c),actorId:c.params.actorId,callerPrincipal:c.viewer,...q,turnSeq,literaryTurnSeq:null,proposalId:c.params.proposalId });
   })),
   route("POST",actor+"/objections/:objectionId","owner",obj({ ...revision,disposition:oneOf(["kept","ask","revise"]) }),
-    (c,q)=>change(c,q,async (tx,turnSeq)=>await resolveCastObjection(tx,{ ...author(c),...q,turnSeq,objectionId:c.params.objectionId }))),
+    (c,q)=>change(c,q,async (tx,turnSeq)=>await resolveCastObjection(tx,{ ...author(c),...q,turnSeq,literaryTurnSeq:null,objectionId:c.params.objectionId }))),
   route("GET",branch+"/epistemics/inspect","owner",obj({ receiptId:opt(id),turnSeq:opt(seq),beatIndex:opt(seq),realityId:opt(id) }),
     async (c,q)=>{
       if (q.receiptId ? q.turnSeq != null || q.beatIndex != null : q.turnSeq == null || q.beatIndex == null) invalid();

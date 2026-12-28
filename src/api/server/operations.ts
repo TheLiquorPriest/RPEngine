@@ -25,7 +25,7 @@ import { retireProgress } from "../../pipeline/promises/settling-registry";
 import { skipPreviewRoutes } from "../routes/skip-preview";
 import { promiseRoutes } from "../routes/promises";
 import { windowsWorkspaceRoutes } from "../routes/windows-workspace";
-import { history, withTurnDeletion } from "./history";
+import { history, withTurnDeletion, withTurnDeletionUndo } from "./history";
 import { stage, uploadMedia } from "../routes/stage";
 import { worlds } from "../routes/worlds-chronicle";
 import { graph } from "../routes/world-cast-wiki";
@@ -155,7 +155,9 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
     const result = plane === "main" || plane === "blueprint" ? await route.run(c,input) :
       method === "DELETE" && path === branch + "/turns/:turnSeq"
         ? await withTurnDeletion(c, input as { expectedHeadSeq?: number }, dispatchWorker)
-        : await dispatchWorker(input);
+        : method === "POST" && (path === branch + "/receipts/:receiptId/undo" || path === branch + "/gm/undo")
+          ? await withTurnDeletionUndo(c, input, dispatchWorker)
+          : await dispatchWorker(input);
     if (method==="DELETE" && path===branch+"/turns/:turnSeq")
       retireProgress(c.sql,{worldId:w,branchId:b},Number(params.turnSeq));
     if (path==="/integrations/pending-requests/batch-approve")
