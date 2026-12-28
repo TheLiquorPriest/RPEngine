@@ -301,7 +301,7 @@ export async function writeSelf(tx: TransactionSql, key: MindKey & SeatCaller, t
       ? old?.geologicalSelf.standingGraph[id]?.updatedAtStateSeq ?? head : head;
     return [id, { ...standing, updatedAtStateSeq }];
   }));
-  await saveSeat(tx, { ...key, literaryTurnSeq: key.literaryTurnSeq ?? turn }, head, old, {
+  await saveSeat(tx, { ...key, literaryTurnSeq: key.literaryTurnSeq === undefined ? turn : key.literaryTurnSeq }, head, old, {
     seatTier, ensembleGroupId, understudyMode, castLineTrusted, speakerColorOklch: settings?.speakerColor,
     competenceEnvelope: settings?.competenceEnvelope, geologicalSelf: { ...old?.geologicalSelf, ...payloadJsonb, standingGraph },
   });

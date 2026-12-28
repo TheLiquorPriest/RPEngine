@@ -53,8 +53,12 @@ export function validateRule(rule: CanonActivationRule) {
 }
 
 // Only metadata from the exact editorial receipt may augment the winning v51 row.
-export function revisions(sql: Db, s: WikiScope, predicate: SqlFragment = sql`true`) {
-  return sql`select w.*,r.receipt_id,r.literary_turn_seq,
+export function revisions(sql: Db, s: WikiScope, predicate: SqlFragment = sql`true`, limit?:number) {
+  const winners=sql`select distinct on (a.slug) a.*,l.hop from lineage l
+      join rpe_v5.rpe_wiki_article a on a.branch_id=l.branch_id and a.world_id=${s.worldId} and a.state_seq<=l.cap
+      where ${predicate} order by a.slug,l.hop desc,a.state_seq desc
+      ${limit===undefined ? sql`` : sql`limit ${limit}`}`;
+  const articles=sql`select w.*,r.receipt_id,r.literary_turn_seq,
     jsonb_strip_nulls(jsonb_build_object(
       'slug',w.slug,'title',w.title,'markdownTemplate',w.markdown_template,'nativeActivation',w.native_activation,
       'publicTitle',w.public_title,'publicSlug',w.public_slug,'epistemicTier',w.epistemic_tier,
@@ -64,20 +68,18 @@ export function revisions(sql: Db, s: WikiScope, predicate: SqlFragment = sql`tr
       'parts',r.after_slice->'parts','membraneAcl',coalesce(r.after_slice->'membraneAcl',
         case when w.native_activation->'audienceLayers' ? 'public_cast' then '{"visibility":"public"}'::jsonb
         else '{"visibility":"secret"}'::jsonb end))) doc
-    from (
-      select distinct on (a.slug) a.*,l.hop from lineage l
-      join rpe_v5.rpe_wiki_article a on a.branch_id=l.branch_id and a.world_id=${s.worldId} and a.state_seq<=l.cap
-      where ${predicate} order by a.slug,l.hop desc,a.state_seq desc
-    ) w left join lateral (
-      select receipt_id,after_slice,literary_turn_seq from rpe_v5.rpe_kernel_receipt k
-      where k.world_id=w.world_id and k.branch_id=w.branch_id and k.reality_id=${s.realityId}
+    from winners w left join lateral (
+      select receipt_id,after_slice,literary_turn_seq,reality_id,superseded_by_receipt_id from rpe_v5.rpe_kernel_receipt k
+      where k.world_id=w.world_id and k.branch_id=w.branch_id
         and k.op_kind='wiki.article' and k.state_seq=w.state_seq
-        and k.after_slice->>'slug'=w.slug and k.superseded_by_receipt_id is null
+        and (k.after_slice->>'slug')=w.slug
       order by k.beat_index desc,k.receipt_id desc limit 1
-    ) r on true where r.receipt_id is not null or not exists (
-      select from rpe_v5.rpe_kernel_receipt other where other.world_id=w.world_id and other.branch_id=w.branch_id
-        and other.op_kind='wiki.article' and other.state_seq=w.state_seq and other.after_slice->>'slug'=w.slug
-    )`;
+    ) r on true where r.receipt_id is null or (r.reality_id=${s.realityId} and r.superseded_by_receipt_id is null)`;
+  if (limit===undefined) return sql`with winners as (${winners}) ${articles}`;
+  // The keyset advances over raw winners. A whole page can belong to
+  // another reality or to disabled books. Never expose their contents.
+  return sql`with winners as materialized (${winners})
+    select k.slug as page_slug,a.* from winners k left join (${articles}) a on a.slug=k.slug`;
 }
 
 export function visibleText(sql: Db, v: Viewer) {

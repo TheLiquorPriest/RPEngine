@@ -4,12 +4,14 @@ import { kernelValidators, type SwipeMode } from "../../kernel/types";
 import { deriveDeterministicSeed, Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
 import { advance } from "../../kernel/cow/write";
 import { clearBranch } from "../../kernel/cow";
-import { readCut, slicesAt } from "../../kernel/cow/read";
+import { readCut, realityAt, slicesAt } from "../../kernel/cow/read";
 import { accrueLivedTime } from "../../kernel/realities";
 import { branchTables } from "../../kernel/ddl/registry";
 import { lineage, transition } from "../../minds/tiers/access";
 import { mergedBeatPoints } from "../company/checkpoints";
 import { belief,beliefRows,commitBelief } from "../../minds/tiers/beliefs";
+import { turnWindow } from "./steward";
+import { undoTurnDeletion } from "./undo";
 import { archiveFromTurn } from "./truncate";
 import { preflightSwipe } from "./causal";
 import { projectWitnesses } from "../phase-a/spatial";
@@ -37,6 +39,7 @@ interface Revision extends EditRef {
 }
 interface Swipe extends EditRef {
   mode: SwipeMode;
+  preserveStewardEdits?:boolean;
   feedback?: string;
   forceProseOnly?:boolean;
   play: (plan: {
@@ -415,11 +418,34 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
   const feedback: string[] = attempts.flatMap(a => a.regeneration_feedback ? [a.regeneration_feedback] : []);
   if (attempts.some(a=>a.take_id===target.takeId)) throw problem("target_changed",409);
   if (ask.feedback) feedback.push(ask.feedback);
-  const cut=Number(previous.pre_turn_state_seq);
+  // Only the abandoned input and prior attempts come from the archive.
+  // Tools, material and cast must all see the same curated live head.
+  const preserved=!carry && ask.preserveStewardEdits!==false ? await sql.begin(async tx=>{
+    const head=await lockBranch(tx,base,expectedHeadSeq);
+    if (head.lastTurnSeq!==turnSeq || head.lastTurnActiveTake!==previous.take_id ||
+      head.lastTurnRevision!==(previous.provenance.revision ?? 0)) throw problem("head_seq_conflict",409);
+    if (!(await turnWindow(tx,base)).hasPostTurnStewardEdits) return;
+    await localizeTurn(tx,base,previous);
+    const undo=await archiveFromTurn(tx,{...base,preserveStewardEdits:true,replayTakeId:target.takeId});
+    if (!undo.preservedStewardEdits) throw problem("head_seq_conflict",409);
+    const reality=await realityAt(tx,await readCut(tx,{worldId,branchId,realityId:previous.provenance.realityId}));
+    if (!reality) throw problem("not_found",404);
+    return {...undo,startClock:reality.clockEpochMs};
+  }) : undefined;
+  const cut=preserved?.headSeq ?? Number(previous.pre_turn_state_seq);
+  const startClock=preserved?.startClock ?? previous.provenance.startClock;
+  const source=preserved ? {...base,branchId:preserved.undoBranchId} : base;
   let replay:Promise<string>|undefined,committed=false;
   const scope:SwipeScope={takeId:target.takeId,priorTakeId:previous.take_id,expectedHeadSeq,
+    ...preserved && {priorBranchId:preserved.undoBranchId,startClock},
     ...!carry && {asOfStateSeq:cut,replayBranch:()=>replay??=openReplay(sql,target,expectedHeadSeq,cut)}};
   await using cleanup=new AsyncDisposableStack();
+  cleanup.defer(async()=>{
+    if (!committed && preserved) await sql.begin(async tx=>{
+      await lockBranch(tx,base,expectedHeadSeq);
+      if (!await undoTurnDeletion(tx,base,preserved.receiptId,true)) throw problem("target_changed",409);
+    });
+  });
   cleanup.defer(async()=>{
     if (committed || !scope.run) return;
     await sql`DELETE FROM rpe_v5.rpe_turn_seat_context_trace WHERE world_id=${worldId} AND branch_id=${branchId}
@@ -435,7 +461,7 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
     });
   });
   cleanup.defer(async()=>{
-    if (committed || !scope.run) return;
+    if (committed) return;
     // A lost COMMIT acknowledgement must not rewind an installed take.
     const [installed]=await sql`SELECT 1 FROM rpe_v5.rpe_chronicle_take WHERE world_id=${worldId}
       AND branch_id=${branchId} AND turn_seq=${turnSeq} AND take_id=${target.takeId} LIMIT 1`;
@@ -449,7 +475,7 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
     async readAttempt(id, after = -1) {
       if (!attempts.some(t => t.take_id === id)) throw problem("not_found",404);
       return await sql<{ beatIndex: number; prose: string }[]>`SELECT beat_index AS "beatIndex",prose_literal AS prose
-        FROM (${beatSlice(sql,ask,turnSeq,id)}) b WHERE beat_index>${after} ORDER BY beat_index LIMIT 100`;
+        FROM (${beatSlice(sql,source,turnSeq,id)}) b WHERE beat_index>${after} ORDER BY beat_index LIMIT 100`;
     },
     ...(carry ? { outcomes: structuredClone(previous.provenance.outcomes), outlineId: previous.provenance.outlineId }
       : { rng: new Xoshiro128StarStar(BigInt(seed)) }) }));
@@ -457,22 +483,31 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
   const key=await replay;
   // No pooled connection or advisory lock crosses Company generation.
   const result=await sql.begin(async tx => {
-    const head = await checkBase(tx,base,previous,true);
+    const head=preserved ? {...await lockBranch(tx,base,expectedHeadSeq),stateSeq:expectedHeadSeq+1}
+      : await checkBase(tx,base,previous,true);
+    if (preserved && (head.lastTurnSeq!==turnSeq-1 || !(await tx`select 1 from rpe_v5.rpe_kernel_receipt
+      where world_id=${worldId} and branch_id=${branchId} and receipt_id=${preserved.receiptId}
+        and superseded_by_receipt_id is null and after_slice->>'replayTakeId'=${target.takeId} limit 1`).length))
+      throw problem("head_seq_conflict",409);
     await scope.run?.claims?.assertOwned(tx);
-    const undo=carry ? undefined : await archiveFromTurn(tx,{...target,expectedHeadSeq:head.stateSeq});
+    const undo=carry ? undefined : preserved ?? await archiveFromTurn(tx,{...target,expectedHeadSeq:head.stateSeq,
+      preserveStewardEdits:false,replayTakeId:target.takeId});
     ask.signal?.throwIfAborted();
     const outcomes=carry ? previous.provenance.outcomes : rewrite.outcomes;
-    let endClock=previous.provenance.endClock;
+    let endClock=startClock+(previous.provenance.endClock-previous.provenance.startClock);
+    let stagedClock=false;
     if (undo) {
       if (undo.headSeq!==cut) throw problem("head_seq_conflict",409);
       const staged=key && await installReplay(tx,target,key,undo.headSeq);
       if (staged) {
         head.stateSeq=Math.max(head.stateSeq,staged.headSeq+1);
-        if (staged.realityId===previous.provenance.realityId && staged.clock!==previous.provenance.startClock)
+        if (staged.realityId===previous.provenance.realityId && staged.clock!==startClock) {
           endClock=staged.clock;
+          stagedClock=true;
+        }
       }
       const [next]=await tx`update rpe_v5.rpe_branch set head_seq=${head.stateSeq},head_turn_seq=${turnSeq},
-        active_reality_id=${staged ? staged.realityId : previous.provenance.realityId}
+        active_reality_id=${staged ? staged.realityId : preserved ? head.realityId : previous.provenance.realityId}
         where world_id=${worldId} and branch_id=${branchId} and head_seq=${undo.headSeq}
         returning head_seq as seq`;
       if (!next) throw problem("head_seq_conflict",409);
@@ -486,15 +521,15 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
         WHERE world_id=${worldId} AND branch_id IN (${branchId},${undo.undoBranchId})
           AND literary_turn_seq=${turnSeq} AND take_id=${target.takeId}`;
       await setClock(tx,target,previous.provenance.realityId,endClock);
-      if (endClock > previous.provenance.startClock) {
+      if (!stagedClock && endClock>startClock) {
         const replayCut = await readCut(tx, { ...target, realityId: previous.provenance.realityId });
-        await accrueLivedTime(tx, replayCut, Math.round(endClock - previous.provenance.startClock));
+        await accrueLivedTime(tx, replayCut, Math.round(endClock - startClock));
       }
     }
     const causalTake = carry ? previous.provenance.causalTake ?? previous.take_id : target.takeId;
     await insertTake(tx,target,carry ? "another_telling" : "afresh",seed,
-      Number(previous.pre_turn_state_seq), { ...(carry ? previous.provenance : {realityId:previous.provenance.realityId,
-        startClock:previous.provenance.startClock,endClock,
+      cut, { ...(carry ? previous.provenance : {realityId:previous.provenance.realityId,
+        startClock,endClock,
         tableSeats:previous.provenance.tableSeats,playerSeatId:previous.provenance.playerSeatId}),stateSeq:head.stateSeq,
         beatActorEntryPoints:Object.fromEntries(rewrite.beats.map((b,i)=>[i,b.entryPoints ?? {}])),
         causalTake, outcomes, prefix: undefined, artifactId: undefined, calls:rewrite.beats.flatMap(b=>b.trace?.calls ?? []),
@@ -502,10 +537,10 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
         changedEntities: [...new Set(rewrite.beats.flatMap(b => b.entityIds ?? []))],
         outlineId: carry ? previous.provenance.outlineId : undefined, feedback }, ask.feedback);
     if (!carry && outcomes) await receipt(tx,target,{ actor: "GM", kind: "outcome", summary: "afresh",
-      realityId: previous.provenance.realityId, clock: previous.provenance.startClock, after: outcomes });
+      realityId: previous.provenance.realityId, clock: startClock, after: outcomes });
     await writeSuffix(tx,target,previous,0,rewrite.beats,ask.cast ?? [],"beat",endClock);
     if (carry) await syncLived(tx,target,previous,0);
-    await activate(tx,target,"swipe",head.lastTurnSeq,carry ? 0 : undefined);
+    await activate(tx,target,"swipe",turnSeq,carry ? 0 : undefined);
     await commitRetellFilings(tx,target,rewrite.beats);
     if (scope.run?.unplayedNote) {
       const path="layer-4/unplayed-horizon-"+turnSeq+".md",body=scope.run.unplayedNote;

@@ -269,7 +269,8 @@ const legacy:Record<OfficeAuthorityGrant,string[]>={
   treasury_spend:["disburse_up_to","executor"],fleet_dispatch:["command"],property_access:["enter_restricted_place"],
   roster_assign:["hire_or_dismiss"],policy_directive:["command","proxy"],comms_broadcast:["speak_for"],
 };
-type Asset={id:string;alternateGrants?:OfficeAuthorityGrant[];owner?:string;group?:string;direct:boolean;currency?:string};
+type Asset={id:string;alternateGrants?:OfficeAuthorityGrant[];owner?:string;group?:string;direct:boolean;currency?:string;
+  parties?:string[];valueMinor?:number};
 export async function authorizePovBlueprintVerb(c:Context,cut:Cut,bundle:BlueprintBundle,spec:BlueprintVerbSpec,
   args:Record<string,unknown>,actor:string,actingAsOfficeId?:string) {
   for (const name of ["actorEntityId","actorId","observerEntityId","senderEntityId","proposerEntityId"])
@@ -280,8 +281,10 @@ export async function authorizePovBlueprintVerb(c:Context,cut:Cut,bundle:Bluepri
   if (spec.authorityTargets?.length && !targets.length) denied();
   if (targets.length>50) denied();
   const {sql}=c;
+  const terms=args.terms && typeof args.terms==="object" ? args.terms as Record<string,unknown> : undefined;
   const amount=args.amountMinor ?? args.amountMinorUnits ?? args.amountCents ?? args.budgetMinor ??
-    (args.amount && typeof args.amount==="object" ? Reflect.get(args.amount,"minorUnits") : args.amount);
+    (args.amount && typeof args.amount==="object" ? Reflect.get(args.amount,"minorUnits") : args.amount) ??
+    terms?.valueMinor;
   async function resolveAsset(t:Target):Promise<Asset|undefined> {
     const id=args[t.arg];
     if (typeof id!=="string" || !id) denied();
@@ -321,7 +324,9 @@ export async function authorizePovBlueprintVerb(c:Context,cut:Cut,bundle:Bluepri
     const signer=Array.isArray(d.accessGrants) && d.accessGrants.some((g:Record<string,unknown>)=>
       g.actorEntityId===actor && ["signatory","legal_owner","trustee"].includes(String(g.kind)) &&
       (g.perTxCapMinorUnits==null || Number.isSafeInteger(amount) && Number(amount)>0 && Number(amount)<=Number(g.perTxCapMinorUnits)));
-    return {id,owner,group:d.collectiveEntityId,currency:d.currency,direct:owner===actor ||
+    const parties=Array.isArray(d.partyEntityIds) ? d.partyEntityIds : undefined;
+    return {id,owner,group:d.collectiveEntityId,currency:d.currency,parties,valueMinor:d.valueMinor,
+      direct:owner===actor || parties?.includes(actor) ||
       d.holderEntityId===actor || d.custodianEntityId===actor || d.primaryHolderEntityId===actor || signer ||
       Array.isArray(d.signatoryEntityIds) && d.signatoryEntityIds.includes(actor)};
   }
@@ -346,17 +351,22 @@ export async function authorizePovBlueprintVerb(c:Context,cut:Cut,bundle:Bluepri
   if (!office || office.officeId!==actingAsOfficeId) denied();
   const subjects=assets.filter(a=>a.id!==actor);
   if (!subjects.length) denied();
+  // A countersign supplies only the contract and the signing party. Both
+  // targets must be checked against the same stored consideration.
+  const contract=subjects.find(a=>a.parties);
   for (const a of subjects) {
     const kinds=[...kind ? [kind] : [],...a.alternateGrants ?? []];
     const group=office.collectiveEntityId;
-    if (![a.group ?? a.owner,a.id].includes(group)) denied();
+    if (![a.group ?? a.owner,a.id,...a.parties ?? []].includes(group)) denied();
+    const value=amount ?? a.valueMinor ?? contract?.valueMinor;
+    const currency=terms?.currency ?? a.currency ?? contract?.currency ?? args.currency;
     const covers=(required:OfficeAuthorityGrant)=>(grant:Grant|string)=>{
-      if (!grant || required==="treasury_spend" && (!Number.isSafeInteger(amount) || Number(amount)<=0)) return false;
+      if (!grant || required==="treasury_spend" && (!Number.isSafeInteger(value) || Number(value)<0)) return false;
       const g=typeof grant==="string" ? {kind:grant} : grant;
       return (required===g.kind || legacy[required].includes(g.kind)) &&
         (!g.scopeEntityIds || Array.isArray(g.scopeEntityIds) && (g.scopeEntityIds.includes(a.id) || g.scopeEntityIds.includes(group))) &&
-        (!g.currency || g.currency===(a.currency ?? args.currency)) &&
-        (g.capMinorUnits==null || Number.isSafeInteger(g.capMinorUnits) && Number(amount)<=g.capMinorUnits);
+        (!g.currency || g.currency===currency) &&
+        (g.capMinorUnits==null || Number.isSafeInteger(g.capMinorUnits) && Number(value)<=g.capMinorUnits);
     };
     if (!kinds.some(k=>office.authorityGrants.some(covers(k)) && office.relationGrants.some(covers(k)))) denied();
   }

@@ -15,7 +15,7 @@ import { pov } from "./blueprint";
 import { getEntityHead } from "../../kernel/entities";
 import { branch as readBranch, readCut } from "../../kernel/cow/read";
 import { KernelSupervisor, defineAsyncOp } from "../../supervisor";
-import { restoreTranscripts } from "../../pipeline/company/checkpoints";
+import { checkpoint, deletionCheckpoint, rebindSeats, restoreTranscripts } from "../../pipeline/company/checkpoints";
 import { openManagedSessionClient } from "../../pipeline/company/orchestrator";
 import { directiveDefault, quotedSpeech, roster, violation } from "../../pipeline/company/workflows";
 import { canStage, readTable, tableView, updateTable } from "../../pipeline/phase-a/table";
@@ -29,6 +29,7 @@ import { lineage } from "../../minds/tiers/access";
 import { matchingRetcons, readRetconFences, retconContinuityBadge } from "../../wiki/compiler";
 import { scope } from "./template";
 import { runPromiseDag } from "../../pipeline/promises";
+import { turnWindow } from "../../pipeline/situations/steward";
 import { preflightSwipe } from "../../pipeline/situations/causal";
 import { readCallZone } from "../../pipeline/situations/reads";
 import { compareTakes, deleteTurnFromSeq, dispatchTurnSituation, pruneUnstarredTakes, readChronicleWindow,
@@ -47,7 +48,7 @@ const send=obj({ async:opt(bool()),rawInput:opt(str()),channels:opt(fiveChannelI
   outline:opt(arr(label)),lineActorId:opt(id),sceneFocalizerActorId:opt(id) });
 const windowAsk=obj({ realityId:opt(id),cursor:page.cursor,beforeTurnSeq:opt(seq),afterTurnSeq:opt(seq),limit:opt(int({minimum:1,maximum:100})) });
 const asynchronous={...revision,async:opt(bool())};
-const swipe=obj({...asynchronous,mode:swipeModeSchema,feedback:opt(str()),forceProseOnly:opt(bool())});
+const swipe=obj({...asynchronous,mode:swipeModeSchema,preserveStewardEdits:opt(bool()),feedback:opt(str()),forceProseOnly:opt(bool())});
 const revise=obj({...asynchronous,fromBeatIndex:opt(seq),instructions:opt(str()),editedProse:opt(str()),previewOnly:opt(bool())});
 const continuation=obj({...asynchronous,advanceMs:opt(num({minimum:0}))});
 const resolve=obj({...asynchronous,roundSeq:opt(seq)});
@@ -243,8 +244,7 @@ async function rewriteHead(c:Context,expectedHeadSeq?:number) {
 // archive transaction and the subsequent rewind of the live session.
 export async function withTurnDeletion<T>(c:Context,input:{expectedHeadSeq?:number},
   dispatch:(input:{expectedHeadSeq:number})=>Promise<T>) {
-  const { daemon } = c.owner!;
-  const { sql } = c, { turnSeq } = target(c);
+  const {daemon}=c.owner!,{sql}=c,{turnSeq}=target(c);
   if (!Number.isSafeInteger(turnSeq) || turnSeq < 1) invalid();
   const registry = turnsFor(daemon);
   registry.requireIdle(c.b);
@@ -253,24 +253,41 @@ export async function withTurnDeletion<T>(c:Context,input:{expectedHeadSeq?:numb
   const current = await rewriteHead(c, input.expectedHeadSeq);
   const b = await readBranch(sql, ref(c));
   if (b.headSeq !== current.headSeq || b.rphSessionId !== current.sessionId) conflict();
-  const [firstDeleted] = await sql`WITH ${lineage(sql, { ...ref(c), asOfStateSeq: b.headSeq })}
-    SELECT first_turn.* FROM lineage l CROSS JOIN LATERAL (
-      SELECT c.turn_seq, c.active_take_id, c.branch_id FROM rpe_v5.rpe_chronicle_turn c
-      WHERE c.turn_seq >= ${turnSeq} AND ${visibleTurn(sql)}
-      ORDER BY c.turn_seq ASC LIMIT 1
-    ) first_turn ORDER BY first_turn.turn_seq ASC, l.hop DESC LIMIT 1`;
-  // DELETE rechecks this cut under lock. Only local rows move to the undo branch.
-  const undo = await dispatch({ ...input, expectedHeadSeq: b.headSeq });
-  if (firstDeleted?.active_take_id && b.rphSessionId) {
-    const { undoBranchId } = undo as Awaited<ReturnType<typeof deleteTurnFromSeq>>;
-    const takeBranchId = firstDeleted.branch_id === c.b ? undoBranchId : firstDeleted.branch_id;
-    const client = await openManagedSessionClient(daemon, b.rphSessionId, BACKGROUND_CONTEXT, () => ref(c));
-    try {
-      await restoreTranscripts(sql, { worldId: c.w, branchId: takeBranchId, turnSeq: Number(firstDeleted.turn_seq) },
-        firstDeleted.active_take_id, b.rphSessionId, client, true);
-    } finally { await client.close(); }
-  }
-  return undo;
+  const first=await turnWindow(sql,target(c));
+  const payload={...input,expectedHeadSeq:b.headSeq};
+  if (!b.rphSessionId) return dispatch(payload);
+  const client=await openManagedSessionClient(daemon,b.rphSessionId,BACKGROUND_CONTEXT,()=>ref(c));
+  try {
+    const before=await checkpoint(sql,ref(c),b.rphSessionId,client);
+    const result=await dispatch(payload);
+    const {receiptId,undoBranchId,preservedStewardEdits}=result as Awaited<ReturnType<typeof deleteTurnFromSeq>>;
+    const saved=await sql`update rpe_v5.rpe_kernel_receipt set before_slice=jsonb_set(before_slice,'{transcript}',${sql.json(before)}::jsonb)
+      where world_id=${c.w} and branch_id=${undoBranchId} and op_kind='turn.snapshot' and after_slice->>'receiptId'=${receiptId}`;
+    if (!saved.count) conflict();
+    await restoreTranscripts(sql,{worldId:c.w,branchId:undoBranchId,turnSeq:first.firstTurnSeq},first.firstTakeId,
+      b.rphSessionId,client,true,preservedStewardEdits,c.b);
+    return result;
+  } finally {await client.close();}
+}
+
+export async function withTurnDeletionUndo<T>(c:Context,input:Record<string,unknown>,dispatch:(q:Record<string,unknown>)=>Promise<T>) {
+  const id=input.receiptId ?? c.params.receiptId,{viewer,sql}=c;
+  if (typeof id!=="string" || !viewer.authenticated || viewer.principalKind!=="owner" ||
+    viewer.veilPolicy!=="open" || viewer.seatId) return dispatch(input);
+  const row=await deletionCheckpoint(sql,ref(c),id);
+  if (!row) return dispatch(input);
+  const registry=turnsFor(c.owner!.daemon);
+  registry.requireIdle(c.b);
+  using intake=registry.beginRewrite(c,Number(row.turn));
+  await intake.drained;
+  if (!row.session || !row.point) return dispatch(input);
+  const client=await openManagedSessionClient(c.owner!.daemon,row.session,BACKGROUND_CONTEXT,()=>ref(c));
+  try {
+    const result=await dispatch(input);
+    if ((result as {transcriptReceiptId?:string}).transcriptReceiptId!==id) conflict();
+    await rebindSeats(sql,row.session,client,row.point);
+    return result;
+  } finally {await client.close();}
 }
 
 // Admission needs the input and the current branch cut. The sensory solver
@@ -716,9 +733,11 @@ export const history:Route[]=[
   route("POST",turns+"/send","play",send,sendTurn,"main"),
   route("POST",turn+"/swipe/preflight","owner",obj({...revision,mode:opt(swipeModeSchema),feedback:opt(str())}),
     async (c,q)=>{
-      if (q.mode==="afresh") return {compatible:true,conflicts:[]};
-      const {compatible,conflicts}=await preflightSwipe(c.sql,{...target(c),feedback:q.feedback});
-      return {compatible,conflicts};
+      const {compatible,conflicts}=q.mode==="afresh" ? {compatible:true,conflicts:[]} :
+        await preflightSwipe(c.sql,{...target(c),feedback:q.feedback});
+      if (c.viewer.veilPolicy!=="open") return {compatible,conflicts};
+      const {hasPostTurnStewardEdits,postTurnStewardEditCount}=await turnWindow(c.sql,target(c));
+      return {compatible,conflicts,hasPostTurnStewardEdits,postTurnStewardEditCount};
     },"main"),
   route("POST",turn+"/swipe","owner",swipe,(c,input)=>admit(c,{kind:"swipe",input},input.async),"main"),
   route("POST",turn+"/revise","owner",revise,(c,input)=>admit(c,{kind:"revise",input},input.async),"main"),
@@ -769,8 +788,8 @@ export const history:Route[]=[
     await tx`update rpe_v5.rpe_branch set context_horizon_turn_seq=${q.contextHorizonTurnSeq} where world_id=${c.w} and branch_id=${c.b}`;
     return q;
   }),"main"),
-  route("DELETE",turn,"owner",obj(revision),async (c,q)=>{
-    try { return await deleteTurnFromSeq(c.sql,{ ...target(c),expectedHeadSeq:await expected(c,q) }); }
+  route("DELETE",turn,"owner",obj({...revision,preserveStewardEdits:opt(bool())}),async (c,q)=>{
+    try { return await deleteTurnFromSeq(c.sql,{ ...target(c),...q,expectedHeadSeq:await expected(c,q) }); }
     catch (error) {
       if ((error as {code?:string})?.code!=="branch_job_active") throw error;
       throw new ApiFault("conflicts_unresolved","Wait for the active import or simulation to finish before rewinding.",

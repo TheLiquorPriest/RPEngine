@@ -2,6 +2,7 @@
 import type { Sql } from "postgres";
 import { compile, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { kernelValidators, type TurnSituation, type TurnWorkflowKind } from "../../kernel/types";
+import { advance } from "../../kernel/cow/write";
 import { readCut } from "../../kernel/cow/read";
 import { accrueLivedTime } from "../../kernel/realities";
 import { listPendingGrowthProposals, resolveGrowthProposal } from "../../minds/growth";
@@ -104,8 +105,9 @@ async function growth(sql: Sql, input: Extract<Editorial,{ situation: "growth" }
       const principalKind = input.callerPrincipalKind ?? (decidedBy === "Showrunner" ? "owner" : "ai");
       assertGrowthAuthority(person, principalKind, input.callerSeatId, !!input.isTableSeat);
     }
+    const at=await advance(tx,{worldId,branchId,expectedHeadSeq:head.headSeq,actorSeat:input.callerSeatId ?? decidedBy});
     const resolved = await resolveGrowthProposal(tx,{ worldId, branchId, actorId, proposalId, decision, editedText,
-      reason, turnSeq: head.headSeq,
+      reason, turnSeq:at.seq,literaryTurnSeq:null,
       ...(decidedBy === "Showrunner" || input.callerPrincipalKind === "owner" || input.callerPrincipalKind === "seat_player"
         ? { explicitShowrunnerEdit: true, callerPrincipal: { authenticated: true,
             principalKind: input.callerPrincipalKind ?? "owner", allowedPostures: ["play"],

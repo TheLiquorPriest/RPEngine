@@ -21,6 +21,7 @@ import type { Deliberation } from "../phase-a";
 // cut and cleanup with that invocation, out of the model-facing change.
 export interface SwipeScope {
   takeId:string; priorTakeId:string; expectedHeadSeq:number; asOfStateSeq?:number;
+  priorBranchId?:string; startClock?:number;
   run?:CompanyRun; replayBranch?:()=>Promise<string>; rollback?:()=>Promise<void>;
 }
 export const swipeScope=new AsyncLocalStorage<SwipeScope>();
@@ -47,9 +48,10 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
   if (ref.worldId!==worldId || ref.branchId!==branchId) throw problem("seat_forbidden",403);
   if (change.takeId && change.takeId!==run.takeId) throw problem("target_changed",409);
   run.retelling=true;
-  const prior=await takeAt(sql,ref),from=change.fromBeatIndex ?? 0;
   const fresh=change.mode==="afresh",swipe=change.operation==="swipe" ? swipeScope.getStore() : undefined;
-  const stateSeq=Number(fresh ? prior.pre_turn_state_seq:prior.post_turn_state_seq);
+  const source=swipe?.priorBranchId ? {...ref,branchId:swipe.priorBranchId} : ref;
+  const prior=await takeAt(sql,source),from=change.fromBeatIndex ?? 0;
+  const stateSeq=swipe?.priorBranchId ? swipe.expectedHeadSeq : Number(fresh ? prior.pre_turn_state_seq:prior.post_turn_state_seq);
   if (fresh && !swipe) throw problem("missing_turn_checkpoint",409);
   const head=await sql.begin(tx=>lockBranch(tx,ref,swipe?.expectedHeadSeq));
   if (head.sessionId!==id) throw problem("target_changed",409);
@@ -81,12 +83,12 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
     };
   }
   const restored=change.operation==="swipe" && await restoreTranscripts(sql,{...ref,branchId:prior.branch_id},
-    prior.take_id,id,client,change.mode==="afresh");
+    prior.take_id,id,client,fresh,!!swipe?.priorBranchId,branchId);
   const rows:Pick<StoredBeat,"beat_index"|"prose_literal"|"artifacts_jsonb"|"speaker_spans"|"part_name"|"place_id"|"scene_focalizer_actor_id">[]=[];
   for (;;) {
     const page=await sql<typeof rows>`SELECT beat_index,part_name,place_id,scene_focalizer_actor_id,speaker_spans,artifacts_jsonb,
       CASE WHEN beat_index>=${from} THEN prose_literal ELSE '' END AS prose_literal
-      FROM (${beatSlice(sql,ref,ref.turnSeq,prior.take_id)}) b WHERE beat_index>${rows.at(-1)?.beat_index ?? -1}
+      FROM (${beatSlice(sql,source,ref.turnSeq,prior.take_id)}) b WHERE beat_index>${rows.at(-1)?.beat_index ?? -1}
       ORDER BY beat_index LIMIT 32`;
     rows.push(...page);
     if (page.length<32) break;
@@ -176,7 +178,7 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
   await Promise.all(parts.map(async part=>{
     part.witnesses=await projectWitnesses(sql,ref,part,stateSeq,undefined,part.playerSeatId);
   }));
-  const realityId=prior.provenance.realityId,startClock=prior.provenance.startClock;
+  const realityId=prior.provenance.realityId,startClock=swipe?.startClock ?? prior.provenance.startClock;
   const resources=await material(sql,{...ref,placeIds:places,actorIds:players.map(p=>p.seatId)},
     {...head,headSeq:stateSeq,realityId,clock:startClock},host.guidanceRoot);
   const originalActors=new Set(Object.entries(points).filter(([index])=>Number(index)>=from).flatMap(([,p])=>Object.keys(p)));
@@ -221,14 +223,15 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
   const completed:DraftBeat[]=[];
   run.streamingRetell=!!swipe && !table.length && !!run.movements.size;
   const draft=await composeDraft(host,run.replyId,rewrite(),{workflow:plan.workflow,completed,cast,
-    // The signed Pi artifact owns a swipe prefix. The Chronicle changes only
-    // when swipeTurn installs the new take, after archiving the prior one.
+    // The signed Pi artifact owns a swipe prefix. A curated replay has
+    // already archived its old take, so guard the resulting predecessor.
     publish:run.streamingRetell ? async beat=>{
       await run.claims?.acquire(claimKeys({entityIds:beat.entityIds,placeIds:beat.placeId?[beat.placeId]:[],
         actorIds:beat.speakerSpans?.map(s=>s.speakerEntityId)}));
       await sql.begin(async tx=>{
         const current=await lockBranch(tx,ref,swipe!.expectedHeadSeq);
-        if (current.lastTurnActiveTake!==prior.take_id) throw problem("target_changed",409);
+        if (swipe!.priorBranchId ? current.lastTurnSeq!==ref.turnSeq-1 : current.lastTurnActiveTake!==prior.take_id)
+          throw problem("target_changed",409);
         await run.claims?.assertOwned(tx);
         host.context.abortSignal?.throwIfAborted();
       });

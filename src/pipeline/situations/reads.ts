@@ -5,6 +5,7 @@ import { defineAsyncOp, type KernelSupervisor } from "../../supervisor";
 import type { TurnWorkflowKind } from "../../kernel/types";
 import { listRealitiesForSeat } from "../../kernel/realities";
 import { lineage } from "../../minds/tiers/access";
+import { stewardWindows, type StewardEdits } from "./steward";
 import { projectProse, type SpeakerSpan } from "../prose";
 import { storedBeats, problem, promiseSuccessor, turnAt, visibleTurn, type BranchRef, type TurnRef } from "../phase-a/store";
 
@@ -21,7 +22,7 @@ interface WindowAsk extends BranchRef {
   /** Bound by the HTTP handler. Internal attribution is removed before serialization. */
   reader?: "owner" | "seat_player";
 }
-export interface ChronicleItem {
+export interface ChronicleItem extends Partial<StewardEdits> {
   attribution?: {seatId?:string;channels?:Record<string,unknown>;raw?:string;table?:boolean};
   excludePlayerInput?:boolean; excludeAiReply?:boolean; sendTimeLeaveOut?:boolean;
   turnSeq: number; createdAt: number; workflow: TurnWorkflowKind; activeTakeId: string; takeCount: number; starred: boolean;
@@ -96,8 +97,9 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
       ) page
     ), selected AS (
       SELECT DISTINCT ON (turn_seq) * FROM candidates ORDER BY turn_seq ${order},hop DESC LIMIT ${limit + 1}
-    ), view AS MATERIALIZED (
+    ), ${open ? sql`steward as materialized (${stewardWindows(sql,sql`select turn_seq from selected limit ${limit+1}`)}),` : sql``} view AS MATERIALIZED (
       SELECT t.turn_seq,jsonb_build_object('turnSeq',t.turn_seq,'workflow',t.workflow_kind,'activeTakeId',t.active_take_id,
+        ${open ? sql`'hasPostTurnStewardEdits',steward.edits>0,'postTurnStewardEditCount',steward.edits,` : sql``}
         'phaseB1Status',t.phase_b1_status,'phaseB2Status',t.phase_b2_status,'bookmarked',t.bookmarked,
         'createdAt',a.created_at,'takeCount',siblings.total,'takes',siblings.takes,
         ${ask.reader ? sql`'attribution',jsonb_strip_nulls(jsonb_build_object(
@@ -137,6 +139,7 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
           ORDER BY m.binding_id LIMIT 200) p),'[]')) AS payload
       FROM selected t JOIN rpe_v5.rpe_chronicle_take a ON a.world_id=${worldId} AND a.branch_id=t.branch_id
         AND a.turn_seq=t.turn_seq AND a.take_id=t.active_take_id
+      ${open ? sql`JOIN steward ON steward.turn_seq=t.turn_seq` : sql``}
       ${ask.reader ? sql`JOIN rpe_v5.rpe_chronicle_turn c ON c.world_id=a.world_id AND c.branch_id=t.branch_id
         AND c.turn_seq=t.turn_seq AND c.active_take_id=t.active_take_id
         LEFT JOIN LATERAL (SELECT move FROM jsonb_array_elements(nullif(a.provenance->'tableSeats','null'::jsonb)) move

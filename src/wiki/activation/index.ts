@@ -40,6 +40,7 @@ export async function readWikiSettings(sql:Db,scope:{worldId:string;branchId:str
   return settings;
 }
 export interface BeatAsk {
+  signal?:AbortSignal;
   sampleText: string;
   asOfStateSeq?: number;
   stateSeq?: number;
@@ -230,6 +231,7 @@ function priorityOrder(selected:Map<Candidate,Match>,kind:Map<Candidate,number>)
 }
 
 async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudiences=false) {
+  beat.signal?.throwIfAborted();
   const role=beat.seatRole ?? initial.seatRole ?? beat.audience ?? "company";
   const cast=castRole(role) || castRole(initial.seatRole) || castRole(beat.seatId) || beat.audience==="public_cast";
   const s=cast ? {...initial,viewerSeatId:initial.viewerSeatId ?? initial.principal.seatId ?? beat.seatId,
@@ -255,9 +257,10 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
   const rows:Candidate[]=[],excluded:string[]=[],withheldItems:{slug:string;reason:string}[]=[];
   let cursor="";
   for (;;) {
+    beat.signal?.throwIfAborted();
     const page=await sql`with ${lineage(sql,s,v,cut.seq)},
       collections as (${shelf(sql,s,"collection",true)}),
-      latest as (${revisions(sql,s,sql`a.slug>${cursor}`)}),
+      latest as materialized (${revisions(sql,s,sql`a.slug>${cursor}`,200)}),
       catalog as (
         select slug as id,entity_id as "entityId",${names(sql,v)},state_seq,native_activation as native,legacy_trigger_facet as legacy,
           epistemic_tier as tier,tier2_subfacet as subfacet,tier3_scope as scope,needs_public_review,
@@ -269,16 +272,18 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
         from latest where not deleted and ${entryEnabled(sql)} and ${inEnabledCollection(sql)}
         order by id limit 200
       )
-      select a.*,z.last_activated_turn_seq::float8 active,z.sticky_until_turn_seq::float8 until,
-        z.cooldown_until_turn_seq::float8 cooldown from catalog a left join lateral (
+      select a.*,scan.page_slug,z.last_activated_turn_seq::float8 active,z.sticky_until_turn_seq::float8 until,
+        z.cooldown_until_turn_seq::float8 cooldown from latest scan left join catalog a on a.id=scan.page_slug left join lateral (
         select state.* from lineage x join rpe_v5.rpe_wiki_activation_state state on state.branch_id=x.branch_id
           and state.state_seq<=x.cap and state.literary_turn_seq<${beat.turnSeq}
         where state.world_id=${s.worldId} and state.slug=a.id and state.state_seq>=a.state_seq
         order by x.hop desc,state.state_seq desc limit 1
       ) z on a.permitted and a.legacy is not null and a.legacy->>'retired' is distinct from 'true'
         and (a.legacy->>'fallbackOnlyWhenUnbound' is distinct from 'true' or jsonb_array_length(a.native->'boundEntityIds')=0)
-      order by a.id limit 200`;
+      order by scan.page_slug limit 200`;
+    beat.signal?.throwIfAborted();
     for (const r of page) {
+      if (r.id==null) continue;
       if (persist && r.fenced && !v.omniscient) withheldItems.push({slug:r.id,reason:"continuity_retcon"});
       if (r.suppressed) continue;
       if (!r.permitted) {
@@ -294,7 +299,7 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
       rows.push(r as Candidate);
     }
     if (page.length<200) break;
-    cursor=page.at(-1)!.id;
+    cursor=page.at(-1)!.page_slug;
   }
   const topic=(value:string)=>value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim();
   const bound=new Set<string>();
@@ -316,6 +321,7 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
   async function loadBodies(candidates:Candidate[]) {
     const missing=candidates.filter(c=>!bodies.has(c.id));
     for (let offset=0;offset<missing.length;offset+=100) {
+      beat.signal?.throwIfAborted();
       const ids=missing.slice(offset,offset+100).map(c=>c.id);
       const docs=await sql`with ${lineage(sql,s,v,cut.seq)},
         latest as (${revisions(sql,s,sql`a.slug=any(${ids}::text[])`)})
@@ -377,6 +383,7 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
   const budgetKept:Candidate[]=[],budgetOverflow:{c:Candidate;estimatedTokens:number}[]=[];
   let usedTokens=0;
   for (let offset=0;offset<standalone.length;offset+=50) {
+    beat.signal?.throwIfAborted();
     const batch=standalone.slice(offset,offset+50);
     const texts=batch.map(c=>c.legacy ? expandLegacyOutlets(bodies.get(c.id)!,providers) : bodies.get(c.id)!);
     const render=await renderer(sql,s,v,cut.seq,texts,beat.macroEvaluator,beat.turnSeq);
@@ -415,7 +422,7 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
     availableOnRequest.push(available(c));
   if (!v.omniscient && v.seat && present.size) {
     const actor=v.seat.replace(/^(character|ensemble|understudy):/,"");
-    const page=await readWikiPerspectives(sql,s,actor,{asOfStateSeq:cut.seq,subjectIds:[...present],limit:8});
+    const page=await readWikiPerspectives(sql,s,actor,{asOfStateSeq:cut.seq,subjectIds:[...present],limit:8,signal:beat.signal});
     for (const belief of page.items) {
       const markdown="["+belief.epistemicMode+"] "+belief.claimMd;
       deliver({slug:"belief:"+belief.beliefRevId,title:belief.claimFacet,markdown,epistemicTier:"character_perspective",
@@ -425,6 +432,7 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
   }
   for (const f of fences) if (f.retracted) activeCanonRevs[f.slug]="retracted";
   const zone2Tokens=activated.reduce((n,a)=>n+a.estimatedTokens,0);
+  beat.signal?.throwIfAborted();
   if (persist && "savepoint" in sql) {
     const states=[...budgetKept,...outletOnly].flatMap(c=>{
       const legacy=fallbackTriggers(c);

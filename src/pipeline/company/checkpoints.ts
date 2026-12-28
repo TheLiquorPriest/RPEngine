@@ -2,9 +2,10 @@
 // append desk and Promise versions in the transaction that installs the take.
 import type { Sql,TransactionSql } from "postgres";
 import type { SessionClient } from "rp-harness";
+import { lineage } from "../../minds/tiers/access";
 import { flightLog } from "../../kernel/log";
 import { extractAndStripThoughtSpans } from "../prose";
-import { json,problem,beatSlice,takeAt,storedBeats,type DB,type EntryPoints,type TakeRef,type TurnRef,type BranchRef } from "../phase-a/store";
+import { json,problem,visibleTurn,beatSlice,takeAt,storedBeats,type DB,type EntryPoints,type TakeRef,type TurnRef,type BranchRef } from "../phase-a/store";
 
 export function runEpoch(ref:TakeRef,pathEpoch:number) {
   return ref.branchId+":"+ref.turnSeq+":"+ref.takeId+":e"+pathEpoch;
@@ -30,6 +31,16 @@ export async function checkpoint(sql:Sql,ref:BranchRef,sessionId:string,client:S
   const ids=new Map(heads.map(r=>[Number(r.c),Number(r.entry)]));
   return {seats:Object.fromEntries(actors.map(a=>[a.id,{conversationId:a.conversationId,entryId:ids.get(a.conversationId) ?? 0}])),
     desks:Object.fromEntries(desks.map(d=>[d.seat,Number(d.seq)]))};
+}
+
+export async function deletionCheckpoint(sql:Sql,ref:BranchRef,id:string) {
+  const [row]=await sql`select r.after_slice->>'turnSeq' turn,b.rph_session_id session,s.before_slice->'transcript' point
+    from rpe_v5.rpe_kernel_receipt r join rpe_v5.rpe_branch b using(world_id,branch_id)
+    join rpe_v5.rpe_kernel_receipt s on s.world_id=r.world_id and s.branch_id=r.after_slice->>'undoBranchId'
+      and s.op_kind='turn.snapshot' and s.after_slice->>'receiptId'=r.receipt_id::text
+    where r.world_id=${ref.worldId} and r.branch_id=${ref.branchId} and r.receipt_id=${id} and r.op_kind='turn.delete'
+      and r.superseded_by_receipt_id is null and r.state_seq=b.head_seq limit 1`;
+  return row;
 }
 
 type Actors = ReturnType<SessionClient["getSnapshot"]>["actors"];
@@ -148,24 +159,75 @@ export async function mergedBeatPoints(sql:DB,ref:TakeRef,points:Record<number,E
   }
 }
 
+// CORE §17.2. An actor may first wake well after the first removed turn.
+// Read both pin stores: settlement can update a beat after its take was saved.
+// Off-screen "first" is the captured head plus one, not a conversation-local
+// ordinal. A firstEntryId without a predecessor needs an ancestry seek.
+async function suffixSeats(sql:Sql,ref:TurnRef,sessionId:string,actors:Actors) {
+  const rows=await sql`with ${lineage(sql,ref)}, active as materialized (
+    select distinct on (c.turn_seq) c.branch_id,c.turn_seq,c.committed_state_seq,l.cap
+    from lineage l join rpe_v5.rpe_chronicle_turn c on ${visibleTurn(sql)}
+    where c.turn_seq>=${ref.turnSeq} order by c.turn_seq,l.hop desc
+  ), takes as materialized (
+    select k.branch_id,k.turn_seq,k.take_id,k.pre_draft_checkpoint_jsonb->'seats' seats,k.beat_actor_entry_points points
+    from active a join rpe_v5.rpe_chronicle_take k on k.world_id=${ref.worldId} and k.branch_id=a.branch_id
+      and k.turn_seq=a.turn_seq and coalesce(nullif(k.post_turn_state_seq,0),a.committed_state_seq)<=a.cap
+  ), beats as (
+    select t.turn_seq,beat.value points from takes t cross join lateral jsonb_each(t.points) beat
+    union all
+    select t.turn_seq,b.beat_actor_entry_points from takes t join rpe_v5.rpe_chronicle_beat b
+      on b.world_id=${ref.worldId} and b.branch_id=t.branch_id and b.turn_seq=t.turn_seq and b.take_id=t.take_id
+  ), pins as (
+    select t.turn_seq,p.key seat,p.value->>'conversationId' conv,(p.value->>'entryId')::bigint boundary,false seek,0 priority
+    from takes t cross join lateral jsonb_each(nullif(t.seats,'null'::jsonb)) p
+    union all
+    select b.turn_seq,p.key,pin.conv,pin.boundary,pin.seek,1 from beats b cross join lateral jsonb_each(b.points) p
+    cross join lateral (
+      select p.value->>'conversationId' conv,coalesce((p.value->>'previousEntryId')::bigint,
+        (p.value->>'firstEntryId')::bigint-1) boundary,p.value->>'previousEntryId' is null seek
+      union all select p.value#>>'{delivery,conversationId}',(p.value#>>'{delivery,before}')::bigint,false
+      union all select span->>'conversationId',(span->>'first')::bigint-1,false
+        from jsonb_array_elements(p.value->'offscreen') span
+    ) pin
+  ) select distinct on (seat) seat,conv,boundary,seek from pins where conv is not null and boundary>=0
+    and seat=any(${actors.map(a=>a.id)}::text[])
+    order by seat,turn_seq,priority,boundary,seek limit ${actors.length}`;
+  const seats:Checkpoint["seats"]=Object.create(null);
+  for (const row of rows) {
+    const conversationId=Number(row.conv),entryId=Number(row.boundary);
+    if (!Number.isSafeInteger(conversationId) || !Number.isSafeInteger(entryId)) throw problem("missing_turn_checkpoint",409);
+    const prior=row.seek && await latestEntryUpTo(sql,sessionId,conversationId,entryId);
+    seats[row.seat]={conversationId:prior ? Number(prior.conversation_id) : conversationId,
+      entryId:row.seek ? Number(prior?.id ?? 0) : entryId};
+  }
+  return seats;
+}
+
 export async function restoreTranscripts(sql: Sql, ref: TurnRef, old: string, sessionId: string,
-  client: SessionClient, fresh: boolean) {
+  client: SessionClient, fresh: boolean, preservedStewardEdits=false, liveBranchId=ref.branchId) {
+  const source=fresh ? {...ref,branchId:(await takeAt(sql,ref,old)).branch_id} : ref;
   const [row] = await sql`SELECT path_epoch, pre_draft_checkpoint_jsonb, pre_release_checkpoint_jsonb, beat_actor_entry_points
-    FROM rpe_v5.rpe_chronicle_take WHERE world_id = ${ref.worldId} AND branch_id = ${ref.branchId}
+    FROM rpe_v5.rpe_chronicle_take WHERE world_id = ${ref.worldId} AND branch_id = ${source.branchId}
       AND turn_seq = ${ref.turnSeq} AND take_id = ${old} LIMIT 1`;
   if (!row) throw problem("missing_turn_checkpoint", 409);
   let point: Checkpoint | undefined = fresh ? row.pre_draft_checkpoint_jsonb : row.pre_release_checkpoint_jsonb;
-  const stop = await client.abortEpoch({ runEpochId: runEpoch({ ...ref, takeId: old }, Number(row.path_epoch)), silent: true });
+  const stop = await client.abortEpoch({ runEpochId: runEpoch({ ...ref, branchId:liveBranchId, takeId: old }, Number(row.path_epoch)), silent: true });
   if (!stop.ok) throw problem("target_changed", 409);
   const actors = client.getSnapshot().actors;
   if (!actors.length) return point?.seats ? point : undefined;
-  const points=await mergedBeatPoints(sql,{...ref,takeId:old},row.beat_actor_entry_points ?? {});
+  const points=await mergedBeatPoints(sql,{...source,takeId:old},row.beat_actor_entry_points ?? {});
   if (!point?.seats || !Object.keys(point.seats).length) {
-    const seats = await legacySeats(sql, ref, sessionId, actors, fresh, points);
-    if (!seats) return;
-    point = { seats, desks: point?.desks ?? {} };
+    const seats = await legacySeats(sql, source, sessionId, actors, fresh, points);
+    if (!seats && !fresh) return;
+    point = { seats: seats ?? {}, desks: point?.desks ?? {} };
   }
-  for (const beat of Object.values(points)) for (const [key,p] of Object.entries(beat)) {
+  if (fresh) {
+    // A pre-draft checkpoint predates every wake. It also protects the last
+    // kept turn when the new beat merely copied its actor entry points.
+    const pins=await suffixSeats(sql,ref,sessionId,actors);
+    for (const [seat,pin] of Object.entries(pins)) point.seats[seat]=pin;
+    if (!Object.keys(point.seats).length) return;
+  } else for (const beat of Object.values(points)) for (const [key,p] of Object.entries(beat)) {
     if (!key.startsWith("character:") || !p.delivery && !p.portrayalMode) continue;
     const conversationId=p.conversationId ?? p.delivery?.conversationId;
     const entryId=Number(p.previousEntryId ?? p.delivery?.before);
@@ -173,6 +235,14 @@ export async function restoreTranscripts(sql: Sql, ref: TurnRef, old: string, se
     const pin=point.seats[key];
     if (!pin || entryId<pin.entryId) point.seats[key]={conversationId,entryId};
   }
+  await rebindSeats(sql,sessionId,client,point);
+  flightLog.info({...ref,branchId:liveBranchId,takeId:old,area:"turn",event:"turn.excised",message:"Restored standing conversations.",
+    data:{fresh,preservedStewardEdits,actors:Object.keys(point.seats)}});
+  return point;
+}
+
+export async function rebindSeats(sql:Sql,sessionId:string,client:SessionClient,point:Checkpoint) {
+  const actors=client.getSnapshot().actors;
   const heads = await sql`SELECT c.id, e.id AS entry, c.record::jsonb->'parent' AS parent
     FROM rph_conversations c LEFT JOIN LATERAL (
       SELECT id FROM rph_entries WHERE session_id = c.session_id AND conversation_id = c.id
@@ -216,19 +286,20 @@ export async function restoreTranscripts(sql: Sql, ref: TurnRef, old: string, se
   // Finish every in-flight mutation before the caller closes the client or rolls back.
   const failed = results.find(r => r.status === "rejected");
   if (failed) throw failed.reason;
-  flightLog.info({...ref,takeId:old,area:"turn",event:"turn.excised",message:"Restored standing conversations.",
-    data:{fresh,actors:Object.keys(point.seats).filter(key=>key.startsWith("character:"))}});
-  return point;
 }
 export async function installRevision(tx:TransactionSql,ref:TakeRef,mode:string,stateSeq:number) {
   const {worldId,branchId,turnSeq,takeId}=ref;
-  // Afresh has already archived the old suffix in this same transaction.
+  // Preserving curation archives before generation. Bind to this attempt's
+  // receipt even when another archived take has the same turn number.
   const [previous]=await tx`SELECT k.take_id,k.pre_draft_checkpoint_jsonb,k.pre_release_checkpoint_jsonb,
     t.path_epoch,t.exclude_player_input,t.exclude_ai_reply,t.send_time_leave_out
     FROM rpe_v5.rpe_chronicle_turn t JOIN rpe_v5.rpe_chronicle_take k USING(world_id,branch_id,turn_seq)
     JOIN rpe_v5.rpe_branch b USING(world_id,branch_id)
     WHERE t.world_id=${worldId} AND t.turn_seq=${turnSeq} AND k.take_id<>${takeId} AND
-      ${mode==="afresh"?tx`b.parent_branch_id=${branchId} AND b.disposition='archived' AND b.xmin::text=pg_current_xact_id()::text`:
+      ${mode==="afresh"?tx`b.parent_branch_id=${branchId} AND b.disposition='archived' AND exists (
+        select from rpe_v5.rpe_kernel_receipt r where r.world_id=b.world_id and r.branch_id=${branchId}
+          and r.op_kind='turn.afresh' and r.after_slice->>'undoBranchId'=b.branch_id
+          and r.after_slice->>'replayTakeId'=${takeId} and r.superseded_by_receipt_id is null)`:
         tx`t.branch_id=${branchId}`}
     ORDER BY (t.active_take_id=k.take_id) DESC,k.path_epoch DESC LIMIT 1`;
   if (!previous) return;

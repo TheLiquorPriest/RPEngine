@@ -6,6 +6,7 @@ import { resolveGrowthProposal } from "../../minds/growth";
 import { lineage } from "../../minds/tiers/access";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { motionProviders, pendingDecisions, reviewable } from "./decisions";
+import { undoTurnDeletion } from "../../pipeline/situations/undo";
 import { undoEditorial } from "./editorial-undo";
 import { resolveRequest } from "../mcp/approval";
 import { triageProvisionalEntity } from "../../kernel/entities";
@@ -194,7 +195,7 @@ async function decide(c:Context,q:Static<typeof resolve>) {
     return resolveRequest(context,decision==="approve",wr.expectedHeadSeq);
   }
   if (kind==="cast_growth" && actorId && (decision==="accept" || decision==="edit" || decision==="strike")) {
-    return change(c,wr,(tx,turnSeq)=>resolveGrowthProposal(tx,{...ref(c),actorId,turnSeq,proposalId:id,decision,editedText,callerPrincipal:c.viewer,explicitShowrunnerEdit:true}));
+    return change(c,wr,(tx,turnSeq)=>resolveGrowthProposal(tx,{...ref(c),actorId,turnSeq,literaryTurnSeq:null,proposalId:id,decision,editedText,callerPrincipal:c.viewer,explicitShowrunnerEdit:true}));
   }
   if (kind==="collective_motion" && actorId && (decision==="for" || decision==="against")) {
     const {sql}=c,{cut}=await head(c,q);
@@ -250,6 +251,10 @@ async function undoChange(c:Context,q:Static<typeof undoAsk>,requestedId=c.param
   const {predicate}=await unsettled(c,h);
   return sql.begin(async tx=>{
     await lockBranch(tx,wr);
+    if (!params.adjustmentId && wr.callerRole==="owner") {
+      const restored=await undoTurnDeletion(tx,wr,requestedId);
+      if (restored) return restored;
+    }
     const rows=await tx`update rpe_v5.rpe_branch_staged_adjustment a set undone=true
       from rpe_v5.rpe_kernel_receipt r where ${predicate}
       and ${params.adjustmentId ? tx`a.adjustment_id=${params.adjustmentId}` : tx`a.receipt_id=${requestedId}`}

@@ -10,6 +10,7 @@ import { names, revisions, visibleDoc, visibleText } from "./articles";
 import { renderer } from "./markup";
 
 export interface SceneScope {
+  signal?:AbortSignal;
   placeId?:string;
   presentEntityIds?:readonly string[];
   collectiveIds?:readonly string[];
@@ -55,6 +56,7 @@ export async function socialGraph(sql:Db,s:WikiScope,v:Viewer,seq:number,scene:S
   const seen=new Set<string>();
   let frontier=[...ids,...roots,...placeId ? [placeId] : []];
   while (frontier.length) {
+    scene.signal?.throwIfAborted();
     const batch=[...new Set(frontier.splice(0,200))].filter(id=>!seen.has(id));
     if (!batch.length) continue;
     for (const id of batch) seen.add(id);
@@ -145,14 +147,18 @@ export async function wikiAttributions(sql:Db,s:WikiScope,v:Viewer,seq:number,sc
   if (contextual) {
     let after="";
     for (;;) {
-      const rows=await sql`with ${lineage(sql,s,v,seq)}, latest as (${revisions(sql,s,sql`a.slug>${after}`)})
-        select slug as key,${names(sql,v)},tier3_scope from latest
+      scene.signal?.throwIfAborted();
+      const rows=await sql`with ${lineage(sql,s,v,seq)}, latest as materialized (${revisions(sql,s,sql`a.slug>${after}`,200)}),
+        relevant as (select slug as key,${names(sql,v)},tier3_scope from latest
         where ${visibleDoc(sql,v)} and epistemic_tier='shared_belief' and tier3_scope is not null
           and (tier3_scope->>'scopeKind'='everyone' or tier3_scope->'placeIds' ?| ${[...graph.places.keys(),scene.placeId ?? ""]}::text[]
             or tier3_scope->'collectiveIds' ?| ${[...graph.collectives.keys(),...graph.roots]}::text[]
             or tier3_scope->'originLensIds' ?| ${[...graph.origins]}::text[])
-        order by key limit 200`;
-      for (const r of rows) candidates.push({slug:r.slug,tier3Scope:r.tier3_scope});
+        )
+        select l.page_slug as key,r.slug,r.tier3_scope from latest l left join relevant r on l.page_slug=r.key
+        order by l.page_slug limit 200`;
+      scene.signal?.throwIfAborted();
+      for (const r of rows) if (r.slug!=null) candidates.push({slug:r.slug,tier3Scope:r.tier3_scope});
       if (rows.length<200) break;
       after=rows[rows.length-1].key;
     }
@@ -175,8 +181,9 @@ export async function wikiAttributions(sql:Db,s:WikiScope,v:Viewer,seq:number,sc
 
 export async function readWikiPerspectives(sql:Db,s:WikiScope,actorId:string,ask:{
   asOfStateSeq?:number; asOfTurnSeq?:number; limit?:number; cursor?:string; q?:string; subjectId?:string; subjectIds?:readonly string[];
-  lens?:"spoiler_safe"|"character"|"omniscient"; characterSeatId?:string;
+  lens?:"spoiler_safe"|"character"|"omniscient"; characterSeatId?:string; signal?:AbortSignal;
 }={}) {
+  ask.signal?.throwIfAborted();
   const v=viewer(s,ask.lens,ask.characterSeatId);
   if (!v.omniscient && v.seat.replace(/^(character|understudy|ensemble):/,"")!==actorId) throw new SeatForbiddenError();
   const cut=await readCut(sql,{...s,asOfStateSeq:ask.asOfStateSeq,asOfTurnSeq:ask.asOfTurnSeq});
@@ -190,10 +197,19 @@ export async function readWikiPerspectives(sql:Db,s:WikiScope,actorId:string,ask
   }
   // Join Wiki subjects through the same membrane before sorting and seeking. Even an
   // opaque page token must never contain the slug of a hidden article.
+  const idsFilter=ask.subjectIds?.length ? [...ask.subjectIds] : undefined;
+  const filter=idsFilter ? sql`b.subject_kind='wiki' or b.subject_id=any(${idsFilter}::text[])` : sql`true`;
+  const wiki=sql`select subject_id from minds where subject_kind='wiki'`;
+  const matching=sql`a.slug in (${wiki}) ${idsFilter ? sql`and (a.slug=any(${idsFilter}::text[])
+    ${v.omniscient ? sql`` : sql`or a.slug in (select p.slug from lineage l join rpe_v5.rpe_wiki_article p
+      on p.branch_id=l.branch_id and p.world_id=${s.worldId} and p.state_seq<=l.cap
+      where p.public_slug=any(${idsFilter}::text[]) and p.slug in (${wiki}))`})` : sql``}`;
+  ask.signal?.throwIfAborted();
   const rows=await sql`with ${mindLineage(sql,key)},
-    docs as (with ${lineage(sql,s,v,cut.seq)}, latest as (${revisions(sql,s)})
-      select slug as internal,${names(sql,v)} from latest where ${visibleDoc(sql,v)}),
-    minds as (${beliefRows(sql,sql`${actorId}`)}), candidates as (
+    minds as materialized (${beliefRows(sql,sql`${actorId}`,filter)}),
+    docs as materialized (with ${lineage(sql,s,v,cut.seq)}, latest as (${revisions(sql,s,matching)})
+      select slug as internal,${names(sql,v)} from latest where exists (${wiki}) and ${visibleDoc(sql,v)}),
+    candidates as (
       select m.*,coalesce(d.slug,m.subject_id) exposed from minds m left join docs d
         on m.subject_kind='wiki' and d.internal=m.subject_id
       where (m.subject_kind<>'wiki' or d.slug is not null)
@@ -205,6 +221,7 @@ export async function readWikiPerspectives(sql:Db,s:WikiScope,actorId:string,ask
       ${ask.q ? sql`and (exposed ilike ${"%"+ask.q+"%"} or claim_md ilike ${"%"+ask.q+"%"})` : sql``}
       ${Array.isArray(cursor) ? sql`and (subject_kind,exposed,claim_facet)>(${cursor[0]},${cursor[1]},${cursor[2]})` : sql``}
     order by subject_kind,exposed,claim_facet limit ${limit+1}`;
+  ask.signal?.throwIfAborted();
   const selected=rows.slice(0,limit);
   const ids=[...new Set(selected.flatMap(r=>r.supporting_episode_ids as string[]))];
   const evidence=ids.length ? await sql<{
@@ -223,14 +240,15 @@ export async function readWikiPerspectives(sql:Db,s:WikiScope,actorId:string,ask
   const provenance=evidence.map(({retcon_disposition,retcon_fence_id,...episode})=>({
     ...episode,...disclosure({retcon_disposition,retcon_fence_id},template)
   }));
-  const subjects=page.items.map(b=>b.subjectId);
+  ask.signal?.throwIfAborted();
+  const subjects=page.items.filter(b=>b.subjectKind==="wiki").map(b=>b.subjectId);
   const reality=v.omniscient && subjects.length ? await sql`with ${lineage(sql,s,v,cut.seq)},
-    docs as (${revisions(sql,s,sql`a.slug=any(${subjects}::text[]) or a.slug in (select slug from rpe_v5.rpe_wiki_article
-      where world_id=${s.worldId} and entity_id=any(${subjects}::text[]))`)})
+    docs as (${revisions(sql,s,sql`a.slug=any(${subjects}::text[])`)})
     select slug,title,entity_id as "entityId",${visibleText(sql,v)} body from docs
     where ${visibleDoc(sql,v)} and epistemic_tier='objective_truth' and
-      (entity_id=any(${subjects}::text[]) or slug=any(${subjects}::text[])) order by slug limit 200` : [];
+      slug=any(${subjects}::text[]) order by slug limit 200` : [];
   const render=reality.length ? await renderer(sql,s,v,cut.seq,reality.map(r=>r.body)) : undefined;
+  ask.signal?.throwIfAborted();
   return { actorId,epistemicTier:"character_perspective" as const,asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq,
     nextCursor:page.nextCursor,items:page.items.map(b=>({...b,
       provenance:provenance.filter(p=>b.supportingEpisodeIds.includes(p.episodeId)),

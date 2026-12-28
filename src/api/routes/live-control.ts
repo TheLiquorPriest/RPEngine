@@ -469,7 +469,7 @@ async function decisions(c:Context,h:Head):Promise<Decision[]> {
           AND branch_id=ANY(${[c.b,c.params.branchId]}::text[]) AND seat_id=${actorId} AND revoked_at IS NULL
           AND (expires_at IS NULL OR expires_at>${Date.now()}) LIMIT 1`;
         assertGrowthAuthority(person,c.viewer.principalKind,c.viewer.seatId,!!grant);
-        await change(c,{expectedHeadSeq:h.n},(tx,turnSeq)=>resolveGrowthProposal(tx,{...ref(c),actorId,turnSeq,
+        await change(c,{expectedHeadSeq:h.n},(tx,turnSeq)=>resolveGrowthProposal(tx,{...ref(c),actorId,turnSeq,literaryTurnSeq:null,
           explicitShowrunnerEdit:true,callerPrincipal:c.viewer,proposalId:p.proposalId,decision:q.verb==="approve"?"accept":"strike"}));
       });
     }
