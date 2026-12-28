@@ -31,6 +31,7 @@ import { drainTurns, turnsFor, type FlightLogger } from "./active-turns";
 import { defaultSavedModel } from "./history";
 import { installActionProjection } from "../../pipeline/seats/actions";
 import { hostTools } from "./tools";
+import { branchPov } from "../routes/v53-hamfast";
 import { execute, lookup, type RpeV5ServiceHooks } from "./operations";
 
 export interface RpeV5Options {
@@ -414,7 +415,15 @@ async function startRuntime(options:RpeV5Options) {
         .map(name=>"ui.reading."+name).concat(viewer.principalKind==="owner" ? ["ui.composerSnippets","ui.presentationRules"] : []).join(",");
       if (method==="GET" && route.path.includes("/live/")) for (const k of ["revision","byteOffset"])
         if (typeof input[k]==="string" && /^\d+$/.test(input[k])) input[k]=Number(input[k]);
-      authorizeRequest(viewer,reading?"play":route.access,params,input,route.path,method);
+      let routeViewer=viewer;
+      if (viewer.principalKind==="owner" && viewer.veilPolicy==="down" && !viewer.seatId &&
+          route.path.endsWith("/cast/:actorId/persona") && params.worldId && params.branchId &&
+          checkId(params.worldId) && checkId(params.branchId)) {
+        const pov=await branchPov({ sql:pg.sql,connectionUrl:pg.connectionUrl,supervisor,runSync:supervisor.runSync.bind(supervisor),
+          w:params.worldId,b:branchKey(params.worldId,params.branchId),viewer,params,signal:req.signal }).catch(()=>undefined);
+        if (pov?.activePovEntityId && pov.activePovEntityId===params.actorId) routeViewer={...viewer,seatId:pov.activePovEntityId};
+      }
+      authorizeRequest(routeViewer,reading?"play":route.access,params,input,route.path,method);
       for (const [name, value] of Object.entries(params)) {
         if (name==="seatRole" && value==="Stage Director" && route.path.endsWith("/company/:seatRole/context-preview")) continue;
         if (name === "docPath" ? value.length > 1024 : !checkId(value)) invalid();
@@ -437,7 +446,7 @@ async function startRuntime(options:RpeV5Options) {
           assertGrowthAuthority(person,viewer.principalKind,viewer.seatId,!!grant);
         }
       }
-      const data = await execute(daemon, supervisor, providers, dataDir, services, route, params, viewer, input, req.signal, upload ? req : undefined,events);
+      const data = await execute(daemon, supervisor, providers, dataDir, services, route, params, routeViewer, input, req.signal, upload ? req : undefined,events);
       if (method==="DELETE" && params.grantId) inbound.revoke(params.grantId);
       const preview=input.dryRun===true || input.testPreview===true ||
         data && typeof data==="object" && "dryRun" in data && data.dryRun===true ||

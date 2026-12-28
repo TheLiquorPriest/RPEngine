@@ -267,15 +267,12 @@ async function compilePreview(c:Context,h:Head,q:Scene,role:keyof typeof roles,p
   const scope:WikiScope={...key,seatRole:role,principal:{authenticated:true,principalKind:"owner",allowedPostures:["play"],
     veilPolicy:veil},veilState:veil,viewerSeatId:cast ? seatId : undefined};
   const projected=actorId ? actorMaterial(sql,h.cut,actorId) : undefined;
-  const [guidance,self,pending,horizonNotes,history,fences,settings,present,blocked,pressures,data,place]=await Promise.all([
-    guidanceFor(c,h,role,person),cast ? storedSeat(sql,context) : undefined,
-    cast ? listPendingSensoryReceipts(sql,{...context,limit:32}) : [],
+  const [self,horizonNotes,history,fences,settings,present,data,place]=await Promise.all([
+    cast ? storedSeat(sql,context) : undefined,
     role==="author" ? authorNotes(c,h) : [],
     cast ? {tail:[],digests:[]} : previewHistory(c,h,placeId),
     cast ? [] : activeFences(c,h,scope),readWikiSettings(sql,ref(c)),
-    scene ?? scenePeople(c,h,placeId,q.presentEntityIds),
-    exclusions(c,h,scope,matrix.layers.includes(3),matrix.layers.includes(4)),
-    actorId ? translateMaterialPressuresForActor(sql,h.cut,actorId,projected) : [],projected,
+    scene ?? scenePeople(c,h,placeId,q.presentEntityIds),projected,
     placeId ? sql`select canonical_name from (${effective(sql,h.cut,{kind:"place"},placeId)}) p where not deleted limit 1` : []]);
   c.signal.throwIfAborted();
   const placeName=q.placeId ? one(place).canonical_name : data?.placeName ?? place[0]?.canonical_name ?? "";
@@ -283,22 +280,30 @@ async function compilePreview(c:Context,h:Head,q:Scene,role:keyof typeof roles,p
   const {scanDepthTurns,inlineTokenBudget,maxRecursionPasses}=settings;
   const prior=new Map<number,string[]>();
   for (const b of history.tail) prior.set(b.turnSeq,[...prior.get(b.turnSeq) ?? [],b.text]);
-  const [wake,priorTurns,{fragments}]=await Promise.all([
-    cast ? buildCastWakePayload(sql,{...context,turnSeq},placeName) : undefined,
-    cast && scanDepthTurns ? priorSensoryTurns(sql,context,actorId!,turnSeq,scanDepthTurns) :
-      [...prior.values()].reverse().slice(0,scanDepthTurns).map(turn=>applyContinuity(turn.join("\n"),fences)),
+  const [guidance,pending,blocked,pressures,{fragments},{arrival,text,memories,activation}]=await Promise.all([
+    guidanceFor(c,h,role,person),
+    cast ? listPendingSensoryReceipts(sql,{...context,limit:32}) : [],
+    exclusions(c,h,scope,matrix.layers.includes(3),matrix.layers.includes(4)),
+    actorId ? translateMaterialPressuresForActor(sql,h.cut,actorId,projected) : [],
     material(sql,{...ref(c),actorIds:actorId ? [actorId] : [],placeIds:placeId ? [placeId] : [],entityIds:presentEntityIds},
-      {headSeq:h.at,realityId:h.r,clock:worldClockMs})]);
-  const arrival=person && wake ? arrivalText(wake) || castText(self?.workingSlots.find(s=>s.kind==="scene_read")?.text ||
-    person.persona?.observableIdentity || self?.geologicalSelf.voiceFingerprint || person.canonicalName) : undefined;
-  const text=cast ? castText(extractAndStripThoughtSpans(q.sampleText ?? "").publicProse) :
-    [q.sampleText,...horizonNotes].filter(Boolean).join("\n\n");
-  const sampleText=[arrival,text].filter(Boolean).join("\n");
-  c.signal.throwIfAborted();
-  const [memories,activation]=await Promise.all([
-    cast ? recallMemories(sql,{...context,query:sampleText,entityRefs:presentEntityIds,limit:8}) : [],
-    simulateBeatActivation(sql,scope,{signal:c.signal,seatId,seatRole:role,sampleText,turnSeq,worldClockMs,placeId,sceneId:placeId ?? h.r,
-      presentEntityIds,priorTurns,inlineTokenBudget,maxRecursionPasses,asOfStateSeq:h.at,audience:cast ? "public_cast" : undefined})]);
+      {headSeq:h.at,realityId:h.r,clock:worldClockMs}),
+    (async()=>{
+      const [wake,priorTurns]=await Promise.all([
+        cast ? buildCastWakePayload(sql,{...context,turnSeq},placeName) : undefined,
+        cast && scanDepthTurns ? priorSensoryTurns(sql,context,actorId!,turnSeq,scanDepthTurns) :
+          [...prior.values()].reverse().slice(0,scanDepthTurns).map(turn=>applyContinuity(turn.join("\n"),fences))]);
+      const arrival=person && wake ? arrivalText(wake) || castText(self?.workingSlots.find(s=>s.kind==="scene_read")?.text ||
+        person.persona?.observableIdentity || self?.geologicalSelf.voiceFingerprint || person.canonicalName) : undefined;
+      const text=cast ? castText(extractAndStripThoughtSpans(q.sampleText ?? "").publicProse) :
+        [q.sampleText,...horizonNotes].filter(Boolean).join("\n\n");
+      const sampleText=[arrival,text].filter(Boolean).join("\n");
+      c.signal.throwIfAborted();
+      const [memories,activation]=await Promise.all([
+        cast ? recallMemories(sql,{...context,query:sampleText,entityRefs:presentEntityIds,limit:8}) : [],
+        simulateBeatActivation(sql,scope,{signal:c.signal,seatId,seatRole:role,sampleText,turnSeq,worldClockMs,placeId,sceneId:placeId ?? h.r,
+          presentEntityIds,priorTurns,inlineTokenBudget,maxRecursionPasses,asOfStateSeq:h.at,audience:cast ? "public_cast" : undefined})]);
+      return {arrival,text,memories,activation};
+    })()]);
   c.signal.throwIfAborted();
   const articles=activation.activated.filter(a=>a.trigger==="retcon_fence" || !blocked.has(a.slug));
   const delivery=curateActivatedCanon(turnSeq,articles);

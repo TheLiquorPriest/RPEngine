@@ -61,8 +61,8 @@ export async function storedSeat(sql: MindSql, key: ActorKey): Promise<CastSeatC
       authorityGrants: [], ...r.competence_envelope },
     geologicalSelf: { ...emptySelf, ...r.geological_self,
       standingGraph: standingGraph(r.geological_self?.standingGraph, Number(r.state_seq ?? 0)) },
-    workingSlots: r.working_slots.map((s: Tier1WorkingSlot) => s.kind === "active_plan" &&
-      (typeof s.because !== "string" || !s.because.trim()) ? { ...s, because: s.text || "Migrated plan" } : s),
+    workingSlots: Array.isArray(r.working_slots) ? r.working_slots.map((s: Tier1WorkingSlot) => s.kind === "active_plan" &&
+      (typeof s.because !== "string" || !s.because.trim()) ? { ...s, because: s.text || "Migrated plan" } : s) : [],
     deleted: false };
 }
 

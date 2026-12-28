@@ -252,14 +252,23 @@ export async function witnessedPacks(sql:Database,c:Cut,actors:string[],scene:st
   if (!tables.length || !actors.length) return [];
   const {policies:rules,providers}=await policiesAt(sql,c);
   const records=blueprintRows(sql,c,"record");
-  return sql<{actor:string;bp:string}[]>`with policies as (${policies(sql,rules)}) select distinct a.actor,t.bp from unnest(${actors}::text[]) a(actor)
-    cross join jsonb_to_recordset(${json(sql,tables)}) t(bp text,tbl text,component boolean)
-    where exists(with memberships as (${memberships(sql,c,sql`a.actor`,providers)}),
-      parent_records as not materialized (select * from (${records}) pr where not deleted)
-      select from (${records}) p where not p.deleted and p.blueprint_id=t.bp and p.table_id=t.tbl
+  return sql<{actor:string;bp:string}[]>`with policies as (${policies(sql,rules)}),
+    tbls as materialized (select * from jsonb_to_recordset(${json(sql,tables)}) t(bp text,tbl text,component boolean)),
+    scene_records as materialized (
+      select p.* from (${records}) p
+      where not p.deleted
+        and exists(select 1 from tbls t where t.bp=p.blueprint_id and t.tbl=p.table_id)
         and (p.record_id=any(${scene}::text[]) or p.owner_entity_id=any(${scene}::text[]) or
           p.target_entity_id=any(${scene}::text[]) or p.place_id=any(${scene}::text[]))
-        and ((t.component and p.record_id=a.actor and ${revealedRow(sql,sql`p.data_jsonb`)}) or ${visible(sql,sql`a.actor`,null)}) limit 1) limit ${actors.length*tables.length}`;
+    )
+    select distinct a.actor,p.blueprint_id as bp from unnest(${actors}::text[]) a(actor)
+    cross join lateral (
+      with memberships as materialized (${memberships(sql,c,sql`a.actor`,providers)}),
+        parent_records as not materialized (select * from (${records}) pr where not deleted)
+      select distinct p.blueprint_id from scene_records p
+      join tbls t on t.bp=p.blueprint_id and t.tbl=p.table_id
+      where ((t.component and p.record_id=a.actor and ${revealedRow(sql,sql`p.data_jsonb`)}) or ${visible(sql,sql`a.actor`,null)})
+    ) p limit ${actors.length*tables.length}`;
 }
 
 async function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,window=sql``) {
