@@ -40,7 +40,7 @@ export function evaluateMacroForAudiences(template: string, baseCtx: MacroEvalCo
 }
 
 const builtins: readonly (readonly string[])[] = [
-  ["pov.name", "self.name", "self.pronouns", "name(entity)", "known_name(entity)", 'pronoun(entity, "subj")'],
+  ["pov.name", "self.name", "self.gender", "name(entity)", "known_name(entity)", 'pronoun(entity, "subj")'],
   ["scene.place.name", "world.title", "world.clock.date", "world.clock.weekday", "world.clock.time", "clock()"],
   [], [],
   ["#if exists(pov.name)", '#secret known="..."', "pick::a|b|c", "random::a|b|c", "roll::2d6+3", "trim", "else", "/if", "/secret"],

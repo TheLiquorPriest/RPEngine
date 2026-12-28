@@ -1,6 +1,6 @@
 // CORE §§5 and 13.1. Preserve measured positions independently of descriptive zones.
 // A navigation link and a marked doorway both have physical consequences in v5.
-import { kernelValidators } from "../types";
+import { kernelValidators, normalizeCharacterGender } from "../types";
 import { activation, revision, storyDesk } from "./legacy-compiler/story";
 import { uuid, put, receipt, scope, unref, type Doc, type Scope } from "./staging";
 
@@ -93,7 +93,7 @@ export async function entity(c: Scope, id: string, d: Doc, where: Doc = {}, base
   const state = {
     entityId:id, kind, ...(kind==="collective" && {collectiveMeta:{collectiveKind:f.orgType ?? d.orgType ?? "institution"}}),
     canonicalName:name, aliases:d.aliases ?? [],
-    pronouns:d.pronouns?.subj ? d.pronouns : {subj:"they",obj:"them",poss:"their",refl:"themself"},
+    ...(kind==="person" ? {gender:normalizeCharacterGender(d.gender,d.pronouns)} : {}),
     standing:["canon","provisional"].includes(d.standing) ? d.standing : "established",
     aliveOrIntact:d.aliveOrIntact ?? !(d.dead || d.destroyed), createdAtTurnSeq:d.createdAtTurnSeq ?? c.turn ?? c.seq, attributes:{...f,...d.attributes,pov:d.pov ?? f.pov ?? d.attributes?.pov,public:[d.public,d.attributes?.public,f.public].includes(true),
       legacyV4:d.attributes?.legacyV4 ?? d},

@@ -1,6 +1,6 @@
 // UX §§5.2, 10–12, CORE §6.2 and API ch. 3. Edit only the selected take and retain the
 // original revision through preview and confirmation. Use one-based labels over wire beat indexes.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useRef, useState } from "preact/hooks";
 import { plainProse, thoughtRuns } from "./thought";
 import type { SwipeMode } from "../../kernel/types";
 import { Dialog } from "../components";
@@ -123,7 +123,23 @@ function preference(key: string, fallback = "") {
 }
 
 interface Props { turn: Turn; host: ActionHost; revision?: number; branch: boolean; close(): void }
-type Panel = "compare" | "prune" | "delete" | "edit" | "revise" | "branch" | "prefill" | "impersonate" | "export";
+type Panel = "compare" | "prune" | "delete" | "afresh" | "edit" | "revise" | "branch" | "prefill" | "impersonate" | "export";
+type StewardEdits = Pick<Turn, "hasPostTurnStewardEdits" | "postTurnStewardEditCount">;
+function StewardChoice({ seq, checked, change, busy, count }: {
+  seq: number; checked: boolean; change(value: boolean): void; busy: boolean; count?: number;
+}) {
+  const help = useId();
+  return <div class="stack">
+    <label><input type="checkbox" checked={checked} disabled={busy} aria-describedby={help}
+      style={{ minHeight: 44, minWidth: 44 }} onChange={e=>change(e.currentTarget.checked)}/>
+      <span>Keep world &amp; World Book edits made after Turn {seq}</span></label>
+    <div class="stack" id={help} aria-live="polite">
+      {count != null && count > 0 && <small>{count} {count === 1 ? "edit" : "edits"} after this turn</small>}
+      {checked ? <small>Removes this turn's story beats, memories, and transcript while keeping world, cast, and World Book edits you made afterward.</small> :
+        <p data-tone="warn">World, cast, and World Book edits made after Turn {seq} will also be rolled back. You can still undo this deletion.</p>}
+    </div>
+  </div>;
+}
 export function TurnActions({ turn, host, revision, branch, close }: Props) {
   const { client, head, latest } = host;
   const seq = turn.turnSeq;
@@ -148,9 +164,20 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
   const takes = turn.takes;
   const active = takes?.findIndex(t => t.takeId === turn.activeTakeId) ?? -1;
   const prune = takes?.filter(t => !t.starred && t.takeId !== turn.activeTakeId).length;
-  type Flight={conflicts:{beatIndex:number;source:string;slug?:string}[];feedback?:string;expectedHeadSeq:number};
+  type Flight=StewardEdits & {conflicts:{beatIndex:number;source:string;slug?:string}[];feedback?:string;expectedHeadSeq:number};
   const [flight,confirm]=useState<Flight>();
+  // A choice to roll back edits applies only to the revision the reader reviewed.
+  const [rollbackAt,rollBack]=useState<number>();
+  const preserveStewardEdits=rollbackAt!==head;
+  const stewardChoice=(turn.hasPostTurnStewardEdits || flight?.hasPostTurnStewardEdits) &&
+    <StewardChoice seq={seq} busy={busy} checked={preserveStewardEdits}
+      change={keep=>rollBack(keep ? undefined : head)} count={flight?.postTurnStewardEditCount ?? turn.postTurnStewardEditCount}/>;
+  function openRewind(next:"delete"|"afresh") {
+    rollBack(undefined);
+    show(next);
+  }
   function dismiss() {
+    rollBack(undefined);
     explainAgency(false);
     confirm(undefined);
     show(undefined);
@@ -171,15 +198,18 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
     void action.run(async()=>{
       try {
         if (mode==="another_telling" && !preview) {
-          const result=await client.write<{compatible:boolean;conflicts?:Flight["conflicts"]}>(path+"/swipe/preflight",{mode,...input});
+          const result=await client.write<StewardEdits & {compatible:boolean;conflicts?:Flight["conflicts"]}>(path+"/swipe/preflight",{mode,...input});
           if (!result.compatible || (result.conflicts?.length ?? 0)>0) {
-            confirm({...input,conflicts:result.conflicts ?? []});
+            rollBack(undefined);
+            confirm({...input,conflicts:result.conflicts ?? [],hasPostTurnStewardEdits:result.hasPostTurnStewardEdits,
+              postTurnStewardEditCount:result.postTurnStewardEditCount});
             return;
           }
         }
         await host.submit({path:path+"/swipe",turnSeq:seq,previous:turn,
           workflowLabel:mode==="another_telling" ? "Another telling" : "Replaying afresh",
           body:{mode,feedback:preview ? preview.feedback : input.feedback,
+            ...(mode==="afresh" && (turn.hasPostTurnStewardEdits || preview?.hasPostTurnStewardEdits) ? {preserveStewardEdits} : {}),
             expectedHeadSeq:preview?.expectedHeadSeq ?? head,forceProseOnly:preview && mode==="another_telling" || undefined}});
       } catch(error) {host.fault(error);throw error;}
       dismiss();
@@ -269,7 +299,7 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
         }} /></label>
         <div class="play-regenerate row">
           <button disabled={busy} onClick={() => swipe("another_telling")}>Another Telling<span>Keep settled outcomes</span></button>
-          <button disabled={busy} onClick={() => swipe("afresh")}>Replay Afresh<span>Roll outcomes again</span></button>
+          <button disabled={busy} onClick={() => turn.hasPostTurnStewardEdits ? openRewind("afresh") : swipe("afresh")}>Replay Afresh<span>Roll outcomes again</span></button>
         </div>
       </div>}
       <div class="row">
@@ -293,15 +323,16 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
             { contextHorizonTurnSeq: seq }, undefined, "PUT"))}>Context Horizon</button>
           <button onClick={() => show("export")}>Export</button>
         </>}
-        <button class="danger" onClick={() => show("delete")}>Delete Turn</button>
+        <button class="danger" onClick={() => openRewind("delete")}>Delete Turn</button>
       </div>
     </div>}
     {!view && !flight && error}
-    {flight && <Dialog title="Another Telling" busy={action.busy} close={dismiss}>
+    {flight && host.open && <Dialog title="Another Telling" busy={action.busy} close={dismiss}>
       <p>Which outcomes should the new take carry forward?</p>
       {flight.conflicts.map(c=><p data-tone="warn">Beat {c.beatIndex+1} · {c.slug ? "Continuity change in "+words(c.slug,"a story record") : "Your direction conflicts with a settled outcome."}</p>)}
       <div class="stack">
         <button disabled={busy} onClick={()=>swipe("another_telling",flight)}>Keep Outcomes — Rewrite Prose Only</button>
+        {stewardChoice}
         <button disabled={busy} onClick={()=>swipe("afresh",flight)}>Run Afresh From Turn {seq-1} — Allow New Outcomes</button>
       </div>{error}
     </Dialog>}
@@ -309,7 +340,7 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
     {view && view !== "compare" && <Dialog busy={action.busy} title={({
       prune: "Prune Unstarred", revise: revision === undefined ? "Revise Turn " + seq : "Revise From Beat #" + (from + 1),
       edit: "Edit Prose", branch: "Branch Here", delete: "Delete Turn " + seq + "?", export: "Export Chapter or Branch",
-      prefill: "Prefill Opening", impersonate: "Impersonate Seat",
+      prefill: "Prefill Opening", impersonate: "Impersonate Seat", afresh: "Replay Afresh",
     })[view]} close={dismiss}>
       {view === "prune" && <>
         <p>Remove {prune} unstarred takes from Turn {seq}? The active take and starred takes stay.</p>
@@ -324,14 +355,21 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
         })}>{view === "delete" ? "Stop Live Turn & Delete" : "Stop Live Turn & Revise"}</button>}
         <button onClick={dismiss}>Wait Until Turn Finishes</button>
       </div>}
-      {!gated && !host.open && (view === "revise" || view === "delete") && <div class="stack">
+      {!gated && !host.open && (view === "revise" || view === "delete" || view === "afresh") && <div class="stack">
         <p>Story changes require Showrunner.</p>
         {host.showrunner && <button onClick={host.showrunner}>Switch to Showrunner</button>}
       </div>}
+      {host.open && view === "afresh" && <div class="stack">
+        <p>Replay Turn {seq} and roll outcomes again?</p>
+        {stewardChoice}
+        <button class="primary" disabled={busy || !current} onClick={()=>swipe("afresh")}>Replay Afresh</button>
+      </div>}
       {!gated && host.open && view === "delete" && <>
         <p>Remove {total} {total === 1 ? "turn" : "turns"} from this branch, starting at Turn {seq}? You can undo this change.</p>
+        {stewardChoice}
         <button class="danger" disabled={busy} onClick={() => change(async () => {
-          const saved = await client.write<{ receiptId: string; headSeq: number }>(path, { expectedHeadSeq: head }, undefined, "DELETE");
+          const saved = await client.write<{ receiptId: string; headSeq: number }>(path,
+            { expectedHeadSeq: head, ...(turn.hasPostTurnStewardEdits ? { preserveStewardEdits } : {}) }, undefined, "DELETE");
           host.undoable("Removed " + total + (total === 1 ? " turn." : " turns."), saved);
         })}>Confirm Delete</button>
       </>}

@@ -1,7 +1,7 @@
 // CORE §2.1, §3.1 and §3.3. One lock, CAS and causal receipt for a complete mutation.
 import type { Fragment, TransactionSql, Row } from "postgres";
 import { materializeBranchSnapshot, storyTimeCut, snapshotWorker, type SnapshotOptions } from "./index";
-import { atomic, branchHeader, effective, json, lineage, realityAt, scopeAt, storyRevisions,
+import { atomic, branchHeader, effective, hydrateEntity, json, lineage, realityAt, scopeAt, storyRevisions,
   type Scope, type EntityState, type Cut, type Database } from "./read";
 import { applyProjections, checkBlueprintUniqueKeys, type Delta, type Revision, type StoryHorizon } from "./projections";
 import { relationsAt, upsertRelation } from "../entities/relations";
@@ -85,8 +85,9 @@ async function capture(tx: TransactionSql, c: Cut, revisions: Revision[],reads:R
   const rows = await tx`SELECT e.state_json,e.reality_id,e.entity_id,e.state_seq FROM (${effective(tx, c, true)}) e
     JOIN jsonb_array_elements(${json(tx, keys)}) k ON e.entity_id=k->>1 AND e.reality_id=k->>0 LIMIT ${keys.length}`;
   for (const row of rows) reads["entity:"+row.reality_id+":"+row.entity_id] ??= Number(row.state_seq);
-  const byId = new Map(rows.map(r => [JSON.stringify([r.reality_id, r.entity_id]), r.state_json as EntityState]));
-  return revisions.map(({ realityId, entity }, i) => {
+  const byId = new Map(rows.map(r => [JSON.stringify([r.reality_id, r.entity_id]), hydrateEntity(r.state_json)]));
+  return revisions.map(({ realityId, entity: input }, i) => {
+    const entity = hydrateEntity(input);
     validate(entity);
     const old = byId.get(JSON.stringify(keys[i]));
     if (old && old.kind !== entity.kind) throw new Error("Entity kind cannot change");

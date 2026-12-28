@@ -563,10 +563,10 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
   }
   const povStatus=switchingPov.busy ? <small role="status">Switching character…</small> :
     switchingPov.error && <p role="alert">{explain(switchingPov.error)}</p>;
-  async function createCharacter(canonicalName:string) {
+  async function createCharacter(canonicalName:string,gender:import("../../kernel/types").CharacterGender) {
     const author=requests({csrfToken:session.csrfToken,down:false});
     const result=await author.write<{entityId:string}>(base+"/entities",{
-      kind:"person",canonicalName,state:{pov:true},expectedHeadSeq:at,
+      kind:"person",canonicalName,gender,state:{pov:true},expectedHeadSeq:at,
     });
     choosePersona({home,id:result.entityId});
     live.refresh();

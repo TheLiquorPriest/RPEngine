@@ -2,8 +2,9 @@
 // does not. Promotion leaves every tier and private document with its author.
 import { CastMindDossier, LivedTime } from "./CastMindDossier";
 import { Capabilities, MindEditors } from "./MindEditors";
-import { useState } from "preact/hooks";
-import type { CastSeatConfig, CompetenceEnvelope, Tier1WorkingSlot, Tier3GrowthProposal, SeatTier, UnderstudyMode } from "../../kernel/types";
+import { useMemo, useState } from "preact/hooks";
+import type { CastSeatConfig, CharacterGender, CompetenceEnvelope, Tier1WorkingSlot, Tier3GrowthProposal, SeatTier, UnderstudyMode } from "../../kernel/types";
+import { GenderChoice, genderLabel } from "../components/Gender";
 import { enc, query, type Person, type Page } from "./client";
 import { actorName, Confirm, Empty, human, Segments, Status, title, useStage, useStageRead, useList } from "./state";
 import { Unavailable } from "../shell/lens";
@@ -16,6 +17,7 @@ import { Breadcrumb } from "./ConservationExplorer";
 import { StagePanels } from "./StagePanels";
 
 type Mind = {
+  gender: CharacterGender;
   asOfStateSeq?: number;
   rightNow: { tier3: CastSeatConfig["geologicalSelf"]; slots: Tier1WorkingSlot[];
     competence: CompetenceEnvelope; growth: Tier3GrowthProposal[] };
@@ -38,7 +40,14 @@ function CastingTier({value,change}:{value?:SeatTier;change(tier:SeatTier):void}
     <small>Principal and Supporting characters each run on their own persistent mind and session by default.</small>
   </label>;
 }
-function Identity({ subject, person, world, people }: { people:readonly Person[]; subject: Subject; person?: Person; world: Mind["inTheWorld"] }) {
+function GenderEditor({ actorId, head, gender }: { actorId: string; head: number; gender: CharacterGender }) {
+  const { save, busy } = useStage();
+  return <GenderChoice value={gender} disabled={busy} change={next=>void save("entities/"+enc(actorId),
+    {gender:next,expectedHeadSeq:head},"Character updated ✓","PATCH")}/>;
+}
+function Identity({ subject, person, world, people, gender }: {
+  people:readonly Person[]; subject: Subject; person?: Person; world: Mind["inTheWorld"]; gender:CharacterGender
+}) {
   const { save, busy, onStepIntoSeat, media, veilOpen, crystallize, client, path, epoch, surfaceVoice } = useStage();
   const { root, actorId, head } = subject;
   const photos = useStageRead<Page<{ targetKind: string; mediaSha256: string }>>(veilOpen && !person?.portraitMediaSha256 ?
@@ -68,6 +77,7 @@ function Identity({ subject, person, world, people }: { people:readonly Person[]
         Distilling Character Perspectives · {crystallize.activeSceneReady && "Active Scene Ready · "}{crystallize.completed}/{crystallize.total} Complete</small>}
     </div>
     {veilOpen && <>
+      <GenderEditor actorId={actorId} head={head} gender={gender}/>
       <CastingTier value={world.seatTier} change={seatTier=>void configure({seatTier})}/>
       <div class="row">
         <label>Ensemble Group<input list="cast-groups" disabled={busy} placeholder="None" maxLength={128}
@@ -251,36 +261,51 @@ function Memories({ subject, timeline: first }: { subject: Subject; timeline: Mi
 
 function SeatPersona({actorId,head}:{actorId:string;head:number}) {
   const {client,path,refresh,readOnly}=useStage();
-  const read=useStageRead<{observableIdentity:string;privateBackstory:string;outlets:{name:string;content:string;audience:string}[]}>(
+  const base=path("");
+  const personaClient=useMemo(()=>({
+    get:<T,>(suffix:string,signal?:AbortSignal)=>client.get<T>(base+suffix.slice(1),signal ?? new AbortController().signal),
+    write:<T,>(suffix:string,body:object,signal?:AbortSignal,method?:string)=>client.write<T>(base+suffix.slice(1),body,signal,method)
+  }),[client,base]);
+  const read=useStageRead<{gender:CharacterGender;observableIdentity:string;privateBackstory:string;outlets:{name:string;content:string;audience:string}[]}>(
     readOnly ? "cast/"+enc(actorId)+"/persona" : undefined);
   if (readOnly && (read.error instanceof Unavailable || read.error instanceof StudioError && read.error.error.code==="not_found"))
     return <small>No persona recorded.</small>;
   if (readOnly) return !read.data ? <Status read={read} label="My Persona"/> : <article class="stack">
+    <p>Gender · {genderLabel(read.data.gender)}</p>
     <h3>Visible to Everyone</h3><p>{read.data.observableIdentity}</p>
     <h3>Private Background</h3><p>{read.data.privateBackstory}</p>
     {read.data.outlets.map(o=><p>{o.name} · {title(o.audience)} · {o.content}</p>)}</article>;
-  return <PersonaEditor actorId={actorId} head={head} changed={refresh} client={{
-    async get<T>(suffix:string,signal?:AbortSignal) {
-      try { return await client.get<T>(path(suffix.slice(1)),signal ?? new AbortController().signal); }
-      catch (error) {
-        if (error instanceof Unavailable) throw new StudioError({code:"not_found",message:"No persona recorded."});
-        throw error;
-      }
-    },
-    write:(suffix,body,signal,method)=>client.write(path(suffix.slice(1)),body,signal,method)
-  }}/>;
+  return <PersonaEditor actorId={actorId} head={head} changed={refresh} client={personaClient}/>;
 }
-function PublicProfile({actorId}:{actorId:string}) {
-  const info=useStageRead<{displayName:string;location?:{displayName:string;entityId:string};roles:{displayName:string;type:string}[]}>(
+function UnrecordedMind({actorId,ownSeat,roster,rosterHead}:{
+  actorId:string;ownSeat:boolean;roster?:Person;rosterHead:number
+}) {
+  const info=useStageRead<{displayName:string;gender?:CharacterGender;asOfStateSeq:number;
+    location?:{displayName:string;entityId:string};roles:{displayName:string;type:string}[]}>(
     "entities/"+enc(actorId)+"/quick-inspector");
-  const {go}=useStage();
-  return !info.data ? <Status read={info} label="In the World"/> : <article class="stack"><h3>In the World</h3>
-    {info.data.location && <button onClick={()=>go("map",info.data!.location!.entityId)}>{info.data.location.displayName}</button>}
-    {info.data.roles?.map(r=><p>{title(r.type)} · {r.displayName}</p>)}
-    <StagePanels slot="cast.dossier.tab" entityId={actorId}/></article>;
+  const {go,veilOpen,save}=useStage();
+  const current=roster?.gender && (!info.data || rosterHead>=info.data.asOfStateSeq) ?
+    {gender:roster.gender,displayName:roster.canonicalName,asOfStateSeq:rosterHead} : info.data;
+  if (!current) return <Status read={info} label="In the World"/>;
+  const {asOfStateSeq:head,gender,displayName}=current;
+  if (!gender) return <p role="alert">This record is not a character.</p>;
+  return <section class="stack">
+    <h2>{human(displayName)}</h2><p>This character has no recorded mind yet.</p>
+    {veilOpen && <>
+      <GenderEditor actorId={actorId} head={head} gender={gender}/>
+      <CastingTier change={seatTier=>void save("cast/"+enc(actorId)+"/settings",{expectedHeadSeq:head,seatTier},
+        "Character added to the cast ✓","PATCH")}/>
+    </>}
+    <h3>In the World</h3>
+    {!info.data && <Status read={info} label="In the World"/>}
+    {info.data?.location && <button onClick={()=>go("map",info.data!.location!.entityId)}>{info.data.location.displayName}</button>}
+    {info.data?.roles?.map(r=><p>{title(r.type)} · {r.displayName}</p>)}
+    <StagePanels slot="cast.dossier.tab" entityId={actorId}/>
+    {ownSeat && <SeatPersona actorId={actorId} head={head}/>}
+  </section>;
 }
 function Sheet({ actorId, person,people,head }: { actorId: string; person?: Person; people:readonly Person[];head:number }) {
-  const { go,veilOpen,save,seatId } = useStage();
+  const { go,veilOpen,seatId } = useStage();
   const ownSeat = !!seatId && (actorId===seatId || person?.seatId===seatId);
   const publicOnly = !veilOpen && !ownSeat;
   const [selectedLens, show] = useState<typeof lenses[number]>(lenses[0]);
@@ -288,18 +313,13 @@ function Sheet({ actorId, person,people,head }: { actorId: string; person?: Pers
   const [blind, scope] = useState("In This Scene");
   const root = "cast/" + enc(actorId);
   const read = useStageRead<Mind>(query(root + "/mind", {blindScope: publicOnly ? undefined : blind === "In This Scene" ? "in_scene" : "all_tracked"}));
-  if (person && (read.error instanceof Unavailable || read.error instanceof StudioError && read.error.error.code==="not_found")) return <section class="stack">
-    <h2>{actorName(person)}</h2><p>This character has no recorded mind yet.</p>
-    {veilOpen && <CastingTier change={seatTier=>void save(root+"/settings",{expectedHeadSeq:head,seatTier},
-      "Character added to the cast ✓","PATCH")}/>}
-    <PublicProfile actorId={actorId}/>
-    {ownSeat && <SeatPersona actorId={actorId} head={head}/>}
-  </section>;
+  if (read.error instanceof Unavailable || read.error instanceof StudioError && read.error.error.code==="not_found")
+    return <UnrecordedMind actorId={actorId} ownSeat={ownSeat} roster={people.find(p=>p.entityId===actorId)} rosterHead={head}/>;
   if (!read.data) return <Status read={read} label="Living Mind Sheet" />;
   const { rightNow, whatTheyKnow, whatTheyRemember, inTheWorld } = read.data;
   const subject = { actorId, root, head: read.data.asOfStateSeq ?? whatTheyRemember?.asOfStateSeq ?? head };
   return <>
-    <Identity subject={subject} person={person} people={people} world={inTheWorld} />
+    <Identity subject={subject} person={person} people={people} world={inTheWorld} gender={read.data.gender} />
     {publicOnly ? <h3>In the World</h3> : <Segments<typeof lenses[number]> items={ownSeat ? lenses : lenses.slice(0,4)} current={lens} change={show} />}
     {lens==="My Persona" ? <SeatPersona actorId={actorId} head={subject.head}/> : lens === "Right Now" ? <Now subject={subject} now={rightNow} people={people}/> :
       lens === "What They Know" ? <Knowledge subject={subject} knowledge={whatTheyKnow} scope={blind} choose={scope} /> :
@@ -329,13 +349,14 @@ export function LivingMindSheet() {
   const person=people.find(p=>p.entityId===id) ?? (choice?.entityId===id ? choice : undefined);
   const head=cast.data?.asOfStateSeq ?? asOfStateSeq;
   const own=!!seatId && (id===seatId || person?.seatId===seatId);
+  const canEdit=veilOpen && !readOnly;
   const [editing,edit]=useState<string>();
   if (id) return <section class="stack">
     <div class="row"><button onClick={()=>{edit(undefined);go("cast");}}>← Cast Roster</button>
-      {!readOnly && (veilOpen || own) && <button aria-expanded={editing===id} onClick={()=>edit(editing===id ? undefined : id)}>
-        {editing===id ? "View Dossier" : veilOpen ? "Character Settings & Editing" : "My Persona"}</button>}</div>
-    {!readOnly && editing===id && (veilOpen || own) ?
-      head==null ? <Status read={cast} label="Cast"/> : veilOpen ?
+      {(canEdit || own) && <button aria-expanded={editing===id} onClick={()=>edit(editing===id ? undefined : id)}>
+        {editing===id ? "View Dossier" : canEdit ? "Character Settings & Editing" : "My Persona"}</button>}</div>
+    {editing===id && (canEdit || own) ?
+      head==null ? <Status read={cast} label="Cast"/> : canEdit ?
         <Sheet people={people} head={head} key={id} actorId={id} person={person}/> :
         <SeatPersona key={id} actorId={id} head={head}/> :
       <CastMindDossier key={id} actorId={id} people={people}/>}

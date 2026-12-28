@@ -4,7 +4,7 @@ import { blueprintRows } from "../../kernel/cow/projections";
 import { readCut } from "../../kernel/cow/read";
 import { resolveKnownName } from "../../kernel/entities";
 import { deriveDeterministicSeed } from "../../kernel/sovereignty/prng";
-import { kernelValidators } from "../../kernel/types";
+import { derivePronouns, kernelValidators, normalizeCharacterGender } from "../../kernel/types";
 import {
   MAX_AST_NODES, MAX_DEPTH, MAX_EXPANDED_BYTES, MAX_WIKI_DEPTH,
   type MacroEvalContext, type MacroResolver, type Predicate, type TemplateNode,
@@ -112,6 +112,7 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
   const ids = new Set(seats.filter(Boolean)), refs = new Set<string>(), paths = new Set<string>();
   const candidates = new Map<string, string>(), docs = new Map<string, Map<string | null, Row>>();
   const lenses = new Map<string | null, Viewer>(seats.map(id => { const seat=id.replace(/^(character|ensemble|understudy):/,""); return [seat, { seat, omniscient: false }]; }));
+  for (const seat of lenses.keys()) if (seat) ids.add(seat);
   if (v.omniscient) lenses.set(null, v);
   let clockNeeded = false;
   const candidate = (text: string) => {
@@ -215,6 +216,10 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
       docs.set(key, bySeat);
     }
   }
+  for (const path of paths) {
+    const [ref, field] = path.split(".");
+    if ((field === "gender" || field === "pronouns") && ref !== "self" && ref !== "pov") ids.add(ref);
+  }
   const worldNeeded = clockNeeded || [...paths].some(p => p.startsWith("world.") || p === "clock") || ids.size;
   const bp = [...paths].map(p => p.split(".")).filter(p => p[0] === "bp" && p.length === 4 && p[3] !== "membraneAcl");
   const snapshot = bp.length ? await readCut(sql,{...s,asOfStateSeq:seq}) : undefined;
@@ -261,6 +266,15 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
     if (typeof value === "string" || typeof value === "number" || typeof value === "boolean" ||
       kernelValidators.scalarAmount.check(value)) return { visibility: "public" as const, value, sourceRef };
   }
+  function characterField(p: Row, field: string, form?: string) {
+    if (p.kind !== "person") return;
+    const gender = normalizeCharacterGender(p.state_json.gender, p.state_json.pronouns);
+    if (field === "gender" && !form) return binding(gender, p.entity_id);
+    if (field === "pronouns") {
+      const forms = derivePronouns(gender), key = form ?? "subj";
+      if (Object.hasOwn(forms, key)) return binding(forms[key as keyof typeof forms], p.entity_id);
+    }
+  }
   function permits(acl: Row | undefined, lens: Viewer) {
     return lens.omniscient || (acl?.visibility === "public" || acl?.knownSeatIds?.includes(lens.seat))
       && !acl?.hiddenFromSeatIds?.includes(lens.seat);
@@ -303,10 +317,10 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
         if (q.path === "world.title" || q.path === "world.name") return binding(title);
         if (q.path === "scene.realityId") return binding(s.realityId);
         if (q.path === "clock" || q.path === "world.clock" || q.path.startsWith("world.clock.")) return binding(time(q.path.split(".")[2]));
-        const [ref, field, form] = q.path.split(".");
+        const [ref, field, form, extra] = q.path.split(".");
         const p = person(ref, ctx);
         if (p && field === "name") return binding(p.canonical_name, p.entity_id);
-        if (p && field === "pronouns") return binding(p.state_json.pronouns?.[form ?? "subj"], p.entity_id);
+        if (p && !extra && (field === "gender" || field === "pronouns")) return characterField(p, field, form);
       } else if ("args" in q) {
         if (q.kind === "call" && q.name === "clock") return binding(time(q.args[0]));
         const p = person(q.args[0], ctx);
@@ -314,7 +328,7 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
         if (q.kind === "in_scene") return binding(!!p.physical_parent?.pose?.placeId &&
           p.physical_parent.pose.placeId === person("self", ctx)?.physical_parent?.pose?.placeId);
         if (q.kind === "knows") return binding(p.state_json.knownFacts?.includes(q.args[1]));
-        if (q.kind === "call" && q.name === "pronoun") return binding(p.state_json.pronouns?.[q.args[1]], p.entity_id);
+        if (q.kind === "call" && q.name === "pronoun") return characterField(p, "pronouns", q.args[1]);
         const known = q.kind === "call" && q.name === "known_name" && Array.isArray(p.state_json.aliases);
         return binding(known ? resolveKnownName({ ...p.state_json, canonicalName: p.canonical_name }, ctx.viewerSeatId, clock)
           : p.canonical_name, p.entity_id);

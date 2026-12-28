@@ -216,6 +216,8 @@ async function attachedRelations(tx: TransactionSql, c: Cut, entityId: string) {
 }
 
 export function upsertEntity(sql: Database, q: WriteRequest & { entity: EntityState }) {
+  if (q.entity.gender !== undefined && (q.entity.kind !== "person" || !kernelValidators.characterGender.check(q.entity.gender)))
+    throw new TypeError("Invalid character gender");
   if (q.entity.deleted) return deleteEntity(sql, { ...q, entityId: q.entity.entityId });
   return mutate(sql, q, "entity.upsert", async (tx, c) => {
     const old = await readState(tx, c, q.entity.entityId);

@@ -4,7 +4,7 @@ import { arr,compile,map,obj,str,union,type Static } from "@earendil-works/pi-sc
 import { blueprintGranularitySchema,pacingPostureSchema,worldSurfaceVoiceSchema } from "../../kernel/types";
 import type { EntityState, createOpening } from "../../kernel/cow";
 import type { ParcelMap, Portal } from "../../kernel/spatial";
-import type { AuthorityGrant, KernelRelation, SovereigntyProfile, WorldSurfaceVoice } from "../../kernel/types";
+import type { AuthorityGrant, CharacterGender, KernelRelation, SovereigntyProfile, WorldSurfaceVoice } from "../../kernel/types";
 import { abilityProfile, characterSheet, charter, garment, openingBalance, type InitialRecord } from "./records";
 import { weatherConditions } from "../packs/weather";
 
@@ -39,10 +39,10 @@ export interface StarterWorldManifest {
   initialComponents: { blueprintId: string; entityId: string; componentId: string; data: unknown }[];
 }
 
-function entity(entityId: string, canonicalName: string, kind: EntityState["kind"]): EntityState {
+function entity(entityId: string, canonicalName: string, ...args: ["person", CharacterGender] | [Exclude<EntityState["kind"],"person">]): EntityState {
+  const [kind, gender] = args;
   return { entityId, canonicalName, kind, standing: "established", aliases: [], aliveOrIntact: true, createdAtTurnSeq: 1,
-    pronouns: kind === "person" ? { subj: "they", obj: "them", poss: "their", refl: "themself" }
-      : { subj: "it", obj: "it", poss: "its", refl: "itself" } };
+    ...(kind === "person" && { gender }) };
 }
 function room(id: string, name: string, anchor: string, scaleMeters: ParcelMap["scaleMeters"], doorX: number): Place {
   const walls = [
@@ -61,7 +61,7 @@ function room(id: string, name: string, anchor: string, scaleMeters: ParcelMap["
 
 type Preset = Pick<StarterWorldManifest, "starterId" | "title" | "tagline" | "description" | "surfaceVoice" | "blueprintIds"> & {
   rooms: [[string, string, string], [string, string, string]];
-  cast: [string, string, string, string][];
+  cast: [string, string, string, string, CharacterGender][];
   scenes: [string, string][];
   kit: [string, string, string];
   scale: 0.74 | 1 | 1.5;
@@ -80,8 +80,8 @@ const dailyLife = ["collectives-governance", "castlife", "weather", "calendar-cu
 function preset(p: Preset): StarterWorldManifest {
   const [[first, , anchor], [second]] = p.rooms;
   const originLenses = p.cast.map(([entityId, , title, background]) => ({ entityId, lensId: entityId + "-origin", title, background }));
-  const people = p.cast.map(([id, name], i): EntityState => ({
-    ...entity(id, name, "person"), presence: "present", seatIds: ["character:" + id],
+  const people = p.cast.map(([id, name, , , gender], i): EntityState => ({
+    ...entity(id, name, "person", gender), presence: "present", seatIds: ["character:" + id],
     physicalParent: { mode: "at_place", pose: { realityId: "r1", placeId: i === 2 ? second : first,
       anchorZone: i === 2 ? p.rooms[1][2] : anchor, posM: { x: 2.125 + i * 1.25, y: 1.6, z: 0 },
       footprintM: { w: 0.55, d: 0.45 }, posture: "standing", facingDeg: i === 0 ? 0 : 180 } },
@@ -251,9 +251,9 @@ const original: StarterWorldManifest[] = [
     calendar: { kind: "custom", year: 87, month: 1, monthName: "Harvest", season: "Autumn", weekday: "Monday", weekdayIndex: 1 },
     purse: { currency: "silver", minorUnits: 0, balance: 12 },
     rooms: [["mill", "Tide Mill", "Grindstone"], ["store", "Grain store", "Weighing scales"]],
-    cast: [["rowan", "Rowan Moss", "Milling", "Rowan learned to dress a stone by touch."],
-      ["bryn", "Bryn Vale", "Ferry work", "Bryn has crossed the ford in every season."],
-      ["nella", "Nella Pike", "Baking", "Nella keeps the ovens hot through the night."]],
+    cast: [["rowan", "Rowan Moss", "Milling", "Rowan learned to dress a stone by touch.", "female"],
+      ["bryn", "Bryn Vale", "Ferry work", "Bryn has crossed the ford in every season.", "male"],
+      ["nella", "Nella Pike", "Baking", "Nella keeps the ovens hot through the night.", "female"]],
     scenes: [["The first toll", "The mill wheel catches on something under the water. In the sudden quiet the old chapel bell strikes once."],
       ["The short measure", "Bryn lays three flour tokens beside the stone. Each bears the same wax thumbprint."]],
     kit: ["Oak chest", "Felt cloak", "Mill pick"], scale: 1.5, closed: false, clock: "Harvest feast",
@@ -267,9 +267,9 @@ const original: StarterWorldManifest[] = [
     calendar: { kind: "gregorian", year: 2026, month: 8, monthName: "August", season: "Summer", weekday: "Saturday", weekdayIndex: 6 },
     purse: { currency: "USD", minorUnits: 2, balance: 4275 },
     rooms: [["shop", "Lakeside garage", "Tool bench"], ["office", "Service office", "Counter"]],
-    cast: [["kit", "Kit Larch", "Engine repair", "Kit rebuilt the ferry motor last winter."],
-      ["marin", "Marin West", "Sailing", "Marin teaches the morning class at the club."],
-      ["jules", "Jules Birch", "Bookkeeping", "Jules balances the shop accounts every Friday."]],
+    cast: [["kit", "Kit Larch", "Engine repair", "Kit rebuilt the ferry motor last winter.", "male"],
+      ["marin", "Marin West", "Sailing", "Marin teaches the morning class at the club.", "female"],
+      ["jules", "Jules Birch", "Bookkeeping", "Jules balances the shop accounts every Friday.", "male"]],
     scenes: [["A favor", "Marin puts a jar of lake water on the bench. A rainbow of oil turns slowly on top."],
       ["Closing time", "The last customer has gone. A trailer backs into the open bay with the lights off."]],
     kit: ["Locker", "Rain jacket", "Socket wrench"], scale: 1, closed: false, clock: "Festival repairs",
@@ -282,9 +282,9 @@ const original: StarterWorldManifest[] = [
     sky: { condition: "heavy_rain", temperatureC: 9, windKph: 30 },
     calendar: { kind: "gregorian", year: 2026, month: 10, monthName: "October", season: "Autumn", weekday: "Thursday", weekdayIndex: 4 },
     rooms: [["hall", "Entrance hall", "Guest book"], ["study", "The study", "Writing desk"]],
-    cast: [["ren", "Ren Shaw", "Document repair", "Ren restores brittle paper in the county archive."],
-      ["ellis", "Ellis Moor", "Housekeeping", "Ellis knows which keys still turn in the old locks."],
-      ["ada", "Ada Grey", "Medicine", "Ada made the last house call before the flood."]],
+    cast: [["ren", "Ren Shaw", "Document repair", "Ren restores brittle paper in the county archive.", "female"],
+      ["ellis", "Ellis Moor", "Housekeeping", "Ellis knows which keys still turn in the old locks.", "male"],
+      ["ada", "Ada Grey", "Medicine", "Ada made the last house call before the flood.", "female"]],
     scenes: [["Wet ink", "The front door swells shut. A bead of ink rolls down the last name in the guest book."],
       ["The missing key", "Ellis tips the key ring into a gloved palm. Only a curl of brass hangs from the study tag."]],
     kit: ["Cloakroom cabinet", "Travel coat", "Inspection lamp"], scale: 0.74, closed: true, clock: "Rising water",
@@ -324,7 +324,7 @@ function genres() {
     // One independent opening. No borrowed factions, accounts or equipment.
     place.floorPlan.anchorZones=place.floorPlan.anchorZones.filter(a=>!a.portalId);
     return [{...common,povEntityId,defaultSovereignty:{master:0.5},initialPlaces:[place],portals:[],
-      initialEntities:[{...entity(povEntityId,"Traveler","person"),presence:"present",seatIds:["character:"+povEntityId],
+      initialEntities:[{...entity(povEntityId,"Traveler","person","male"),presence:"present",seatIds:["character:"+povEntityId],
         physicalParent:{mode:"at_place",pose}}],initialRelations:[],initialRecords:[],initialComponents:[],
       originLenses:[{entityId:povEntityId,lensId:"arrival",title,background:description}],
       openings:[{openingId:"arrival",label:title,proseTemplate:tagline,modePreset:"play",initialPlaceId:pose.placeId,

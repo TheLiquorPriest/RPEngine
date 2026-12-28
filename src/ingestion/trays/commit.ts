@@ -12,7 +12,7 @@ import { checkProtectedUnknowns, ProtectedUnknownLockedError } from "../../kerne
 import { manualRule, writeArticle } from "../../wiki/compiler/articles";
 import { receipt, requireOwner, type WikiScope, type Stamp } from "../../wiki/search/scope";
 import type { BlueprintBundle, BlueprintExecutor } from "../../blueprints";
-import type { AuthPrincipal } from "../../kernel/types";
+import { normalizeCharacterGender, type AuthPrincipal } from "../../kernel/types";
 import { compileMacro } from "../../macros/parser/cache";
 import { appendContent, overrides } from "../../guidance/artifacts";
 import { Identity, IntakeError, type Fields, type ProposalKind, type Mind } from "../stage1/model";
@@ -46,9 +46,10 @@ async function putEntity(tx:TransactionSql,cut:Cut,row:Row,head:number) {
   const attributes={...prior?.attributes,...(p.traits && {traits:{...prior?.attributes?.traits as Fields,...p.traits}}),
     ...(field && {field:definition})};
   const entity:EntityState={entityId,kind,canonicalName:name,standing:"canon",aliases:[],
-    pronouns:{subj:"",obj:"",poss:"",refl:""},aliveOrIntact:true,createdAtTurnSeq:cut.headTurnSeq,
+    aliveOrIntact:true,createdAtTurnSeq:cut.headTurnSeq,
     ...(kind==="collective" && {collectiveMeta:{collectiveKind:p.orgType ?? p.collectiveKind ?? "institution"}}),
     ...(kind==="place" && {place:{level:"zone" as const,parentPlaceIds:[]}}),...prior,attributes,
+    ...(kind==="person" && {gender:normalizeCharacterGender(p.gender ?? p.traits?.gender ?? p.traits?.Gender ?? prior?.gender)}),
     ...(row.kind==="person" && row.decision==="edit" && {canonicalName:p.name}),
     ...(p.aliases?.length && {aliases:[...prior?.aliases ?? [],...p.aliases]}),
     ...(p.speakerColor && {speakerColor:p.speakerColor})};

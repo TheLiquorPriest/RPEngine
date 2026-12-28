@@ -1,6 +1,6 @@
 // API §§1–5, 7, 10–12 and CORE §6. The shell owns the Chord watch. HTTP reads and writes
 // here share one branch, viewer and Veil. Keep the story turn number separate from the write revision.
-import type { KeysetPageReply, NewestInputMode, PacingPolicy, PrincipalKind, ReplyDraftPart, TurnWorkflowKind } from "../../kernel/types";
+import type { CharacterGender, KeysetPageReply, NewestInputMode, PacingPolicy, PrincipalKind, ReplyDraftPart, TurnWorkflowKind } from "../../kernel/types";
 import { studioFetch, studioJson, studioRequests, SignInRequired } from "../workshop/http";
 import type { Voice, Mode } from "../tokens";
 
@@ -43,6 +43,8 @@ export interface AuthorChannels {
   oocMode?: TurnInput["oocMode"];
 }
 export interface Turn {
+  hasPostTurnStewardEdits?: boolean;
+  postTurnStewardEditCount?: number;
   authorName?: string;
   authorChannelSummary?: AuthorChannels;
   excludePlayerInput?: boolean;
@@ -206,7 +208,7 @@ export interface PlayPostureProps extends Omit<PlayScope, "veilOpen"> {
   place?: string;
   asOfStateSeq?: number;
   readOnly?: boolean;
-  createCharacter?(name:string): Promise<void>;
+  createCharacter?(name:string,gender:CharacterGender): Promise<void>;
   assistant?: import("preact").ComponentChildren;
   onOpenAssistant?(): void;
   assistantOpen?: boolean;

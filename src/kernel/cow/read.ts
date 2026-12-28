@@ -1,5 +1,6 @@
 // CORE §2.1, §3.2–3.3 and API §1.3, 4. Read frozen branch cuts, never a parent's moving head.
 import type { Sql, TransactionSql, Row, Fragment } from "postgres";
+import { normalizeCharacterGender, type CharacterGender } from "../types";
 import type { RealityHeader, VttTurnMode, CompetenceEnvelope, EntityKind, EntityStanding, KernelEntity, PhysicalParentEdge,
   PhysicalScalars, KeysetPageAsk, KeysetPageReply, SovereigntyProfile } from "../types";
 
@@ -34,6 +35,18 @@ export interface EntityState extends KernelEntity {
 }
 export interface EntityHead extends EntityState {
   realityId: string; stateSeq: number; literaryTurnSeq: number | null; turnSeq: number; receiptId: string; placeId: string | null;
+}
+// CORE §17.4. The current field wins over stale legacy cues. Old archives
+// and receipt preimages can re-enter circulation after startup hygiene.
+export function storedCharacterGender(gender: unknown, legacy: unknown): CharacterGender {
+  return gender === "male" || gender === "female" ? gender : normalizeCharacterGender(gender, legacy);
+}
+export function hydrateEntity(state: EntityState & { pronouns?: unknown }): EntityState {
+  const { gender, kind } = state;
+  const valid = gender === "male" || gender === "female";
+  if (!("pronouns" in state) && (kind === "person" ? valid : !("gender" in state))) return state;
+  const { pronouns, gender: raw, ...rest } = state;
+  return kind === "person" ? { ...rest, gender: storedCharacterGender(raw, pronouns) } : rest;
 }
 export interface EntityQuery extends BranchKey, KeysetPageAsk {
   entityId?: string; kind?: EntityKind; standing?: EntityStanding; placeId?: string; q?: string;
@@ -352,7 +365,7 @@ async function readPage(sql: Database, q: EntityQuery): Promise<KeysetPageReply<
       if (!items.length) throw new RangeError("Entity exceeds the read plane budget");
       break;
     }
-    const item = { ...r.state_json, placeId: r.location, realityId: c.realityId, stateSeq: Number(r.state_seq),
+    const item = { ...hydrateEntity(r.state_json), placeId: r.location, realityId: c.realityId, stateSeq: Number(r.state_seq),
       literaryTurnSeq: r.literary_turn_seq == null ? null : Number(r.literary_turn_seq),
       turnSeq: Number(r.literary_turn_seq ?? 0), receiptId: r.receipt_id };
     items.push(item);
@@ -367,7 +380,15 @@ export async function resolveEntitiesAsOf(sql: Database, query: EntityQuery) {
 
 export async function readState(sql: Database, cut: Cut, entityId: string): Promise<EntityState | undefined> {
   const [r] = await sql`SELECT state_json FROM (${effective(sql, cut, false, entityId)}) e WHERE NOT deleted LIMIT 1`;
-  return r?.state_json;
+  return r && hydrateEntity(r.state_json);
+}
+
+// Persona reads need only the character's identity, even for a large imported record.
+export async function readCharacterGender(sql: Database, cut: Cut, entityId: string) {
+  const [row] = await sql`SELECT state_json->>'gender' gender, state_json->'pronouns' legacy
+    FROM (${effective(sql, cut, {kind:"person"}, entityId)}) e WHERE NOT deleted LIMIT 1`;
+  if (!row) return;
+  return storedCharacterGender(row.gender, row.legacy);
 }
 
 export function headers(sql: Database, c: Cut) {

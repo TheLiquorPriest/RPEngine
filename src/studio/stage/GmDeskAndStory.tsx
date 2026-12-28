@@ -4,7 +4,8 @@ import { useState } from "preact/hooks";
 import { usePages, PageButtons } from "../workshop/state";
 import { collectionPage, type CollectionPage, StudioError } from "../workshop/http";
 import type { EntityHead } from "../../kernel/cow/read";
-import type { RealityHeader } from "../../kernel/types";
+import type { CharacterGender, RealityHeader } from "../../kernel/types";
+import { GenderChoice } from "../components/Gender";
 import { enc, query, type Chronicle, type Mutation } from "./client";
 import { actorName, Confirm, Empty, human, Segments, Selection, Status, title, useList, useStage, useStageRead } from "./state";
 import { StoryBranches } from "./StoryBranches";
@@ -194,6 +195,7 @@ function Operations({ realityId }: { realityId: string }) {
   const { busy, save } = useStage();
   const [name, edit] = useState("");
   const [kind, choose] = useState("person");
+  const [gender, setGender] = useState<CharacterGender>("male");
   const [notation, set] = useState("");
   const [trial, roll] = useState<{ total: number; notation: string }>();
   const [minutes, setMinutes] = useState("");
@@ -207,13 +209,18 @@ function Operations({ realityId }: { realityId: string }) {
   return <div class="stack">
     <form class="st-panel stack" onSubmit={async e => {
       e.preventDefault();
-      if (await save("gm/spawn", { kind, canonicalName: name.trim(), realityId }, "Created " + human(name))) edit("");
+      if (await save("entities", { kind, canonicalName: name.trim(), realityId, ...(kind === "person" ? { gender } : {}) },
+        "Created " + human(name), "POST")) {
+        edit("");
+        setGender("male");
+      }
     }}>
       <h3>Create Person or Item</h3>
-      <div class="row"><select aria-label="Create as" value={kind} onChange={e => choose(e.currentTarget.value)}>
+      <div class="row"><select aria-label="Create as" disabled={busy} value={kind} onChange={e => choose(e.currentTarget.value)}>
         <option value="person">Person</option><option value="item">Item</option></select>
-        <input aria-label="Name" placeholder="Name" maxLength={512} required value={name} onInput={e => edit(e.currentTarget.value)} />
-        <button class="primary" disabled={busy || !name.trim()}>Create Person or Item</button></div>
+        <input aria-label="Name" placeholder="Name" disabled={busy} maxLength={512} required value={name} onInput={e => edit(e.currentTarget.value)} /></div>
+      {kind === "person" && <GenderChoice value={gender} change={setGender} disabled={busy}/>}
+      <button class="primary" disabled={busy || !name.trim()}>Create Person or Item</button>
     </form>
     <form class="st-panel stack" onSubmit={async e => {
       e.preventDefault();

@@ -4,7 +4,8 @@ import { createContext } from "preact";
 import { useContext, useState } from "preact/hooks";
 import { Dialog, type WorkspacePage } from "../components";
 import type { BoundView } from "../workshop/client";
-import type { KeysetPageReply } from "../../kernel/types";
+import type { CharacterGender, KeysetPageReply } from "../../kernel/types";
+import { GenderChoice, genderLabel } from "../components/Gender";
 import { ReadStatus, useAction, usePages, useRead, PageButtons } from "../workshop/state";
 import { StudioError, explain, words } from "../workshop/http";
 import { encode, type Persona, type PlayClient } from "./client";
@@ -73,33 +74,34 @@ export function SceneStrip(p:{client:Client;info?:SceneInfo;place?:string;date?:
 }
 
 export const ReadOnlyStory=createContext(false);
-interface Profile {observableIdentity:string;privateBackstory:string;outlets:{name:string;audience:"public"|"company"|"self";content:string}[]}
+interface Profile {gender:CharacterGender;asOfStateSeq:number;observableIdentity:string;privateBackstory:string;
+  outlets:{name:string;audience:"public"|"company"|"self";content:string}[]}
 export function PersonaEditor({client,head,actorId,changed,readOnly}:Access & {actorId:string;readOnly?:boolean}) {
   const preview=useContext(ReadOnlyStory);
   const path="/cast/"+encode(actorId)+"/persona",act=useAction();
-  const [draft,set]=useState<Profile>(),[saved,mark]=useState(false);
-  const profile=useRead(async signal=>{
-    try { return await client.get<Profile>(path,signal); }
-    catch(error) {
-      if (error instanceof StudioError && error.error.code==="not_found") return {observableIdentity:"",privateBackstory:"",outlets:[]};
-      throw error;
-    }
-  },[client,path,head]);
-  const value=draft ?? profile.data;
+  const [draft,set]=useState<Profile>(),[saved,mark]=useState<Profile>();
+  const profile=useRead(signal=>client.get<Profile>(path,signal),[client,path,head]);
+  // A shell refresh can still be pinned to the cut preceding the acknowledged write.
+  const current=saved && !profile.error && head<=saved.asOfStateSeq &&
+    (!profile.data || profile.data.asOfStateSeq<saved.asOfStateSeq) ? saved : profile.data;
+  const value=draft ?? current;
   if (!value) return <ReadStatus label="My Persona" {...profile}/>;
   if (preview || readOnly) return <section class="stack">
     <h3>My Persona</h3>
+    <p>Gender · {genderLabel(value.gender)}</p>
     <h4>Visible to Everyone</h4><p>{value.observableIdentity || "No description yet."}</p>
     <h4>Private Background</h4><p>{value.privateBackstory || "No background yet."}</p>
     {value.outlets.map(item=><article><strong>{item.name}</strong><p>{item.content}</p></article>)}
   </section>;
-  const edit=(patch:Partial<Profile>)=>{mark(false);set({...value,...patch});};
+  const edit=(patch:Partial<Profile>)=>set({...value,...patch});
+  const stale=draft && current && draft.asOfStateSeq!==current.asOfStateSeq;
   return <section class="stack"><h3>My Persona</h3>
-    <label>Visible to Everyone<textarea value={value.observableIdentity} onInput={e=>edit({observableIdentity:e.currentTarget.value})}/></label>
-    <label>Private Background<textarea value={value.privateBackstory} onInput={e=>edit({privateBackstory:e.currentTarget.value})}/></label>
+    <GenderChoice value={value.gender} change={gender=>edit({gender})} disabled={act.busy}/>
+    <label>Visible to Everyone<textarea disabled={act.busy} value={value.observableIdentity} onInput={e=>edit({observableIdentity:e.currentTarget.value})}/></label>
+    <label>Private Background<textarea disabled={act.busy} value={value.privateBackstory} onInput={e=>edit({privateBackstory:e.currentTarget.value})}/></label>
     {value.outlets.map((item,i)=>{
       const update=(patch:Partial<typeof item>)=>edit({outlets:value.outlets.map((o,j)=>i===j ? {...o,...patch} : o)});
-      return <fieldset><legend>Outlet {i+1}</legend>
+      return <fieldset disabled={act.busy}><legend>Outlet {i+1}</legend>
         <input aria-label="Outlet name" value={item.name} onInput={e=>update({name:e.currentTarget.value})}/>
         <select aria-label="Visible to" value={item.audience} onChange={e=>update({audience:e.currentTarget.value as typeof item.audience})}>
           <option value="public">Everyone</option><option value="company">Company</option><option value="self">Only me</option>
@@ -108,13 +110,17 @@ export function PersonaEditor({client,head,actorId,changed,readOnly}:Access & {a
         <button onClick={()=>edit({outlets:value.outlets.filter((_,j)=>i!==j)})}>Remove outlet</button>
       </fieldset>;
     })}
-    <button onClick={()=>edit({outlets:[...value.outlets,{name:"",audience:"self",content:""}]})}>Add outlet</button>
-    <button disabled={act.busy || !draft || value.outlets.some(o=>!o.name.trim())} onClick={()=>void act.run(async()=>{
-      const {observableIdentity,privateBackstory,outlets}=value;
-      await client.write(path,{observableIdentity,privateBackstory,outlets,expectedHeadSeq:head},undefined,"PUT");
-      set(undefined);mark(true);profile.refresh();changed();
-    })}>Save Persona</button>{saved && <small role="status">Persona saved</small>}
-    {act.error && <p role="alert">{explain(act.error)}</p>}
+    <button disabled={act.busy} onClick={()=>edit({outlets:[...value.outlets,{name:"",audience:"self",content:""}]})}>Add outlet</button>
+    {stale && <small role="alert">The story changed. Your draft is still here. Discard it to load the current persona.</small>}
+    <button disabled={act.busy || stale || !draft || value.outlets.some(o=>!o.name.trim())} onClick={()=>void act.run(async()=>{
+      const {gender,observableIdentity,privateBackstory,outlets,asOfStateSeq}=value;
+      const {headSeq,...next}=await client.write<Omit<Profile,"asOfStateSeq"> & {headSeq:number}>(
+        path,{gender,observableIdentity,privateBackstory,outlets,expectedHeadSeq:asOfStateSeq},undefined,"PUT");
+      set(undefined);mark({...next,asOfStateSeq:headSeq});changed();
+    })}>{act.busy ? "Saving…" : "Save Persona"}</button>
+    {!draft && saved?.asOfStateSeq===value.asOfStateSeq && <small role="status">Persona saved</small>}
+    {draft && <button disabled={act.busy} onClick={()=>{set(undefined);profile.refresh();}}>Discard draft</button>}
+    {draft && act.error && <p role="alert">{explain(act.error)}</p>}
   </section>;
 }
 

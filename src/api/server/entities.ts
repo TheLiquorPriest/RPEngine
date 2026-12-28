@@ -1,7 +1,7 @@
 // API §4, CORE §3. Resolve branch deltas by ancestry, then apply the seat membrane to the winning revision.
 import { arr, bool, map, num, oneOf, obj, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
-import { entityKindSchema, entityStandingSchema, physicalParentEdgeSchema, poseSchema, physicalScalarsSchema, eraAliasSchema, competenceEnvelopeSchema } from "../../kernel/types";
-import { effective, readState, type EntityState } from "../../kernel/cow/read";
+import { characterGenderSchema, entityKindSchema, entityStandingSchema, physicalParentEdgeSchema, poseSchema, physicalScalarsSchema, eraAliasSchema, competenceEnvelopeSchema } from "../../kernel/types";
+import { effective, readState, storedCharacterGender, type EntityState } from "../../kernel/cow/read";
 import { getEntityHead, listEntitiesHead, triageProvisionalEntity, upsertEntity } from "../../kernel/entities";
 import { inspectBelongings, mayInspectBelongings } from "../../kernel/conservation";
 import { upsertPlace } from "../../kernel/spatial";
@@ -17,7 +17,7 @@ const fields = { ...revision, confirmProtectedUnlock:opt(bool()),
   attributes:opt(data),concealed:opt(bool()),place:opt(obj({
     level:oneOf(["region","settlement","property","building","floor","room","zone"]),
     parentPlaceIds:opt(arr(id)),mobileFrameEntityId:opt(id) })), physical:opt(physicalScalarsSchema),competence:opt(competenceEnvelopeSchema),
-  capacity:opt(obj({ massKg:opt(num()),volumeL:opt(num()) })),pronouns:opt(obj({ subj:id,obj:id,poss:id,refl:id })),
+  capacity:opt(obj({ massKg:opt(num()),volumeL:opt(num()) })),gender:opt(characterGenderSchema),
   level:opt(oneOf(["region","settlement","property","building","floor","room","zone"])),parentPlaceIds:opt(arr(id)),
   mobileFrameEntityId:opt(id), canonicalName: opt(label), humanHandle: opt(id), standing: opt(entityStandingSchema),
   speakerColor: opt(str()), physicalParent: opt(physicalParentEdgeSchema), state: opt(data), stateJson: opt(data),
@@ -33,6 +33,12 @@ export async function entity(c: Context, h: Head, entityId: string, kind?: strin
   if (kind && e.kind !== kind) missing();
   return e;
 }
+// API §15.2. Project only the identity fields from a visible row, even for legacy cuts.
+export function entitySummary({gender,legacy_pronouns,...row}:Record<string,any>) {
+  const item = wire(row);
+  if (row.kind === "person") item.gender = storedCharacterGender(gender,legacy_pronouns);
+  return item;
+}
 export async function list(c: Context, q: Static<typeof ask>, cast = false) {
   const {sql}=c,h=await head(c,q),limit=q.limit ?? 50;
   c=await playContext(c,h);
@@ -41,6 +47,7 @@ export async function list(c: Context, q: Static<typeof ask>, cast = false) {
   const live=!open && q.placeId ? await liveOccupancy(c,h,q.placeId) : undefined;
   const result = open && q.parentEntityId==null && q.concealed==null ? await listEntitiesHead(sql,{ ...ref(c),...q,asOfStateSeq:h.at,realityId:h.r }) :
     slice((await sql`select entity_id,kind,display_name as canonical_name,human_handle,standing,state_json->>'speakerColor' speaker_color,literary_turn_seq AS turn_seq,reality_id,
+        state_json->>'gender' gender,state_json->'pronouns' legacy_pronouns,
         case when ${open} or entity_id=${seat} then place_id end place_id from (${visibleEntities(c,h)}) k
       where entity_id>${q.cursor ?? ""}
         ${q.kind ? sql`and kind=${q.kind}` : sql``} ${q.standing ? sql`and standing=${q.standing}` : sql``}
@@ -50,7 +57,7 @@ export async function list(c: Context, q: Static<typeof ask>, cast = false) {
         ${open && q.placeId ? sql`and place_id=${q.placeId}` : sql``}
         ${live ? sql`and place_id=${q.placeId!} and ${live.predicate}` : sql``}
         ${q.q ? sql`and (display_name ilike ${"%"+q.q+"%"} or human_handle ilike ${q.q+"%"})` : sql``}
-      order by entity_id limit ${limit+1}`).map(wire),limit,item=>item.entityId,h.at,h.r,h.cut.asOfTurnSeq);
+      order by entity_id limit ${limit+1}`).map(entitySummary),limit,item=>item.entityId,h.at,h.r,h.cut.asOfTurnSeq);
   if (!cast || !result.items.length) return result;
   const settings = await sql`with ${lineage(sql,{ ...ref(c),asOfStateSeq:h.at })}
     select actor,s.seat_tier,s.ensemble_group_id,s.understudy_mode,s.speaker_color_oklch
@@ -81,10 +88,11 @@ export async function save(c: Context, q: Edit, kind?: "place") {
   const request = await write(c,q), h = await head(c,q), old = await readState(c.sql,h.cut,entityId);
   if (target && (!old || kind && old.kind !== kind)) missing();
   if (!target && old) conflict();
+  const type = kind ?? ("kind" in q ? q.kind : old!.kind);
+  if (type !== "person" && q.gender !== undefined) invalid("Only people have a character gender.");
   const merge = "mergeIntoEntityId" in q ? q.mergeIntoEntityId : undefined;
   if (merge || "retract" in q && q.retract) return { entityId,deleted:true,...await triageProvisionalEntity(c.sql,
     { ...request,entityId,action:merge ? "merge" : "retract",mergeIntoEntityId:merge }) };
-  const type = kind ?? ("kind" in q ? q.kind : old!.kind);
   const attributes = { ...old?.attributes,...q.state,...q.stateJson,...q.attributes,...q.concealed!==undefined && {concealed:q.concealed},...q.public !== undefined && { public:q.public },
     ...q.knownBySeatIds && { knownBySeatIds:q.knownBySeatIds } } as Record<string,unknown>;
   const physical = q.physical ?? (attributes.massKg != null || attributes.volumeL != null ?
@@ -93,7 +101,7 @@ export async function save(c: Context, q: Edit, kind?: "place") {
     standing:q.standing ?? old?.standing ?? "established",createdAtTurnSeq:old?.createdAtTurnSeq ?? h.n+1,
     aliveOrIntact:old?.aliveOrIntact ?? true,aliases:q.aliases || q.eraAliases ? [...(q.aliases ?? []).map(a=>typeof a==="string" ?
       {alias:a,kind:"nickname" as const,knownByScope:"public" as const}:a),...q.eraAliases ?? []] : old?.aliases ?? [],
-    pronouns:q.pronouns ?? old?.pronouns ?? { subj:"they",obj:"them",poss:"their",refl:"themself" },
+    ...(type === "person" && { gender:q.gender ?? old?.gender ?? "male" }),
     speakerColor:q.speakerColor ?? old?.speakerColor,humanHandle:q.humanHandle ?? old?.humanHandle,
     physical,attributes,capacity:q.capacity ?? old?.capacity,competence:q.competence ?? old?.competence,
     physicalParent:q.pose ? { mode:"at_place",pose:q.pose } : q.physicalParent ?? old?.physicalParent };

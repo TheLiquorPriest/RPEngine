@@ -1,7 +1,8 @@
 // UX §13.6 and API §13.1. Default to perceived evidence. Private reads
 // exist only in the keyed complete view and are cancelled when it closes.
 import { useState } from "preact/hooks";
-import type { CastBeliefRevision as Belief, CastSeatConfig, Tier1WorkingSlot, Tier3GrowthProposal } from "../../kernel/types";
+import type { CastBeliefRevision as Belief, CastSeatConfig, CharacterGender, Tier1WorkingSlot, Tier3GrowthProposal } from "../../kernel/types";
+import { genderLabel } from "../components/Gender";
 import { usePages, PageButtons } from "../workshop/state";
 import { enc, query, type Person, type Page } from "./client";
 import { human, title, Status, useStage, useStageRead } from "./state";
@@ -9,12 +10,12 @@ import { WhoKnows, type Evidence, type Memory } from "./EpistemicInspector";
 
 type Relationship={summary:string;trust:number;affection:number;leverage:string};
 type PublicMind={
-  actorId:string;asOfStateSeq:number;identity:{displayName:string};
+  actorId:string;asOfStateSeq:number;identity:{displayName:string;gender?:CharacterGender};
   subjectiveRelationships:Relationship[];sharedMemories:{memoryId:string;subjectiveText:string}[];nextCursor:string|null;
 };
 type FullMind={
   actorId:string;asOfStateSeq:number;livedElapsedMs:number;
-  identity:{displayName:string;voiceFingerprint:string;persona?:CastSeatConfig["playerPersona"];
+  identity:{displayName:string;gender?:CharacterGender;voiceFingerprint:string;persona?:CastSeatConfig["playerPersona"];
     presence:{locationBreadcrumb:{name:string}[];seatTier:string;carriedItems:{name:string}[]}};
   activeMind:{tier1Slots:Tier1WorkingSlot[];pendingGrowthProposals:Tier3GrowthProposal[];tier3Summary:string};
   subjectiveRelationships:Record<string,Relationship>;
@@ -98,7 +99,46 @@ type Zone="z0"|"z1"|"z2"|"z3";
 const zones:Record<Zone,string>={z0:"Static",z1:"Session",z2:"Scene",z3:"Current Turn"};
 const checks={fourthWallHits:"Fourth-wall hits",unexpandedMacros:"Unexpanded macros",foreignPersonaHits:"Foreign persona hits"};
 type Preview={zones:Record<Zone,{tokens:number;percentage:number}>;totalTokens:number;
+  activated?:{slug?:string;title?:string;tokens?:number;reason?:string}[];
+  remembered?:{memoryId?:string;summary?:string;title?:string;tokens?:number}[];
+  dropped?:{slug?:string;title?:string;reason?:string}[];
+  withheldItems?:{slug?:string;title?:string;reason?:string}[];
   sections:{"cast-stakes"?:string;"z3.beat.0"?:string};membraneAudit?:Partial<Record<keyof typeof checks,string[]>>};
+const reasons=new Map([
+  ["inline_budget","Outside the context budget"],["outlet_only","Available through an outlet only"],
+  ["inclusion_group","Another entry in this group was chosen"],["cooldown","Used too recently"],
+  ["probability","Skipped by the chance rule"],["continuity_retcon","Replaced by a continuity change"],
+  ["protected_mystery","Protected mystery"],["curtain","Hidden from this character"],
+  ["epistemic_ceiling","Outside this character’s knowledge"],["trigger_miss","No matching trigger"],
+]);
+function ContextDisclosure({activated,remembered,dropped,withheldItems}:Preview) {
+  const [open,expand]=useState(false);
+  if (!activated && !remembered && !dropped && !withheldItems) return null;
+  const active=(activated?.length ?? 0)+(remembered?.length ?? 0);
+  const filtered=(dropped?.length ?? 0)+(withheldItems?.length ?? 0);
+  function group(label:string,items?:{title?:string;slug?:string;summary?:string;tokens?:number;reason?:string}[]) {
+    if (!items?.length) return null;
+    return <section class="stack"><h4>{label}</h4>
+      {items.map((item,i)=>{
+        const fallback=label==="Remembered" ? "Memory" : "World Book entry";
+        const name=item.title || item.summary || (item.slug && title(item.slug));
+        return <article key={i}>
+          <strong>{human(name,fallback)}</strong>
+          {item.tokens!=null && <small> · {item.tokens.toLocaleString()} tokens</small>}
+          {item.reason && <p>{reasons.get(item.reason) ?? title(item.reason)}</p>}
+        </article>;
+      })}
+    </section>;
+  }
+  return <details onToggle={e=>expand(e.currentTarget.open)}>
+    <summary>Activated &amp; filtered context ({active} active · {filtered} filtered)</summary>
+    {open && <div class="stack">
+      {group("Activated",activated)}{group("Remembered",remembered)}
+      {group("Dropped",dropped)}{group("Withheld",withheldItems)}
+      {!active && !filtered && <small>No matching context.</small>}
+    </div>}
+  </details>;
+}
 function Waking({root}:{root:string}) {
   const read=useStageRead<Preview>(root+"/waking-context-preview?peek=true");
   const p=read.data;
@@ -124,6 +164,7 @@ function Waking({root}:{root:string}) {
     {clean && <>
       <h4>Current stakes</h4><Lines text={p.sections["cast-stakes"] || "No stakes supplied."}/>
       <h4>Arrival</h4><Lines text={p.sections["z3.beat.0"] || "No arrival supplied."}/>
+      <ContextDisclosure {...p}/>
     </>}
   </section>;
 }
@@ -145,6 +186,7 @@ function Contents({actorId,complete,people}:{actorId:string;complete:boolean;peo
     return <p role="alert">This view changed. <button onClick={read.refresh}>Retry</button></p>;
   const full="activeMind" in d ? d : undefined;
   const identity=full?.identity,now=full?.activeMind;
+  const gender=d.identity.gender ?? people.find(person=>person.entityId===actorId)?.gender;
   let self:Partial<Self>|undefined;
   if (now) {
     try {self=JSON.parse(now.tier3Summary);}
@@ -156,6 +198,7 @@ function Contents({actorId,complete,people}:{actorId:string;complete:boolean;peo
     {filter}<h2>{human(d.identity.displayName)}</h2>
     <section class="st-panel stack"><h3>{full ? "1. Identity, Voice & Presence" : "Known identity"}</h3>
       <strong>{human(d.identity.displayName)}</strong>
+      {gender && <p>Gender · {genderLabel(gender)}</p>}
       {identity && <>
         <Lines text={identity.persona?.observableIdentity}/>
         <h4>Voice</h4><Lines text={identity.voiceFingerprint || "No voice recorded."}/>

@@ -6,13 +6,13 @@ import { curateActivatedCanon,type ActiveArticle,activateBeatCanon, readWikiSett
 import { applyContinuity } from "../../wiki/compiler/fences";
 import { companyRole, reminderPath, visibleDocument } from "../../guidance/studio";
 import { compileZonedPrompt, type CompileZonedPromptOptions } from "rp-harness";
-import type { CastSeatConfig, RetconFence } from "../../kernel/types";
+import type { CharacterGender, CastSeatConfig, RetconFence } from "../../kernel/types";
 import type { WikiScope } from "../../wiki/search/scope";
 import { recallMemories } from "../../minds/tiers";
 import { storedSeat } from "../../minds/tiers/seat";
 import { lineage } from "../../minds/tiers/access";
 import { material, actorMaterial, translateMaterialPressuresForActor } from "../blueprints";
-import { effective, readCut } from "../../kernel/cow/read";
+import { effective, readCut, storedCharacterGender, type Cut } from "../../kernel/cow/read";
 import { castText } from "../../guidance/world";
 import { renderCastStakes } from "../../minds/salience";
 import { readPrivateDeskDoc } from "../../minds/desk";
@@ -175,18 +175,30 @@ export async function priorSensoryTurns(sql:DB,ref:BranchRef & {realityId:string
   return rows.map(r=>r.beats.map(text=>extractAndStripThoughtSpans(text).publicProse).join("\n"));
 }
 
-async function sceneParticipants(sql:Sql,scope:BranchRef,place:string) {
-  const cut=await readCut(sql,scope),found:Pick<Participant,"entityId"|"canonicalName"|"persona">[]=[];
+// CORE §17.4. Preserve planned attendance and order, including hypothetical
+// moves. Resolve gender for just these people and the waking actor at this cut.
+type ScenePerson=Pick<Participant,"entityId"|"canonicalName"|"persona"> & {gender?:CharacterGender};
+async function sceneParticipants(sql:Sql,cut:Cut,place?:string,planned?:readonly Participant[],actor?:Participant) {
+  const ids=new Set(planned?.map(p=>p.entityId));
+  if (actor) ids.add(actor.entityId);
+  const found=new Map<string,CharacterGender>(), nearby:ScenePerson[]=[];
   let after="";
   for (;;) {
-    const rows:import("postgres").Row[]=await sql`select entity_id,canonical_name from (${effective(sql,cut,{kind:"person"})}) p
-      where place_id=${place} and entity_id>${after} and not deleted order by entity_id limit 200`;
+    const rows:import("postgres").Row[]=await sql`select entity_id,canonical_name,place_id,
+        state_json->>'gender' gender,state_json->'pronouns' legacy from (${effective(sql,cut,{kind:"person"})}) p
+      where (entity_id=any(${[...ids]}::text[]) ${!planned && place ? sql`or place_id=${place}` : sql``})
+        and entity_id>${after} and not deleted order by entity_id limit 200`;
     for (const r of rows) {
       after=r.entity_id;
-      found.push({entityId:after,canonicalName:r.canonical_name});
+      const gender=storedCharacterGender(r.gender,r.legacy);
+      found.set(after,gender);
+      if (!planned && place && r.place_id===place) nearby.push({entityId:after,canonicalName:r.canonical_name,gender});
     }
-    if (rows.length<200) return found;
+    if (rows.length<200) break;
   }
+  const present:ScenePerson[]=planned?.map(({entityId,canonicalName,persona})=>
+    ({entityId,canonicalName,persona,gender:found.get(entityId)})) ?? nearby;
+  return {present,ownGender:actor && found.get(actor.entityId)};
 }
 
 type Choice="keep"|"drop_to_ref"|"bring_back";
@@ -220,21 +232,27 @@ export async function materialize(sql:Sql,options:Pick<RphHostOptions,"worldId"|
   const realityId=plan?.realityId ?? branch.active_reality_id,worldClockMs=plan?.endClock ?? branch.clock_epoch_ms;
   const scope:WikiScope={...ref,realityId,seatRole:role,principal:{authenticated:true,principalKind:"owner",
     allowedPostures:["play"],veilPolicy:cast?"down":"open"},veilState:cast?"down":"open",viewerSeatId:cast ? actor : undefined};
-  const present=plan?.cast.filter(p=>p.placeId===placeId) ?? (person && placeId ?
-    await sceneParticipants(sql,ref,placeId) : []);
   const turnSeq=plan?.turnSeq ?? Number(branch.head_turn_seq)+1;
   const context={...ref,realityId,callerSeatId:seat,actorId:seat!,asOfStateSeq:plan?.historical ? plan.stateSeq:undefined};
+  const planned=plan?.cast.filter(p=>p.placeId===placeId);
+  let present:ScenePerson[]=[],ownGender:CharacterGender|undefined;
   let arrival:string|undefined,pressures:string[]=[],template="";
   if (person) {
     const cut=await readCut(sql,context),projected=actorMaterial(sql,cut,person.entityId);
-    const [data,translated,stakes]=await Promise.all([projected,
-      translateMaterialPressuresForActor(sql,cut,person.entityId,projected),read(".prompts/cast-stakes.md")]);
+    const [data,translated,stakes,scene]=await Promise.all([projected,
+      translateMaterialPressuresForActor(sql,cut,person.entityId,projected),read(".prompts/cast-stakes.md"),
+      sceneParticipants(sql,cut,placeId,planned,person)]);
+    present=scene.present;
+    ownGender=scene.ownGender;
     const wake=await buildCastWakePayload(sql,{...context,turnSeq},data.placeName,plan);
     pressures=translated;
     template=stakes;
     arrival=renderArrival(wake);
     text=personalInput(text);
-  } else if (role==="author" && turnSeq>1) {
+  } else if (planned?.length) {
+    present=(await sceneParticipants(sql,await readCut(sql,context),placeId,planned)).present;
+  }
+  if (!person && role==="author" && turnSeq>1) {
     const note=await readPrivateDeskDoc(sql,{...context,actorId:"lead",callerRole:"Author",callerSeatId:"lead",
       docPath:"layer-4/unplayed-horizon-"+(turnSeq-1)+".md"});
     if (note) text=[text,note.contentMd].join("\n\n");
@@ -293,11 +311,11 @@ export async function materialize(sql:Sql,options:Pick<RphHostOptions,"worldId"|
       (person.tier==="principal" || person.tier==="supporting") && plan?.lineActorId===person.entityId && !plan.directPassThroughSeatId).map(castText).filter(Boolean):[toolSchema],guidanceFragments:fragments.zoned(cast ? actor : role)
       .map(f=>cast ? {...f,content:castText(f.content)} : f).filter(f=>f.content),boundaries,
     publicWorld:world,showrunnerNotes,closingCraftReminder,studio:company ? options.studio?.config : undefined,
-    personas:(person?[person]:present).flatMap(p=>p.persona ? [{seatId:p.entityId,...p.persona}]:[]),
+    personas:(person?[{...person,gender:ownGender}]:present).flatMap(p=>p.persona ? [{seatId:p.entityId,...p.persona,gender:p.gender}]:[]),
     identity:cast ? {originLens:"",
-      tier3Self:formatTier3Self(self?.geologicalSelf,person.canonicalName,config)} : {world,writing,simulation},
+      tier3Self:formatTier3Self(self?.geologicalSelf,[person.canonicalName,ownGender].filter(Boolean).join(" · "),config)} : {world,writing,simulation},
     competence:self?.competenceEnvelope,sceneFrame:JSON.stringify({placeId,realityId,
-      present:present.map(p=>({id:p.entityId,name:p.canonicalName}))}),topology:placeId ?? "",
+      present:present.map(p=>({id:p.entityId,name:p.canonicalName,gender:p.gender}))}),topology:placeId ?? "",
     wiki,retconFences:fences,availableOnRequest:tools.includes("canon_read") ? availableOnRequest : [],
     digests:role==="narrator" ? history.digests.map(d=>applyContinuity(d,fences)) : history.digests,
     verbatimTail:role==="narrator" ? history.tail.map(b=>({...b,text:applyContinuity(b.text,fences)})) : history.tail,

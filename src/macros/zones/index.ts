@@ -24,7 +24,8 @@ export function assertMacroSurfaceAllowed(surface: string): asserts surface is M
 
 function pathRank(path: string): CacheZoneRank {
   if (path === "WORLD_LAW" || path === "CRAFT_VOICE") return 0;
-  if (path === "world.title" || path === "self.name" || path === "self.pronouns" || path.startsWith("self.pronouns.")) return 1;
+  if (path === "world.title" || path === "self.name" || path === "self.gender" ||
+    path === "self.pronouns" || path.startsWith("self.pronouns.")) return 1;
   if (path === "world.clock" || path.startsWith("world.clock.") || path.startsWith("bp.")) return 3;
   return 2;
 }

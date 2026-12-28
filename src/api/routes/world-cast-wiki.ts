@@ -5,17 +5,17 @@ import { briefSlots } from "../../blueprints/sdk/schema";
 import { declarationsAt, type MountedDeclarations } from "../../blueprints/sdk/store";
 import { bindHostSlotViewSpecs, pinnedScope } from "../../blueprints";
 import { arr, lit, bool, int, num, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
-import { entityKindSchema, entityStandingSchema, physicalParentEdgeSchema, poseSchema } from "../../kernel/types";
+import { characterGenderSchema, entityKindSchema, entityStandingSchema, physicalParentEdgeSchema, poseSchema } from "../../kernel/types";
 import { bindMediaAsset } from "../../kernel/media";
 import { relationsAt } from "../../kernel/entities/relations";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { upsertEntity } from "../../kernel/entities";
 import { advance, mutate } from "../../kernel/cow/write";
-import { effective, lineage, readCut, readState, visibleTurn, type EntityState } from "../../kernel/cow/read";
+import { atomic, effective, hydrateEntity, lineage, readCharacterGender, readCut, readState, visibleTurn, type EntityState } from "../../kernel/cow/read";
 import { transitCrossReality } from "../../kernel/realities";
 import { getPlaceFloorPlan, savePlaceFloorPlan, setEntityPose } from "../../kernel/spatial";
 import { belongings, transferPhysicalEntity } from "../../kernel/conservation";
-import { beliefSubjectKindSchema, beliefStanceSchema, playerPersonaSchema,
+import { beliefSubjectKindSchema, beliefStanceSchema, playerPersonaFields, playerPersonaSchema,
   cognitiveProvenanceSchema, memoryRetentionSchema, normalizeSeatTier, seatTierSchema, understudyModeSchema } from "../../kernel/types";
 import { consolidateSensoryInbox, readFourLensMindSheet, inspectEpistemicDivergence } from "../../minds/membrane";
 import { resolveCastObjection, resolveGrowthProposal } from "../../minds/growth";
@@ -36,7 +36,7 @@ import { scope } from "../server/template";
 import { pov } from "../server/blueprint";
 import { ref, write, change, branch, conflict, denied, head, id, invalid, key, label, missing, one, page, revision, route, seq,
   shortId, slice, wire, type Context, type Head, type Route } from "../server/wire";
-import { ask, interaction, inventory, conservation, createEntity, createPlace, entity, list, patchEntity, save } from "../server/entities";
+import { ask, interaction, inventory, conservation, createEntity, createPlace, entity, entitySummary, list, patchEntity, save } from "../server/entities";
 
 const entities = branch + "/entities", item = entities + "/:entityId", places = branch + "/places", place = places + "/:placeId";
 const cast = branch + "/cast", actor = cast + "/:actorId", desk = actor + "/desk/*";
@@ -96,8 +96,8 @@ async function castPage(c:Context,{trustedOnly,includeRetired,...q}:Static<typeo
   const rows=await sql`WITH ${cte}, eligible AS (
     SELECT k.entity_id,k.display_name AS canonical_name,k.human_handle,k.kind,k.standing,k.reality_id,
       coalesce(k.literary_turn_seq,0) AS turn_seq,CASE WHEN ${open} OR k.entity_id=${seat} OR k.in_current_scene THEN k.place_id END place_id,
-      k.in_current_scene,k.tier_order,k.speaker_color,k.seat_tier,k.cast_line_trusted
-      ${open ? sql`,k.lived_elapsed_ms,k.ensemble_group_id,k.understudy_mode,k.state_seq,k.receipt_id,k.literary_turn_seq,k.state_json-'legacyV4'#-'{attributes,legacyV4}' state_json,
+      k.in_current_scene,k.tier_order,k.speaker_color,k.seat_tier,k.cast_line_trusted,k.state_json->>'gender' gender,k.state_json->'pronouns' legacy_pronouns
+      ${open ? sql`,k.lived_elapsed_ms,k.ensemble_group_id,k.understudy_mode,k.state_seq,k.receipt_id,k.literary_turn_seq,k.state_json-'legacyV4'-'pronouns'#-'{attributes,legacyV4}' state_json,
         (select w->>'text' from jsonb_array_elements(k.working_slots) w
           where w->>'kind' in ('active_want','active_plan','acute_fear','material_pressure') and trim(w->>'text')<>''
           order by (w->>'updatedAtTurnSeq')::bigint desc nulls last limit 1) active_stakes_badge` : sql``}
@@ -122,7 +122,7 @@ async function castPage(c:Context,{trustedOnly,includeRetired,...q}:Static<typeo
     FROM eligible e LEFT JOIN (${visibleEntities(c,h,undefined,"place")}) place ON place.entity_id=e.place_id
     ORDER BY e.in_current_scene DESC,e.tier_order,lower(e.canonical_name),e.entity_id LIMIT ${limit+1}`;
   return slice(rows.map(({state_json,tier_order,place_name,active_stakes_badge,...r})=>({
-    ...state_json,...wire(r),entityId:r.entity_id,castLineTrusted:Boolean(r.cast_line_trusted),
+    ...state_json,...entitySummary(r),entityId:r.entity_id,castLineTrusted:Boolean(r.cast_line_trusted),
     ...(open && {livedElapsedMs:Number(r.lived_elapsed_ms ?? 0)}),
     ...(place_name && {placeName:place_name}),...(active_stakes_badge && {activeStakesBadge:active_stakes_badge})
   })),limit,p=>p.entityId,h.at,h.r,h.cut.asOfTurnSeq);
@@ -216,7 +216,7 @@ async function mind(c: Context, q: Static<typeof mindAsk>) {
   const { blindTo, ...knowledge } = sheet.whatTheyKnow;
   const { pendingSensoryCount, ...timeline } = sheet.whatTheyRemember;
   return {
-    actorId, asOfStateSeq:h.at,asOfTurnSeq:h.cut.asOfTurnSeq,realityId:h.r, rightNow:{ ...now, tier3:self && { ...JSON.parse(now.tier3Summary), ...(open ? self : { ideal:self.ideal }) }, slots:now.tier1Slots, competence:now.competenceEnvelope,
+    actorId, gender:person.gender, asOfStateSeq:h.at,asOfTurnSeq:h.cut.asOfTurnSeq,realityId:h.r, rightNow:{ ...now, tier3:self && { ...JSON.parse(now.tier3Summary), ...(open ? self : { ideal:self.ideal }) }, slots:now.tier1Slots, competence:now.competenceEnvelope,
       ...(open && { growth:pendingGrowthProposals, pendingGrowthProposals }) },
     whatTheyRemember:{ ...timeline,asOfStateSeq:h.at,pendingCount:pendingSensoryCount,pendingSensoryCount },
     whatTheyKnow:{ ...knowledge,...shared,...(open && { blindTo }),facts:timeline.items.map(m => ({ memoryId:m.memoryId,
@@ -225,7 +225,6 @@ async function mind(c: Context, q: Static<typeof mindAsk>) {
       ...(open && { location:await conservation(c,h,actorId) }) },
   };
 }
-
 
 function access(c: Context) {
   return { ...ref(c),actorId:c.params.actorId,callerPrincipal:{ ...c.viewer,branchId:c.b },veilState:c.viewer.veilPolicy };
@@ -308,8 +307,7 @@ const createClaim = obj({ ...claimFields,epistemicMode:opt(claimModeSchema) });
 const editClaim = obj({ ...claimFields,epistemicMode:opt(oneOf(["authored_stance"])) });
 const strike = obj({ ...revision,beliefChoices:opt(map(oneOf(strikeChoices))),
   cascadeEpisodeIds:opt(arr(id)),removeNoteIds:opt(arr(str())) });
-const persona = obj({ ...revision,observableIdentity:str(),privateBackstory:str(),
-  outlets:arr(obj({ name:str({ minLength:1 }),audience:oneOf(["public","company","self"]),content:str() })) });
+const persona = obj({ ...revision,...playerPersonaFields,gender:opt(characterGenderSchema) });
 const seatRead = obj(cutFields);
 
 async function saveClaim(c: Context,q: Static<typeof createClaim>) {
@@ -345,11 +343,11 @@ async function pick(c:Context,q:Static<typeof picker>) {
   if (q.blueprintTable) return recordPicker(c,h,q.blueprintTable,q);
   const requested=q.kinds?.split(",").map(k=>k.trim());
   if (requested?.some(k=>!kinds.includes(k))) invalid("Choose a supported kind.");
-  const rows=await sql`select entity_id,kind,display_name,initcap(kind) subtitle from (${visibleEntities(c,h)}) names
+  const rows=await sql`select entity_id,kind,display_name,initcap(kind) subtitle,state_json->>'gender' gender,state_json->'pronouns' legacy_pronouns from (${visibleEntities(c,h)}) names
     where entity_id>${q.cursor ?? ""} ${requested ? sql`and kind=any(${requested}::text[])` : sql``}
     ${q.q ? sql`and strpos(lower(display_name),lower(${q.q.trim()}))>0` : sql``}
     order by entity_id limit ${limit+1}`;
-  return slice(rows.map(wire),limit,row=>row.entityId,h.at,h.r,h.cut.asOfTurnSeq);
+  return slice(rows.map(entitySummary),limit,row=>row.entityId,h.at,h.r,h.cut.asOfTurnSeq);
 }
 
 function inspectorTarget(mounts:MountedDeclarations[],kind:string) {
@@ -385,7 +383,7 @@ async function inspector(c:Context,q:Static<typeof seatRead>) {
     return names.has(id) ? [{type:r.type,entityId:id,displayName:names.get(id),
       ...(r.type==="holds_office_in" && {officeTitle:r.attributes.officeTitle,authorityGrants:r.attributes.authorityGrants})}] : [];
   });
-  return {entityId,displayName:row.display_name,kind:row.kind,...clocks(h),inspectorTarget:inspectorTarget(mounts,row.kind),
+  return {entityId,displayName:row.display_name,kind:row.kind,...row.kind==="person" && {gender:hydrateEntity(row.state_json).gender},...clocks(h),inspectorTarget:inspectorTarget(mounts,row.kind),
     location:names.has(row.place_id) ? {entityId:row.place_id,displayName:names.get(row.place_id)} : null,
     ownership:edges.filter(e=>e.type!=="holds_office_in"),roles:edges.filter(e=>e.type==="holds_office_in"),
     perceivedStance:beliefs?.items.filter(b=>b.claimFacet!=="custody").map(b=>({claimFacet:b.claimFacet,stance:b.stance,claimMd:b.claimMd})),
@@ -542,7 +540,7 @@ async function atlas(c:Context,q:Static<typeof ask>|Static<typeof atlasPage>) {
   const project=(row:typeof rows[number])=>{
     const count=row.entity_id===root ? limit : previewLimit;
     const here=row.contents.slice(0,count) as {kind:string;entityId:string}[];
-    return {...row.state_json,kind:"place",entityId:row.entity_id,placeId:row.entity_id,
+    return {...row.state_json && hydrateEntity(row.state_json),kind:"place",entityId:row.entity_id,placeId:row.entity_id,
       canonicalName:row.display_name,displayName:row.display_name,standing:row.standing,placeType:row.place_type,
       parentPlaceId:row.parents[0] ?? null,parentPlaceIds:row.parents,parentName:row.parent_name,
       place:{...row.state_json?.place,level:row.place_type,parentPlaceIds:row.parents},occupantCount:row.occupant_count,
@@ -666,19 +664,26 @@ export const graph: Route[] = [
   route("GET",cast,"play",castAsk,castPage),
   route("GET",actor+"/mind","play",mindAsk,mind),
   route("GET",actor+"/settings","owner",seatRead,readSeat),
-  route("GET",actor+"/persona","mind",seatRead,async (c,q)=>(await readSeat(c,q)).playerPersona ?? missing()),
-  route("PUT",actor+"/persona","mind",persona,(c,q)=>change(c,q,async (tx,stateSeq,realityId)=>{
-    const key = access(c);
-    const person=await readState(tx,await readCut(tx,{...ref(c),realityId}),key.actorId);
-    if (person?.kind!=="person") missing();
-    const prior=await storedSeat(tx,key);
-    const permission = c.viewer.seatId ? { callerSeatId:key.actorId } : author(c);
-    const { observableIdentity,privateBackstory,outlets } = q;
-    const next = await upsertSeatConfig(tx,{ ...key,...permission,stateSeq,realityId,literaryTurnSeq:null,
-      ...(!prior && initialSeat(person)),
-      playerPersona:{ observableIdentity,privateBackstory,outlets } });
-    return next.playerPersona!;
-  })),
+  route("GET",actor+"/persona","mind",seatRead,async (c,q)=>{
+    const h=await head(c,q),key=access(c);
+    const seat=await getSeatConfig(c.sql,{...key,asOfStateSeq:h.at,realityId:h.r});
+    const gender=await readCharacterGender(c.sql,h.cut,key.actorId) ?? missing();
+    return {observableIdentity:"",privateBackstory:"",outlets:[],...seat?.playerPersona,gender,asOfStateSeq:h.at};
+  }),
+  route("PUT",actor+"/persona","mind",persona,async (c,q)=>{
+    const request=await write(c,q),key=access(c),{observableIdentity,privateBackstory,outlets,gender}=q;
+    return atomic(c.sql,async tx=>{
+      const person=await readState(tx,await readCut(tx,request),key.actorId);
+      if (person?.kind!=="person") missing();
+      const {headSeq}=gender!==undefined && gender!==person.gender ?
+        await upsertEntity(tx,{...request,entity:{...person,gender}}) : await advance(tx,request);
+      const permission=c.viewer.seatId ? {callerSeatId:key.actorId} : author(c);
+      const next=await upsertSeatConfig(tx,{...key,...permission,stateSeq:headSeq,realityId:request.realityId,literaryTurnSeq:null,
+        ...(!await storedSeat(tx,key) && initialSeat(person)),playerPersona:{observableIdentity,privateBackstory,outlets}});
+      c.signal.throwIfAborted();
+      return {...next.playerPersona,gender:gender ?? person.gender,headSeq};
+    });
+  }),
   route("GET",actor+"/beliefs","mind",obj({ ...page,subjectKind:opt(beliefSubjectKindSchema),subjectId:opt(id),
     claimFacet:opt(id),q:opt(str({maxLength:512})),sharedWikiCursor:page.cursor }),async (c,q)=>{
     const h = await head(c,q);

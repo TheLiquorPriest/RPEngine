@@ -3,7 +3,7 @@ import type { TransactionSql } from "postgres";
 import { kernelValidators, type NativeCanonActivation, type CanonActivationRule } from "../types";
 import { branchTables, pruneSearchVectors } from "../ddl/registry";
 import { flightLog } from "../log";
-import { atomic, branch, json, realityAt, effective, lineage, readCut, type Cut, type EntityState, type Database, type BranchHeader } from "./read";
+import { atomic, branch, json, realityAt, effective, hydrateEntity, lineage, readCut, type Cut, type EntityState, type Database, type BranchHeader } from "./read";
 import { advance, commitKernelMutation, HeadSeqConflictError, lockBranch, type WriteRequest } from "./write";
 import { checkProtectedUnknowns, ProtectedUnknownLockedError } from "../entities/locks";
 
@@ -98,7 +98,13 @@ async function referenced(tx:TransactionSql,q:Discoveries,parent:Cut,child:Cut) 
       const key=match[1].trim();
       if (!/^(?:entity|relation|wiki):/.test(key)) wiki.add(key);
     }
-    for (const match of value.matchAll(/\{\{\s*(?:entity|name|place|pronoun)\s*\(\s*["']([^"']+)["']/gu)) entities.add(match[1]);
+    for (const match of value.matchAll(/\{\{\s*(?:entity|name|place)\s*\(\s*["']([^"']+)["']/gu)) entities.add(match[1]);
+    // Character paths and pronoun calls can name a discovery without a separate entityId.
+    // The self and POV lenses resolve at reading time.
+    const character=(ref:string)=>{ if (ref!=="self" && ref!=="pov") entities.add(ref); };
+    for (const match of value.matchAll(/\{\{\s*([A-Za-z_][\w-]*)\.(?:gender|pronouns)\b/gu)) character(match[1]);
+    for (const match of value.matchAll(/\{\{\s*pronoun\s*\(\s*(?:entity\s*=\s*)?(?:["']([^"']+)["']|([\w@:.-]+))\s*,/gu))
+      character(match[1] ?? match[2]);
   }
   visit(q.layer1Truths);
   visit(q.layer4Horizons);
@@ -120,7 +126,7 @@ async function referenced(tx:TransactionSql,q:Discoveries,parent:Cut,child:Cut) 
       where entity_id=any(${selected}::text[]) and not deleted limit ${selected.length}` : [];
     for (const id of ids) seen.add(id);
     for (const row of rows) {
-      const e=row.state_json as EntityState;
+      const e=hydrateEntity(row.state_json);
       visit(e);
       known.add(e.entityId);
       promoted.push(e);

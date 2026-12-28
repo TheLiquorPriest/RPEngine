@@ -19,6 +19,20 @@ export type CrossRealityPortalKind = Static<typeof crossRealityPortalKindSchema>
 export const entityKindSchema = oneOf(["person", "place", "item", "container", "vehicle", "collective",
   "parcel", "phenomenon"]);
 export type EntityKind = Static<typeof entityKindSchema>;
+export const characterGenderSchema = oneOf(["male", "female"]);
+export type CharacterGender = "male" | "female";
+export function derivePronouns(gender: CharacterGender): { subj: string; obj: string; poss: string; refl: string } {
+  return gender === "female" ? { subj: "she", obj: "her", poss: "her", refl: "herself" }
+    : { subj: "he", obj: "him", poss: "his", refl: "himself" };
+}
+export function normalizeCharacterGender(rawGender?: unknown, legacyPronouns?: unknown): CharacterGender {
+  if (typeof rawGender === "string" && rawGender.trim().toLowerCase() === "female") return "female";
+  if (legacyPronouns && typeof legacyPronouns === "object") {
+    const { subj, obj } = legacyPronouns as { subj?: unknown; obj?: unknown };
+    if ([subj, obj].some(v => typeof v === "string" && /^(?:she|her)$/i.test(v))) return "female";
+  }
+  return "male";
+}
 export const entityStandingSchema = oneOf(["provisional", "established", "canon", "retired"]);
 export type EntityStanding = Static<typeof entityStandingSchema>;
 export const sensoryClaritySchema = oneOf(["clear", "muffled", "visual_only", "indistinct", "inaudible"]);
@@ -185,8 +199,9 @@ export const castBeliefRevisionSchema = obj({
   warpedFromBeliefRevId: opt(uuid), contradictsRefs: ids, divergenceNote: opt(str()), deleted: bool(),
 });
 export type CastBeliefRevision = Immutable<Static<typeof castBeliefRevisionSchema>>;
-export const playerPersonaSchema = obj({ observableIdentity: str(), privateBackstory: str(),
-  outlets: arr(obj({ name, audience: oneOf(["public", "company", "self"]), content: str() })) });
+export const playerPersonaFields = { observableIdentity: str(), privateBackstory: str(),
+  outlets: arr(obj({ name, audience: oneOf(["public", "company", "self"]), content: str() })) };
+export const playerPersonaSchema = obj(playerPersonaFields);
 export type PlayerPersona = Immutable<Static<typeof playerPersonaSchema>>;
 
 export const wikiEpistemicTierSchema = oneOf(["objective_truth", "meta_secret", "shared_belief", "character_perspective"]);
@@ -334,7 +349,7 @@ export interface KernelEntity {
   readonly canonicalName: string;
   readonly humanHandle?: string;
   readonly aliases: readonly EraAlias[];
-  readonly pronouns: { subj: string; obj: string; poss: string; refl: string };
+  readonly gender?: CharacterGender;
   readonly speakerColor?: string;
   readonly voiceStyleTag?: string;
   readonly standing: EntityStanding;
@@ -347,7 +362,7 @@ export interface KernelEntity {
 }
 export const kernelEntitySchema: Schema<KernelEntity> = obj({
   entityId: str(), kind: entityKindSchema, canonicalName: str(), humanHandle: opt(str()),
-  aliases: arr(eraAliasSchema), pronouns: obj({ subj: str(), obj: str(), poss: str(), refl: str() }),
+  aliases: arr(eraAliasSchema), gender: opt(characterGenderSchema),
   speakerColor: opt(str()), voiceStyleTag: opt(str()), standing: entityStandingSchema,
   collectiveMeta: opt(collectiveMetaSchema), isPublicBaseline: opt(bool()), createdAtStateSeq: opt(seq),
   originBlueprintId: opt(str()), aliveOrIntact: bool(), createdAtTurnSeq: seq,
@@ -709,6 +724,7 @@ export const kernelValidators = {
   beliefEpistemicMode: compile(beliefEpistemicModeSchema),
   castBeliefRevision: compile(castBeliefRevisionSchema),
   playerPersona: compile(playerPersonaSchema),
+  characterGender: compile(characterGenderSchema),
   wikiEpistemicTier: compile(wikiEpistemicTierSchema),
   retconFence: compile(retconFenceSchema),
   tier3SharedBeliefScope: compile(tier3SharedBeliefScopeSchema),

@@ -2,7 +2,8 @@
 // with the authenticated perspective on every read, image and Blueprint invocation.
 import { MyWorldQuickDock } from "./MyWorldQuickDock";
 import { useState } from "preact/hooks";
-import type { KeysetPageReply } from "../../kernel/types";
+import type { CharacterGender, KeysetPageReply } from "../../kernel/types";
+import { GenderChoice } from "../components/Gender";
 import type { Args } from "../../blueprints/viewspec";
 import { Dialog, ViewSpecRenderer, type Receipt, type ViewHost } from "../components";
 import type { ChangeReceipt } from "../workshop/client";
@@ -28,7 +29,7 @@ interface Props {
   embedded?:boolean;
   info?:SceneInfo;
   openClient?:PlayClient;
-  createCharacter?(name:string):Promise<void>;
+  createCharacter?:PlayPostureProps["createCharacter"];
   focalizer?:string;
   focus?(id:string):void;
   outline?:string[];
@@ -218,6 +219,7 @@ function Panels(props: Props) {
 
 function CharacterLauncher(props:Props) {
   const [creating,show]=useState(false),[name,edit]=useState("");
+  const [gender,choose]=useState<CharacterGender>("male");
   const action=useAction();
   return <section class="stack">
     <h3>Who will you play?</h3>
@@ -230,9 +232,10 @@ function CharacterLauncher(props:Props) {
     {creating && <Dialog title="Create Your Character" close={()=>show(false)} busy={action.busy}>
       <form class="stack" onSubmit={e=>{
         e.preventDefault();
-        if (name.trim() && props.createCharacter) void action.run(()=>props.createCharacter!(name.trim()));
+        if (name.trim() && props.createCharacter) void action.run(()=>props.createCharacter!(name.trim(),gender));
       }}>
-        <label>Character name<input required value={name} onInput={e=>edit(e.currentTarget.value)}/></label>
+        <label>Character name<input required disabled={action.busy} value={name} onInput={e=>edit(e.currentTarget.value)}/></label>
+        <GenderChoice value={gender} change={choose} disabled={action.busy}/>
         <button disabled={action.busy || !name.trim()}>Create character</button>
         {action.error && <p role="alert">{explain(action.error)}</p>}
       </form>
