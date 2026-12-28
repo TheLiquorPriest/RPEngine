@@ -147,7 +147,8 @@ async function restorePointers(tx: TransactionSql, cut: Cut, x:Excision) {
   const {undo,headSeq}=x;
   const { worldId,branchId } = cut;
   await rebuildLocations(tx,{...cut,seq:headSeq},undo);
-  await projectBlueprintHeads(tx,cut,{archivedBranch:undo});
+  // The archive starts at the cut, but a surviving steward revision can be newer.
+  await projectBlueprintHeads(tx,{...cut,seq:headSeq},{archivedBranch:undo,archivedAfterSeq:cut.seq});
   // Only archived keys lost a pointer. Keep a later steward pointer
   // intact, and let an inherited key fall through to the frozen lineage.
   await tx`insert into rpe_v5.rpe_diegetic_artifact_head_ptr
@@ -186,7 +187,8 @@ export async function archiveFromTurn(tx:TransactionSql,ref:Rewind) {
     const window=await turnWindow(tx,ref);
     const {turnStartSeq:start,turnEndStateSeq:end}=window;
     if (!Number.isSafeInteger(start) || start<0 || start>h.headSeq || end<start) throw problem("schema_invalid");
-    const preserve=window.hasPostTurnStewardEdits && ref.preserveStewardEdits!==false;
+    // The default counts edits after the last turn. An explicit choice also covers edits between turns.
+    const preserve=ref.preserveStewardEdits ?? window.hasPostTurnStewardEdits;
     const headSeq=preserve ? h.headSeq : start,headTurnSeq=turnSeq-1,receiptId=crypto.randomUUID();
     const x:Excision={...window,turnSeq,preserve,headSeq,undo:undoBranchId,receiptId};
     const cut = await readCut(tx,{ worldId,branchId,asOfStateSeq:start,asOfTurnSeq:headTurnSeq });

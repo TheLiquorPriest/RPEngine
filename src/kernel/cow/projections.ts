@@ -155,10 +155,11 @@ export async function checkBlueprintUniqueKeys(tx: TransactionSql, c: Cut, chang
 // Rewind supplies keys from the just-archived suffix. Each lookup is one
 // descending index seek, including the last tombstone. A key with no local
 // predecessor has already lost its pointer and inherits its frozen parent.
-export async function projectBlueprintHeads(tx: TransactionSql, c: Cut, touchedKeys: { archivedBranch:string } | { revIds:string[] }) {
+export async function projectBlueprintHeads(tx: TransactionSql, c: Cut,
+  touchedKeys: { archivedBranch:string; archivedAfterSeq?:number } | { revIds:string[] }) {
   const keys = tx`SELECT DISTINCT reality_id,blueprint_id,table_id,record_id FROM rpe_v5.rpe_blueprint_record_rev
     WHERE world_id=${c.worldId} AND ${"archivedBranch" in touchedKeys
-      ? tx`branch_id=${touchedKeys.archivedBranch} AND state_seq>${c.seq}`
+      ? tx`branch_id=${touchedKeys.archivedBranch} AND state_seq>${touchedKeys.archivedAfterSeq ?? c.seq}`
       : tx`branch_id=${c.branchId} AND rev_id=ANY(${touchedKeys.revIds}::uuid[])`}`;
   const selected = tx`SELECT latest.* FROM (${keys}) k CROSS JOIN LATERAL (
     SELECT r.* FROM rpe_v5.rpe_blueprint_record_rev r

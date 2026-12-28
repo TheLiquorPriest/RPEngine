@@ -99,6 +99,7 @@ type Actor = {
 
 export class ActorWorkerPool implements AsyncDisposable {
   private readonly actors = new Map<string, Actor>();
+  private readonly idleWaiters = new Set<() => void>();
   private readonly timers = new TrackedTimerRegistry();
   private readonly shutdown = new AbortController();
   private spawned = 0;
@@ -183,6 +184,11 @@ export class ActorWorkerPool implements AsyncDisposable {
     return actor;
   }
 
+  private notifyIdle() {
+    for (const wake of this.idleWaiters) wake();
+    this.idleWaiters.clear();
+  }
+
   private stop(actor: Actor, reason?: unknown) {
     return actor.stopping ??= (async () => {
       this.transition(actor, "draining");
@@ -205,6 +211,7 @@ export class ActorWorkerPool implements AsyncDisposable {
         await actor.host.close(BACKGROUND_CONTEXT);
       } finally {
         this.actors.delete(actor.key);
+        this.notifyIdle();
         this.terminated++;
         this.transition(actor, "terminated");
       }
@@ -212,7 +219,9 @@ export class ActorWorkerPool implements AsyncDisposable {
   }
 
   private release(actor: Actor) {
-    if (--actor.activeRuns || actor.stopping) return;
+    if (--actor.activeRuns) return;
+    this.notifyIdle();
+    if (actor.stopping) return;
     if (!actor.reference || actor.rssMiB > this.options.maxRssMiB) return this.stop(actor);
     this.transition(actor, "ready");
     actor.lastIdle = performance.now();
@@ -235,8 +244,14 @@ export class ActorWorkerPool implements AsyncDisposable {
           current = existing ?? this.spawn(actorKey);
           break;
         }
-        const idle = [...this.actors.values()].filter(a => a.activeRuns === 0).sort((a, b) => a.lastIdle - b.lastIdle);
-        if (!idle.length) throw new Error("All actors busy");
+        const idle = [...this.actors.values()].filter(a => !a.stopping && a.activeRuns === 0).sort((a, b) => a.lastIdle - b.lastIdle);
+        if (!idle.length) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          this.idleWaiters.add(resolve);
+          try { await deadline.wait(promise); }
+          finally { this.idleWaiters.delete(resolve); }
+          continue;
+        }
         await deadline.wait(this.stop(idle[0]));
       }
       const actor = current;

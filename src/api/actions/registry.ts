@@ -378,7 +378,7 @@ export function projectActionsForSeat(s:Scope,routes:Route[],mounts:Awaited<Retu
   }));
   add("world_graph",graph);
   const minds=ceilings.every(r=>SEAT_EPISTEMIC_MATRIX[r].layers.includes(3));
-  if (minds && has("epistemic_query")) add("cast_mind",[
+  if ((minds || role==="Co-GM" && ceilings.every(r=>r==="Co-GM" || SEAT_EPISTEMIC_MATRIX[r].layers.includes(3))) && has("epistemic_query")) add("cast_mind",[
     tool("epistemic_query",obj({factOrReceiptId:id,mode:opt(oneOf(["who_knows","earshot_of","witness_divergence","rumor_path"]))}),
       c,async(c,{factOrReceiptId:key,mode})=>{
     const h=await head(c,{asOfStateSeq});

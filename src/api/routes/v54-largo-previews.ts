@@ -11,8 +11,8 @@ import { artifactAt } from "../../kernel/artifacts";
 import { lockRevisions } from "../../kernel/entities/locks";
 import { listPromises } from "../../kernel/promises";
 import { getPlaceFloorPlan } from "../../kernel/spatial";
-import type { Pose } from "../../kernel/types";
-import { effective, lineage as slices } from "../../kernel/cow/read";
+import type { CharacterGender, Pose } from "../../kernel/types";
+import { effective, lineage as slices, storedCharacterGender } from "../../kernel/cow/read";
 import { readPrivateDeskDoc } from "../../minds/desk";
 import { listPendingSensoryReceipts, sensoryDescription } from "../../minds/membrane";
 import { renderCastStakes } from "../../minds/salience";
@@ -34,7 +34,6 @@ import { applyContinuity, readRetconFences } from "../../wiki/compiler/fences";
 import { inEnabledCollection, shelf } from "../../wiki/modules";
 import { lineage as wikiLineage, viewer, type WikiScope } from "../../wiki/search/scope";
 import { castInline, inlineMembraneKeys } from "../actions/projection";
-import { normalizeGender } from "../actions/stewardship";
 import { list as connections } from "../acp/connections";
 import { turnsFor } from "../server/active-turns";
 import { defaultSavedModel } from "../server/history";
@@ -243,20 +242,22 @@ function identity(name:string,seat:Awaited<ReturnType<typeof storedSeat>>) {
 async function scenePeople(c:Context,h:Head,placeId?:string,present?:string[]) {
   const {sql}=c;
   if (!placeId && !present?.length) return [];
-  const rows=await sql`select entity_id,canonical_name,state_json from (${effective(sql,h.cut,present ? false : {kind:"person"})}) p
+  const rows=await sql`select entity_id,canonical_name,kind,state_json->>'gender' gender,state_json->'pronouns' legacy
+    from (${effective(sql,h.cut,present ? false : {kind:"person"})}) p
     where not deleted and standing<>'retired' and ${present ? sql`entity_id=any(${present}::text[])` :
       sql`place_id=${placeId!} and state_json->>'presence' is distinct from 'away'`}
     order by entity_id limit 201`;
   if (rows.length>200) invalid("Select a smaller group for this scene.");
   if (present && rows.length!==new Set(present).size) missing();
-  return rows.map(p=>({id:String(p.entity_id),name:String(p.canonical_name),gender:normalizeGender(p.state_json)}));
+  return rows.map(p=>({id:String(p.entity_id),name:String(p.canonical_name),
+    gender:p.kind==="person" ? storedCharacterGender(p.gender,p.legacy) : undefined}));
 }
 
 const dropReasons={inline_budget:"Token budget reached",outlet_only:"Available through another entry",
   inclusion_group:"Another entry was selected for this group",cooldown:"Waiting for the next eligible turn",
   probability:"Not selected for this scene"};
 
-async function compilePreview(c:Context,h:Head,q:Scene,role:keyof typeof roles,person?:Participant,
+async function compilePreview(c:Context,h:Head,q:Scene,role:keyof typeof roles,person?:Participant & {gender:CharacterGender},
   scene?:Awaited<ReturnType<typeof scenePeople>>) {
   c.signal.throwIfAborted();
   const {sql}=c,actorId=person?.entityId,seatId=actorId ? "character:"+actorId : role;
@@ -324,12 +325,14 @@ async function compilePreview(c:Context,h:Head,q:Scene,role:keyof typeof roles,p
   const guidanceFragments=fragments.zoned(cast ? seatId : role).map(f=>cast ? {...f,content:castText(f.content)} : f).filter(f=>f.content);
   const digests=history.digests.map(d=>applyContinuity(d,fences));
   const verbatimTail=history.tail.map(b=>({...b,text:applyContinuity(b.text,fences)}));
+  const ownGender=person?.gender;
+  const personas=person?.persona ? [{seatId:person.entityId,...person.persona,gender:ownGender}] : [];
   const prompt=compileSeatPrompt({role,seatId:actorId,roleGuidance,arrival,castStakes,boundaries,publicWorld:world,
     showrunnerNotes,studio,closingCraftReminder,guidanceFragments,
     toolSchemas:cast ? tools.filter(t=>!t.includes(".")).map(castText).filter(Boolean) : [guidance.toolSchema],
-    personas:person?.persona ? [{seatId:person.entityId,...person.persona}] : [],
-    identity:person ? identity(person.canonicalName,self) : {world,writing,simulation},competence:self?.competenceEnvelope,
-    sceneFrame:JSON.stringify({placeId,realityId:h.r,present:present.map(({id,name})=>({id,name}))}),topology:placeId ?? "",
+    personas,identity:person ? identity([person.canonicalName,ownGender].filter(Boolean).join(" · "),self) : {world,writing,simulation},
+    competence:self?.competenceEnvelope,
+    sceneFrame:JSON.stringify({placeId,realityId:h.r,present:present.map(({id,name,gender})=>({id,name,gender}))}),topology:placeId ?? "",
     wiki:articles.flatMap((a,i)=>a.trigger==="retcon_fence" ? [] : [{id:a.slug,promptSlot:a.promptSlot,
       content:cast ? a.markdown : applyContinuity(delivery.entries[i].text,fences)}]),
     retconFences:fences,availableOnRequest:tools.includes("canon_read") ? available : [],digests,verbatimTail,
@@ -361,10 +364,11 @@ export async function wakingContextPreview(c:Context,q:Scene) {
   inspect(c,q);
   const started=performance.now(),actorId=c.params.actorId,h=await head(c,q);
   const [people,actors]=await Promise.all([roster(c.sql,ref(c),[],[actorId],h.at),scenePeople(c,h,undefined,[actorId])]);
-  const person=one(people),{common,character}=await compilePreview(c,h,q,person.role,person);
+  const person=one(people),gender=one(actors).gender ?? missing();
+  const {common,character}=await compilePreview(c,h,q,person.role,{...person,gender});
   c.owner?.flightLog?.info({...ref(c),area:"turn",event:"waking-context-preview",message:"Compiled a waking context.",
     durationMs:performance.now()-started,data:{tokens:common.totalTokens}});
-  return {actorId,gender:one(actors).gender,...common,...character};
+  return {actorId,gender,...common,...character};
 }
 
 async function companyPreview(c:Context,q:Scene) {
@@ -414,10 +418,13 @@ async function sensoryPreview(c:Context,q:Static<typeof sensoryAsk>) {
     c.signal.throwIfAborted();
     const person={actorId,displayName,placeId:room};
     if (actorId===q.speakerActorId) return {...person,clarity:"clear",reason:"This is the speaker."};
-    const outside=volume==="whisper" && !knot.has(actorId);
-    if (!field) return {...person,clarity:outside ? "muffled" : "clear",
-      reason:outside ? "Nearby, but outside the whispered conversation." : "Sharing the same space."};
     if (privateOnly) return {...person,clarity:"unaware",reason:"There is no outward speech or action."};
+    const outside=volume==="whisper" && !knot.has(actorId);
+    if (!field) {
+      if (volume==="silent_action") return {...person,clarity:"visual_only",reason:"Visible in the same space."};
+      return {...person,clarity:outside ? "muffled" : "clear",
+        reason:outside ? "Nearby, but outside the whispered conversation." : "Sharing the same space."};
+    }
     const readings=routes!.filter(r=>r.placeId===room).map(r=>field.solve(pose ?? {placeId:room!,realityId:h.r},r.portals));
     const visible=readings.some(r=>r.lineOfSight);
     const best=readings.sort((a,b)=>(b.effectiveDb ?? -Infinity)-(a.effectiveDb ?? -Infinity))[0];
@@ -559,10 +566,11 @@ async function preflight(c:Context,q:Static<typeof preflightAsk>) {
     c.signal.throwIfAborted();
     const actorId=person.entityId,started=performance.now();
     const displayName=people.find(p=>p.actorId===actorId)!.displayName;
+    const gender=scene.find(p=>p.id===actorId)?.gender ?? missing();
     let membraneClean=false,wakingTokens=0;
     try {
       const {common,character}=await compilePreview(c,h,{placeId:activePlaceId ?? undefined,sampleText:parsed.diegeticText},
-        person.role,person,scene);
+        person.role,{...person,gender},scene);
       wakingTokens=common.totalTokens;
       membraneClean=Object.values(character.membraneAudit).every(hits=>!hits.length);
       if (!membraneClean) blockers.push(displayName+" has private material in their waking context.");
@@ -576,7 +584,7 @@ async function preflight(c:Context,q:Static<typeof preflightAsk>) {
     }
     const wakingContextMs=performance.now()-started;
     if (wakingContextMs>=100) warnings.push(displayName+" took at least 100 ms to prepare.");
-    return {actorId,displayName,gender:scene.find(p=>p.id===actorId)!.gender,seatTier:person.tier ?? "extra",
+    return {actorId,displayName,gender,seatTier:person.tier ?? "extra",
       ensembleGroupId:person.ensembleGroupId ?? undefined,castLineTrusted:!!person.castLineTrusted,
       portrayalEligibility:eligibility(person),wakingContextMs,wakingTokens,membraneClean};
   };

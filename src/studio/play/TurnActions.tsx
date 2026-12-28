@@ -130,13 +130,16 @@ function StewardChoice({ seq, checked, change, busy, count }: {
 }) {
   const help = useId();
   return <div class="stack">
-    <label><input type="checkbox" checked={checked} disabled={busy} aria-describedby={help}
-      style={{ minHeight: 44, minWidth: 44 }} onChange={e=>change(e.currentTarget.checked)}/>
-      <span>Keep world &amp; World Book edits made after Turn {seq}</span></label>
+    <label class="row" style={{ minHeight: 44, alignItems: "center", flexWrap: "nowrap" }}>
+      <input type="checkbox" checked={checked} disabled={busy} aria-describedby={help}
+        style={{ width: 18, height: 18, minWidth: 0, minHeight: 0, padding: 0, flexShrink: 0 }}
+        onChange={e=>change(e.currentTarget.checked)}/>
+      <span>Keep world &amp; World Book edits made after Turn {seq}</span>
+    </label>
     <div class="stack" id={help} aria-live="polite">
       {count != null && count > 0 && <small>{count} {count === 1 ? "edit" : "edits"} after this turn</small>}
       {checked ? <small>Removes this turn's story beats, memories, and transcript while keeping world, cast, and World Book edits you made afterward.</small> :
-        <p data-tone="warn">World, cast, and World Book edits made after Turn {seq} will also be rolled back. You can still undo this deletion.</p>}
+        <p data-tone="warn">World, cast, and World Book edits made after Turn {seq} will also be rolled back. You can still undo this change.</p>}
     </div>
   </div>;
 }

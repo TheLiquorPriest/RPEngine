@@ -241,18 +241,28 @@ export async function readWikiPerspectives(sql:Db,s:WikiScope,actorId:string,ask
     ...episode,...disclosure({retcon_disposition,retcon_fence_id},template)
   }));
   ask.signal?.throwIfAborted();
-  const subjects=page.items.filter(b=>b.subjectKind==="wiki").map(b=>b.subjectId);
-  const reality=v.omniscient && subjects.length ? await sql`with ${lineage(sql,s,v,cut.seq)},
-    docs as (${revisions(sql,s,sql`a.slug=any(${subjects}::text[])`)})
-    select slug,title,entity_id as "entityId",${visibleText(sql,v)} body from docs
-    where ${visibleDoc(sql,v)} and epistemic_tier='objective_truth' and
-      slug=any(${subjects}::text[]) order by slug limit 200` : [];
+  let reality:{slug:string;title:string;entityId:string|null;body:string}[]=[];
+  if (v.omniscient && page.items.length) {
+    const wikiSubjects=[...new Set(page.items.filter(b=>b.subjectKind==="wiki").map(b=>b.subjectId))];
+    const entitySubjects=[...new Set(page.items.filter(b=>b.subjectKind!=="wiki").map(b=>b.subjectId))];
+    const matches=sql`(a.slug=any(${wikiSubjects}::text[]) or a.entity_id=any(${entitySubjects}::text[]))`;
+    // An article can be rebound or deleted. A newer revision of the same
+    // slug still shadows a matching entity revision at this cut.
+    reality=await sql`with ${lineage(sql,s,v,cut.seq)},
+      docs as (${revisions(sql,s,sql`${matches} and not a.deleted`)})
+      select slug,title,entity_id as "entityId",${visibleText(sql,v)} body from docs a
+      where ${visibleDoc(sql,v)} and epistemic_tier='objective_truth' and ${matches}
+        and not exists (select from lineage l join rpe_v5.rpe_wiki_article newer
+          on newer.branch_id=l.branch_id and newer.state_seq<=l.cap
+          where newer.world_id=a.world_id and newer.slug=a.slug and (l.hop,newer.state_seq)>(a.hop,a.state_seq))
+      order by slug limit 200`;
+  }
   const render=reality.length ? await renderer(sql,s,v,cut.seq,reality.map(r=>r.body)) : undefined;
   ask.signal?.throwIfAborted();
   return { actorId,epistemicTier:"character_perspective" as const,asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq,
     nextCursor:page.nextCursor,items:page.items.map(b=>({...b,
       provenance:provenance.filter(p=>b.supportingEpisodeIds.includes(p.episodeId)),
-      ...(v.omniscient && {reality:reality.filter(r=>r.entityId===b.subjectId || r.slug===b.subjectId)
+      ...(v.omniscient && {reality:reality.filter(r=>b.subjectKind==="wiki" ? r.slug===b.subjectId : r.entityId===b.subjectId)
         .map(r=>({slug:r.slug,title:r.title,markdown:render!(r.slug,r.body).resolvedText}))}),
     })) };
 }

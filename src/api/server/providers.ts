@@ -86,15 +86,20 @@ async function guidanceProvider({sql,connectionUrl,supervisor,daemon,lifetime,lo
   async function push(revision:string) {
     const live=daemon();
     if (!live || lifetime.aborted) return;
-    const ctx=withAbortSignal(AbortSignal.any([lifetime,AbortSignal.timeout(5000)]),BACKGROUND_CONTEXT);
-    await Promise.all(Object.entries(live.workers.state()).map(async ([id,{status}])=>{
-      if (status!=="running" && status!=="starting") return;
-      try {
-        const ref=live.hostInstance.hold(SessionContract,{id},ctx);
-        try { await ref.invalidateGuidance({revision},ctx); }
-        finally { ref.release(); }
-      } catch (error) {
-        if (!lifetime.aborted && live.workers.state()[id]?.status==="running") log(error);
+    const ids=Object.keys(live.workers.state());
+    let next=0;
+    await Promise.all(Array.from({length:Math.min(4,ids.length)},async()=>{
+      while (!lifetime.aborted && next<ids.length) {
+        const id=ids[next++],status=live.workers.state()[id]?.status;
+        if (status!=="running" && status!=="starting") continue;
+        const ctx=withAbortSignal(AbortSignal.any([lifetime,AbortSignal.timeout(5000)]),BACKGROUND_CONTEXT);
+        try {
+          const ref=live.hostInstance.hold(SessionContract,{id},ctx);
+          try { await ref.invalidateGuidance({revision},ctx); }
+          finally { ref.release(); }
+        } catch (error) {
+          if (!lifetime.aborted && live.workers.state()[id]?.status==="running") log(error);
+        }
       }
     }));
   }
@@ -103,7 +108,8 @@ async function guidanceProvider({sql,connectionUrl,supervisor,daemon,lifetime,lo
     // delayed acknowledgement move the revision or its cache backwards.
     if (BigInt(revision)>BigInt(current)) {
       current=revision;
-      pending=push(revision).catch(log);
+      // Overlapping commits share the same four slots and reach workers in order.
+      pending=pending.then(()=>push(revision)).catch(log);
     }
     return pending;
   }
