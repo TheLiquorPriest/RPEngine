@@ -6,7 +6,7 @@ import { storedSeat } from "../../minds/tiers/seat";
 import { readState } from "../../kernel/cow/read";
 import { isInspection, povIdentities } from "../server/blueprint";
 import { denied, head, id, label, seq } from "../server/wire";
-import { roles, type Args, type Scope } from "./actions";
+import { roles, trialSeat, type Args, type Scope } from "./actions";
 import type { verbs } from "./blueprints";
 
 const hidden=new Set(["expectedHeadSeq","realityId","asActorId","blueprintId","dryRun","headSeq","asOfStateSeq",
@@ -69,18 +69,18 @@ export const castInline={
 export function inlineMembraneKeys(schema:Schema) {
   return Object.keys((schema as Args).properties ?? {}).filter(k=>hidden.has(k) || k==="actorId");
 }
-export function checkCharacterInput(args:Args) {
-  if (Object.keys(args).some(k=>hidden.has(k) && k!=="actingCharacterId")) denied();
+export function checkCharacterInput(args:Args,allowTrial=false) {
+  if (Object.keys(args).some(k=>hidden.has(k) && k!=="actingCharacterId" && !(allowTrial && k==="dryRun"))) denied();
 }
 export type Target=ReturnType<typeof verbs>[number];
 export function verbSchema(s:Scope,{v}:Target) {
   const pov=v.audience==="pov_actor",cast=!!isCast(s);
-  const author=s.role==="Author";
+  const trial=!cast && !!trialSeat(s) && !isInspection(v);
   const add={...pov && {actingAsOfficeId:id},...cast ?
-    s.role==="Ensemble" && {actingCharacterId:id} :
-    {expectedHeadSeq:seq,realityId:id,dryRun:author ? lit(true) : bool(),...pov && {asActorId:id}}};
+    {...s.role==="Ensemble" && {actingCharacterId:id},...!s.internal && !isInspection(v) && {dryRun:bool()}} :
+    {expectedHeadSeq:seq,realityId:id,dryRun:trial ? lit(true) : bool(),...pov && {asActorId:id}}};
   const bound=new Set(["actingCharacterId","actingAsOfficeId","asActorId","dryRun","expectedHeadSeq","realityId",...pov ? povIdentities : []]);
-  return project(v.inputSchema,bound,add,cast,true,author && !isInspection(v)) as Schema<Args>;
+  return project(v.inputSchema,bound,add,cast,true,trial) as Schema<Args>;
 }
 
 export async function asCharacter(s:Scope,actingCharacterId?:string) {

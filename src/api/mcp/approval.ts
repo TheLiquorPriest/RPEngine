@@ -211,7 +211,7 @@ async function resolveLocked(c:Context,tx:TransactionSql,request:RequestKey,appr
         row.disposition!=="live") denied();
       const viewer=grantViewer({world_id:g.world_id,branch_id:g.branch_id,seat_id:g.seat_id,seat_role:g.seat_role});
       s={context:{...c,viewer},principal:g.grant_id,role:g.seat_role,writePolicy:g.write_policy,client:g.label};
-      checkPolicy(s,a.args);
+      checkPolicy(s,a.args,row.action_name);
     }
     const applied:Args=await applyRequest(s,row,native).catch(error=>{
       if (error?.code==="not_found" || error?.code==="schema_invalid") conflict();

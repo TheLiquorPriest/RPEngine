@@ -22,6 +22,8 @@ export type Params = Record<string, string>;
 export type Viewer = AuthPrincipal & { sessionId?: string; grantId?: string; expiresAt?: number };
 export interface Context {
   sql: Sql;
+  /** Internal only. This connection will be rolled back even on success. */
+  rollbackOnly?: true;
   connectionUrl: string;
   readonly dataDir?: string;
   workspace?: string;
@@ -162,11 +164,21 @@ export function match(path: string, parts: string[]): Params | undefined {
 }
 export async function readInput(request: Request, url: URL, relay = false, limit = relay ? bytes : 65536, routePath = "") {
   const input: Record<string, unknown> = Object.create(null);
-  const peek=request.method==="POST" && ["/epistemics/who-knows","/live/steers","/live/hand-back","/live/offscreen/:promiseId/stop"]
+  const peek=request.method==="POST" && ["/epistemics/who-knows","/cast/:actorId/waking-context-preview",
+    "/company/:seatRole/context-preview","/live/steers","/live/hand-back","/live/offscreen/:promiseId/stop"]
     .some(suffix=>routePath===branch+suffix);
   for (const [key, value] of url.searchParams) {
     if (key in input || request.method !== "GET" && !(peek && key==="peek" && ["true","false"].includes(value))) invalid();
     if (key==="afterEventSeq" && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))) invalid();
+    if (routePath===branch+"/cast/:actorId/waking-context-preview" && key==="presentEntityIds") {
+      input[key]=value ? value.split(",") : [];
+      continue;
+    }
+    if (routePath===branch+"/cast/:actorId/waking-context-preview" && key==="worldClockMs") {
+      if (!/^-?\d+$/.test(value) || !Number.isSafeInteger(Number(value))) invalid();
+      input[key]=Number(value);
+      continue;
+    }
     input[key] = /^(limit|asOfStateSeq|asOfTurnSeq|beforeTurnSeq|afterTurnSeq|afterEventSeq|turnSeq|beatIndex|focusTurnSeq|focusBeatIndex|compareTurnSeq)$/.test(key)
       && /^\d+$/.test(value) ? Number(value) : value;
   }

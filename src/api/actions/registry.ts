@@ -6,6 +6,8 @@ import { worldWrites } from "./writes";
 import { characterView, characterWords, asCharacter, castInline, castSchema, checkCharacterInput, isCast, verbSchema } from "./projection";
 import { checkProtectedUnknowns, queryRelations } from "../../kernel/entities";
 import { recallMemories, selfRow } from "../../minds/tiers";
+import { companyPreviewRoles, companyPreviewSlug } from "../routes/v54-largo-previews";
+import { roles } from "../../pipeline/phase-a/standing";
 import { namesOf } from "../routes/world-cast-wiki";
 import { scope } from "../server/template";
 import { checkRetconFence } from "../../wiki/compiler";
@@ -20,12 +22,12 @@ import { isInspection } from "../server/blueprint";
 import { branch, bytes, conflict, denied, head, id, invalid, label, empty,
   page, ref, seq, shortId, wire, type Context, type Route } from "../server/wire";
 import { applyPlan, park, transaction, withWriteGrant } from "../mcp/approval";
-import { checkPolicy, checked, protectEffort, presentation, fields, schemaFor, usingRoute, type Args, type Scope, type Write } from "./actions";
-import { stewardship } from "./stewardship";
-import { artifacts, castWrites, readGuidance, readGuidanceSchema, guidanceLayer, layerFor, guidanceScope, guidanceWrites } from "./authoring";
+import { checkPolicy, checked, protectEffort, presentation, rolledBack, trialSeat, writeSchema, fields, schemaFor, usingRoute, type Args, type Scope, type Write } from "./actions";
+import { authorizeTrial, stewardship } from "./stewardship";
+import { artifacts, castWrites, readGuidance, readGuidanceSchema, guidanceLayer, layerFor, guidanceScope, guidanceWrites, quarantined } from "./authoring";
 import { atlasLayers, catalog, describeAsk, describePack, mountWrites, invokeAsk, invokeVerb, queryAsk, records, spatialWrites, type active, verbs } from "./blueprints";
 import { forensicAsk, forensics, liveAsk, liveTurn, turnWrites } from "./turns";
-import { collections, wikiWrites } from "./wiki";
+import { authorizeWikiTrial, collections, wikiWrites } from "./wiki";
 
 export const graphQuery=obj({...page,rootEntityIds:opt(arr(id)),types:opt(arr(id)),hops:opt(int({minimum:1}))});
 export type Action={
@@ -33,7 +35,17 @@ export type Action={
   metadata?:Args;
   run(args:Args, signal:AbortSignal):Promise<unknown>;
 };
+export const previewGroup="Simulation & Readiness Previews";
+export const previews=new Set(["turns.preview_time_skip","cast_mind.read_waking_context_preview",
+  "company.preview_seat_context","world_graph.preview_sensory_reach","artifacts.preview_delivery",
+  "cast_mind.preview_episode_strike","turns.preflight_turn"]);
 const descriptions:Record<string,string>={
+  preview_time_skip:"See which events would occur and when time would stop.",
+  preview_episode_strike:"Check which beliefs and memories would be affected by removing an episode.",
+  preview_seat_context:"See which guidance, history and World Book entries a company member would receive.",
+  preview_sensory_reach:"Check who could hear or see a proposed action.",
+  preview_delivery:"See who would receive or notice a message or exhibit.",
+  preflight_turn:"Check the scene, cast, connections and open promises before starting a turn.",
   recall:"Recall personal memories of a person, place, object or event.",
   list_entities:"Find people, places, groups and objects by name, location or container.",
   list_artifacts:"Find messages, documents and other objects you can examine.",
@@ -106,32 +118,76 @@ function access({role}: Scope) {
 // Rebuild from the current grant at approval, including the same seat ceilings.
 export function writes(s:Scope,routes:Route[]):Write[] {
   const {has,seat,story,guidance}=access(s);
-  // In-turn promises belong to the active take via promise_file. An Author
-  // never edits the ledger or an editorial record through a domain action.
-  if (s.internal && s.role==="Author") return [];
-  const manage=s.role==="Workshop Architect" || s.role==="Assistant" ||
+  const trial=!!trialSeat(s);
+  const minds=(!seat || seat.layers.includes(3)) && (s.parents ?? []).every(r=>SEAT_EPISTEMIC_MATRIX[r].layers.includes(3));
+  const expand=trial && (s.role==="Author" || s.role==="Co-GM");
+  const manage=expand || s.role==="Workshop Architect" || s.role==="Assistant" ||
     !s.internal && has("bp_invoke") && !isCast(s) && s.context.viewer.veilPolicy==="open";
   const desk=!seat || seat.desk==="all_rw" || (seat.desk==="veil_open" && s.context.viewer.veilPolicy==="open");
   const editorial=story || manage ? stewardship(routes,desk).filter(({name})=>{
     if (["cast_mind.merge_duplicate_actor","cast_mind.configure_seat","cast_mind.upsert_persona"].includes(name)) return manage;
-    return story;
+    return story || expand;
   }) : [];
-  return [
-    ...worldWrites(routes,k=>!s.role || s.role==="Assistant" || (k==="graph" ?
+  const actions=[
+    ...worldWrites(routes,k=>expand || !s.role || s.role==="Assistant" || (k==="graph" ?
       ["GM","Co-GM","Clerk","Workshop Architect"].includes(s.role) : has(k))),
     ...editorial,
-    ...wikiWrites(routes,has("wiki_edit"),has("lore_propose") || s.role==="GM"),
-    ...guidance ? guidanceWrites(routes) : [],
+    ...wikiWrites(routes,expand || has("wiki_edit"),expand || has("lore_propose") || s.role==="GM"),
+    ...guidance || expand ? guidanceWrites(routes) : [],
     ...castWrites(routes,story,desk),
-    ...manage && has("bp_invoke") && s.role!=="Author" && s.context.viewer.veilPolicy==="open" ? mountWrites(routes) : [],
-    ...story || has("pose_move") ? spatialWrites(routes,has("pose_move") || s.role==="Assistant") : [],
-    ...story && (!s.internal || s.role==="Assistant") ? turnWrites(routes) : [],
+    ...manage && has("bp_invoke") && (trial || s.role!=="Author") && s.context.viewer.veilPolicy==="open" ? mountWrites(routes) : [],
+    ...story || expand || has("pose_move") ? spatialWrites(routes,expand || has("pose_move") || s.role==="Assistant") : [],
+    ...story && !trial && (!s.internal || s.role==="Assistant") ? turnWrites(routes) : [],
   ];
+  return actions.filter(a=>minds || !a.name.startsWith("cast_mind.")).map(a=>
+    a.name.startsWith("turns.") ? a : {...a,schema:writeSchema(a.schema,trial)});
+}
+
+function previewOf(plan:Awaited<ReturnType<Write["prepare"]>>) {
+  const preview={...presentation(plan),...plan.counts!=null && {counts:plan.counts},
+    ...plan.collisionNotes?.length && {collisionNotes:plan.collisionNotes}};
+  if (Buffer.byteLength(JSON.stringify(preview))>bytes/2-1024) invalid("Submit a smaller change.");
+  return preview;
+}
+
+async function trialMutation(s:Scope,action:Write,args:Args,realityId?:string) {
+  const c=s.context;
+  const observed=await head(c,{realityId});
+  if (args.expectedHeadSeq!=null && args.expectedHeadSeq!==observed.n ||
+      s.asOfStateSeq!=null && s.asOfStateSeq!==observed.n) conflict();
+  if (action.name==="guidance.restore_quarantined") await quarantined(c,String(args.artifactId),false);
+  await authorizeTrial(c,observed,action.name,args);
+  if (action.name.startsWith("wiki.") && [s.role,...s.parents ?? []].some(r=>r && !SEAT_EPISTEMIC_MATRIX[r].layers.includes(3)))
+    await authorizeWikiTrial(c,observed,args);
+  return rolledBack(c,async ctx=>{
+    const h=await head(ctx,{realityId});
+    if (h.n!==observed.n || h.r!==observed.r) conflict();
+    const plan=await action.prepare(ctx,args,h);
+    const preview=previewOf(plan);
+    // Include receipt composition and constraints in the trial as on a direct write.
+    const result=await applyPlan(ctx,action.name,plan,h);
+    const sql=ctx.sql;
+    const hooks=await sql`select entry->>'blueprintId' as "blueprintId",entry->>'hookOrVerb' as "hookOrVerb",
+        entry#>>'{envelope,wordedSummary}' as summary
+      from rpe_v5.rpe_kernel_receipt r cross join lateral
+        jsonb_array_elements(r.after_slice->'blueprintCalls') with ordinality calls(entry,ordinal)
+      where r.world_id=${ctx.w} and r.branch_id=${ctx.b} and r.state_seq>${h.n} and r.state_seq<=${result.headSeq}
+      order by r.state_seq,r.beat_index,r.receipt_id,ordinal limit 201`;
+    if (hooks.length>200) invalid("Choose a shorter span to inspect the resulting changes.");
+    const appliedSummary=result.wordedSummary;
+    return {dryRun:true,wouldSucceed:true,headSeq:h.n,realityId:h.r,...preview,
+      ...appliedSummary && {appliedSummary},...hooks.length && {hookEffects:hooks}};
+  });
 }
 
 async function mutation(s:Scope,action:Write,args:Args):Promise<Args> {
   const {context:c,writePolicy}=s;
-  checkPolicy(s,args);
+  checkPolicy(s,args,action.name);
+  const source=action.name==="realities.create_reality" ? undefined : args.realityId ?? args.fromRealityId;
+  const {dryRun,...clean}=args;
+  if (!action.name.startsWith("turns.") && (dryRun===true || writePolicy==="draft_only"))
+    return trialMutation(s,action,clean,source as string|undefined);
+  args=clean;
   const immediate=!writePolicy || writePolicy==="allow_writes";
   if (immediate && !action.name.startsWith("turns.") && !("savepoint" in c.sql)) {
     const commit=(context:Context)=>mutation({...s,context},action,args);
@@ -146,14 +202,10 @@ async function mutation(s:Scope,action:Write,args:Args):Promise<Args> {
     }
     return result;
   }
-  const source=action.name==="realities.create_reality" ? undefined : args.realityId ?? args.fromRealityId;
   const h=await head(c,{realityId:source as string|undefined});
   if (args.expectedHeadSeq!=null && args.expectedHeadSeq!==h.n) conflict();
   const plan=await action.prepare(c,args,h);
-  if (action.name==="realities.advance_clock" && args.dryRun===true) return plan.apply();
-  const preview={...presentation(plan),counts:plan.counts,collisionNotes:plan.collisionNotes};
-  if (Buffer.byteLength(JSON.stringify(preview))>bytes/2-1024) invalid("Submit a smaller change.");
-  if (writePolicy==="draft_only" || args.dryRun===true) return {dryRun:true,headSeq:h.n,realityId:h.r,...preview};
+  const preview=previewOf(plan);
   c.signal.throwIfAborted();
   if (writePolicy==="confirm_writes") {
     const match={args,headSeq:h.n,realityId:h.r,...plan.binding && {binding:plan.binding}};
@@ -179,7 +231,7 @@ export function projectActionsForSeat(s:Scope,routes:Route[],mounts:Awaited<Retu
       const description=cast ? characterWords(action.description,title) : action.description;
       actions.set(name,{...action,name,inputSchema,title,description,async run(args,signal){
         if (!action.readOnly) protectEffort(args);
-        if (cast) checkCharacterInput(args);
+        if (cast) checkCharacterInput(args,!s.internal && domain==="bp" && !action.readOnly);
         if (!compile(inputSchema).check(args)) invalid();
         if (s.asOfStateSeq!==undefined && action.readOnly && domain!=="bp" && properties?.asOfStateSeq) {
           const turn=args.asOfTurnSeq==null ? undefined : await head(c,{asOfTurnSeq:Number(args.asOfTurnSeq)});
@@ -187,15 +239,25 @@ export function projectActionsForSeat(s:Scope,routes:Route[],mounts:Awaited<Retu
           args={...args,asOfStateSeq:Math.min(Number(args.asOfStateSeq ?? turn?.at ?? s.asOfStateSeq),s.asOfStateSeq)};
         }
         const result=await action.run(args,signal);
+        if (cast && !s.internal && domain==="bp" && args.dryRun===true && !action.readOnly) {
+          const {wordedPreview,actorDiff}=result as Args;
+          return {dryRun:true,wouldSucceed:true,wordedPreview,actorDiff};
+        }
         return cast ? characterView(result) : result;
       }});
     }
   }
+  const ceilings=[...role ? [role] : [],...s.parents ?? []];
+  const allowedTargets=companyPreviewRoles.filter(name=>{
+    const target=roles[companyPreviewSlug(name)];
+    return ceilings.every(r=>SEAT_EPISTEMIC_MATRIX[target].layers.every(layer=>SEAT_EPISTEMIC_MATRIX[r].layers.includes(layer)));
+  });
   function read(name:string,suffix:string,method="GET",param?:string,fallback?:Schema) {
     const schema=schemaFor(routes,branch+suffix,method,fallback);
-    return tool(name,param ? fields(schema,{[param]:id}) : schema,c,async(ctx,input)=>{
+    return tool(name,param ? fields(schema,{[param]:param==="seatRole" ? oneOf(allowedTargets) : id}) : schema,c,async(ctx,input)=>{
       const q={...input as Args};
       const params=param ? {[param]:String(q[param])} : {};
+      if (param==="seatRole" && !allowedTargets.some(name=>name===params.seatRole)) denied();
       if (param) delete q[param];
       return usingRoute(routes,ctx,suffix,q,method,params);
     });
@@ -209,9 +271,9 @@ export function projectActionsForSeat(s:Scope,routes:Route[],mounts:Awaited<Retu
       read("read_pov_quick_dock","/pov/quick-dock","GET",undefined,empty),
       tool("query_records",queryAsk,c,(ctx,q)=>records(s,ctx,q)),
       tool("list_atlas_layers",directory,c,async(_,q)=>atlasLayers(s,mounts,q)),
-      tool("invoke_verb",invokeAsk(role),c,(ctx,{blueprintId,verb,args,...cut})=>{
+      tool("invoke_verb",invokeAsk(s),c,(ctx,{blueprintId,verb,args,...cut})=>{
         const target=tools.find(t=>t.m.blueprintId===blueprintId && t.v.name===verb) ?? denied();
-        return invokeVerb({...s,context:ctx},target,args,cut);
+        return invokeVerb({...s,context:ctx},target,args,{...cut,dryRun:cut.dryRun===true});
       },true),
     ]);
     add("bp",tools.map(target=>{
@@ -244,7 +306,6 @@ export function projectActionsForSeat(s:Scope,routes:Route[],mounts:Awaited<Retu
       (ctx,input)=>mutation({...s,context:ctx},action,input as Args),true),description:action.description}]);
   }
   const {asOfStateSeq}=s,veiled=c.viewer.veilPolicy!=="open";
-  const ceilings=[...role ? [role] : [],...s.parents ?? []];
   const search=schemaFor(routes,branch+"/search","POST");
   const concordance:Action[]=[];
   if (has("chronicle_search")) concordance.push(tool("chronicle_search",search,c,async(ctx,q)=>{
@@ -316,7 +377,8 @@ export function projectActionsForSeat(s:Scope,routes:Route[],mounts:Awaited<Retu
     return await checkProtectedUnknowns(c.sql,{ ...ref(c),...q,asOfStateSeq:h.at,scopeTags:[...q.scopeTags ?? [],q.kind,q.placeId,q.realityId].filter((v):v is string=>!!v) });
   }));
   add("world_graph",graph);
-  if (has("epistemic_query")) add("cast_mind",[
+  const minds=ceilings.every(r=>SEAT_EPISTEMIC_MATRIX[r].layers.includes(3));
+  if (minds && has("epistemic_query")) add("cast_mind",[
     tool("epistemic_query",obj({factOrReceiptId:id,mode:opt(oneOf(["who_knows","earshot_of","witness_divergence","rumor_path"]))}),
       c,async(c,{factOrReceiptId:key,mode})=>{
     const h=await head(c,{asOfStateSeq});
@@ -346,10 +408,24 @@ export function projectActionsForSeat(s:Scope,routes:Route[],mounts:Awaited<Retu
     return artifact.length ? {sourceArtifactId:key,receiptId,witnesses,outOfEarshotActorIds} : result;
       }),
   ]);
-  if (story || role==="Keeper") add("cast_mind",[
+  if (steward && !veiled && !cast) {
+    add("turns",[read("preview_time_skip","/turns/skip-preview","POST"),read("preflight_turn","/turns/preflight","POST")]);
+    if (allowedTargets.length) add("company",[read("preview_seat_context","/company/:seatRole/context-preview","POST","seatRole")]);
+    add("world_graph",[read("preview_sensory_reach","/places/:placeId/sensory-preview","POST","placeId")]);
+    add("artifacts",[read("preview_delivery","/artifacts/preview-delivery","POST")]);
+    if (minds) {
+      const strike="/cast/:actorId/episodes/:episodeId/strike-preview";
+      add("cast_mind",[read("read_waking_context_preview","/cast/:actorId/waking-context-preview","POST","actorId"),
+        tool("preview_episode_strike",fields(schemaFor(routes,branch+strike,"POST"),{actorId:id,episodeId:id}),c,
+          (ctx,input)=>{
+            const {actorId,episodeId,...q}=input as Args;
+            return usingRoute(routes,ctx,strike,q,"POST",{actorId:String(actorId),episodeId:String(episodeId)});
+          })]);
+    }
+  }
+  if (minds && (story || role==="Keeper")) add("cast_mind",[
     read("list_cast_roster","/cast"),
     read("read_mind_dossier","/cast/:actorId/mind-dossier","GET","actorId",obj({...page,peek:opt(oneOf(["true","false"]))})),
-    read("read_waking_context_preview","/cast/:actorId/waking-context-preview","GET","actorId",obj(page)),
     read("who_knows","/epistemics/who-knows","POST",undefined,
       obj({receiptId:opt(id),artifactId:opt(id),wikiSlug:opt(id),claimId:opt(id)})),
   ]);

@@ -9,7 +9,7 @@ import { readWikiSettings } from "../../wiki/activation";
 import { checkPromiseHorizon, promiseAt } from "../routes/promises";
 import { branch, id, invalid, missing, ref, type Route, type Head, type Context } from "../server/wire";
 import { checked, change, fields, schemaFor, type Write, type Args } from "./actions";
-import { agency } from "./stewardship";
+import { agency, protectAttributes } from "./stewardship";
 import { isHumanActor } from "../../minds/merge-memory";
 
 type Read=(c:Context,h:Head,q:Args)=>Promise<unknown>;
@@ -38,8 +38,7 @@ export function worldWrites(routes:Route[],allow:(capability:string)=>boolean) {
         delete args[param];
       }
       if (name==="world_graph.upsert_entity") {
-        if (input.kind==="person" && Object.keys(input.attributes ?? {}).some(k=>
-          ["playing","pov","tier3","privateBackstory","playerPersona","competenceEnvelope"].includes(k))) agency();
+        if (input.kind==="person") protectAttributes(input.attributes);
         if (before) {
           if ((before as Args).kind!==args.kind) invalid("An existing entity cannot change kind.");
           if (input.kind==="person" && input.competence) {

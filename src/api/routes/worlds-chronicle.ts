@@ -248,7 +248,7 @@ export const worlds: Route[] = [
         conservationGroupId:options.conservationGroupId});
       return {...receipt,clockMs,paused:h.rate===0,throughClockMs:clockMs,stoppedEarly:preview.stoppedEarly};
     });
-    if (!q.dryRun) flightLog.info({...ref(c),area:"turn",event:"reality.clock_advanced",message:"Advanced reality clock",
+    if (!caller.rollbackOnly && !q.dryRun) flightLog.info({...ref(c),area:"turn",event:"reality.clock_advanced",message:"Advanced reality clock",
       data:{realityId:h.r,clockMs:result.throughClockMs,livedDeltaMs:Math.round(result.throughClockMs-h.clock)}});
     return result;
   },"actor"),

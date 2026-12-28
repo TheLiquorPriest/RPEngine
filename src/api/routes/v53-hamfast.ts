@@ -2,7 +2,7 @@
 // Reading an actor's context never opens a standing conversation or a guest.
 import { arr, bool, int, nullable, obj, opt, oneOf, str } from "@earendil-works/pi-schema";
 import { guidanceRevision } from "../../guidance/revision";
-import { resolveArtifact, shipped } from "../../guidance/artifacts";
+import { shipped } from "../../guidance/artifacts";
 import { castColorDistance } from "../../kernel/ddl/colors-v53";
 import { castRoster } from "./world-cast-wiki";
 import { effective, visibleTurn, type Cut } from "../../kernel/cow/read";
@@ -13,17 +13,13 @@ import { mergeActor } from "../../minds/merge";
 import { storedSeat } from "../../minds/tiers/seat";
 import { lineage } from "../../minds/tiers/access";
 import { actorMaterial, currentDock } from "../../pipeline/blueprints";
-import { roster } from "../../pipeline/company/workflows";
-import { materialize } from "../../pipeline/phase-a/material";
-import { roles } from "../../pipeline/phase-a/standing";
-import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
-import { auditCharacterMembrane } from "../../pipeline/zones";
+import { contextPreviewAsk, wakingContextPreview } from "./v54-largo-previews";
+import { normalizeGender } from "../actions/stewardship";
 import { batchTriage, bulkTriage } from "../../wiki/compiler/triage";
 import { branch, change, denied, empty, head, id, invalid, missing, one, page, ref, route, seq, slice, write,
   type Context, type Route } from "../server/wire";
 import { pov as initialPov } from "../server/blueprint";
 import { visibleEntities } from "./perception";
-import { castInline, inlineMembraneKeys } from "../actions/projection";
 import { effortDocument, EffortLocked } from "../actions/actions";
 
 const cast=branch+"/cast/:actorId",quarantine=branch+"/guidance/quarantine";
@@ -114,7 +110,7 @@ async function dossier(c:Context,q:{peek?:string;cursor?:string;limit?:number;kn
   if (!inspect) {
     const pov=await dossierPov(c,h.cut);
     const view={...c,viewer:{...c.viewer,veilPolicy:"down" as const,seatId:pov}};
-    const person=one(await sql`select display_name from (${visibleEntities(view,h,actorId,"person")}) p limit 1`);
+    const person=one(await sql`select display_name,state_json from (${visibleEntities(view,h,actorId,"person")}) p limit 1`);
     const limit=q.limit ?? 50;
     if (q.cursor && !uuid.test(q.cursor)) invalid("Invalid memory cursor.");
     // Shared recollections are always the viewer's wording. The subject's
@@ -126,47 +122,21 @@ async function dossier(c:Context,q:{peek?:string;cursor?:string;limit?:number;kn
           where theirs.mode in ('witnessed','overheard') and mine.source_receipt_ids && theirs.source_receipt_ids)
       order by mine.episode_id limit ${limit+1}`]);
     const edge=self?.geologicalSelf.standingGraph[actorId];
-    return {actorId,asOfStateSeq:h.at,identity:{displayName:person.display_name},
+    return {actorId,asOfStateSeq:h.at,identity:{displayName:person.display_name,gender:normalizeGender(person.state_json)},
       subjectiveRelationships:edge ? [{summary:edge.summary,affection:edge.affection,trust:edge.trust,leverage:edge.leverage}] : [],
       sharedMemories:memories.slice(0,limit).map(row=>({memoryId:row.episode_id,subjectiveText:row.summary_md})),
       nextCursor:memories.length>limit ? memories[limit-1].episode_id : null};
   }
   const [person,sheet,config]=await Promise.all([
-    sql`select canonical_name from (${effective(sql,h.cut,{kind:"person"},actorId)}) p where not deleted limit 1`,
+    sql`select canonical_name,state_json from (${effective(sql,h.cut,{kind:"person"},actorId)}) p where not deleted limit 1`,
     readFourLensMindSheet(sql,{...key,actorId,callerPrincipal:inspection(c),veilState:"open",limit:q.limit,
       cursor:q.cursor,knowledgeCursor:q.knowledgeCursor,q:q.q}),storedSeat(sql,{...key,actorId})]);
   const {privateDesk,...activeMind}=sheet.rightNow,identity=config?.geologicalSelf ?? missing();
-  return {actorId,asOfStateSeq:h.at,identity:{displayName:one(person).canonical_name,voiceFingerprint:identity.voiceFingerprint,
+  return {actorId,asOfStateSeq:h.at,identity:{displayName:one(person).canonical_name,gender:normalizeGender(one(person).state_json),voiceFingerprint:identity.voiceFingerprint,
       persona:config?.playerPersona,speakerColor:config?.speakerColorOklch,presence:sheet.inTheWorld},
     geologicalSelf:identity,competenceEnvelope:config!.competenceEnvelope,tier1:config!.workingSlots,livedElapsedMs:config!.livedElapsedMs,
     activeMind,subjectiveRelationships:identity.standingGraph,knowledge:sheet.whatTheyKnow,
     livedMemories:{...sheet.whatTheyRemember,privateDesk}};
-}
-
-async function preview(c:Context,q:{peek?:string}) {
-  if (!full(c,q.peek)) denied();
-  const {cut}=await head(c,{}),actorId=c.params.actorId;
-  const person=one(await roster(c.sql,ref(c),[],[actorId],cut.seq)),role=person.role;
-  const guidance=async(path:string)=>{
-    const base=await shipped(c.owner!.providers.workspace,path);
-    const part=await resolveArtifact(c.sql,c.w,cut,path,base);
-    if (!part || part.off) missing();
-    return part.content;
-  };
-  const spec=Bun.YAML.parse(await guidance(".agents/"+role+"/tools.yml")) as {tools:string[]};
-  const allowed=SEAT_EPISTEMIC_MATRIX[roles[role]].tools;
-  const tools=spec.tools.filter(t=>t!=="bp_invoke" && t!=="write_reply" && allowed.includes(t) && (role!=="understudy" || person.mode!=="off" &&
-    (person.mode!=="mind" || ["canon_read","recall","desk_read","cast_objection"].includes(t))));
-  const {prompt,castStakes,arrival}=await materialize(c.sql,{...ref(c),guidance},"character:"+actorId,role,"",false,
-    tools,JSON.stringify({...spec,tools}),undefined,person,person.placeId);
-  const zones=Object.fromEntries(prompt.breakdown.map(z=>["z"+z.zone,{tokens:z.estimatedTokens,
-    percentage:prompt.totalEstimatedTokens ? 100*z.estimatedTokens/prompt.totalEstimatedTokens : 0}]));
-  const blocks=[...prompt.systemBlocks.filter(b=>b.zone<2),...prompt.workingSetBlocks,...prompt.volatileBlocks];
-  const inline=Object.entries(castInline).filter(([name])=>tools.includes(name));
-  const membraneAudit=auditCharacterMembrane([...blocks.map(b=>b.text),JSON.stringify(Object.fromEntries(inline))].join("\n"));
-  // The prose vocabulary alone does not include every host-only key.
-  membraneAudit.fourthWallHits=[...new Set([...membraneAudit.fourthWallHits,...inline.flatMap(([,schema])=>inlineMembraneKeys(schema))])];
-  return {actorId,zones,totalTokens:prompt.totalEstimatedTokens,sections:{"cast-stakes":castStakes,"z3.beat.0":arrival},membraneAudit};
 }
 
 async function whoKnows(c:Context,q:{peek?:string;receiptId?:string;artifactId?:string;wikiSlug?:string;claimId?:string;
@@ -304,7 +274,8 @@ export const hamfastRoutes:Route[]=[
   route("GET",branch+"/pov/quick-dock","play",empty,quickDock),
   route("GET",cast+"/mind-dossier","play",obj({...paging,peek,knowledgeCursor:page.cursor,q:opt(str()),
     asOfStateSeq:page.asOfStateSeq,asOfTurnSeq:page.asOfTurnSeq}),dossier),
-  route("GET",cast+"/waking-context-preview","owner_any_veil",obj({peek}),preview),
+  route("GET",cast+"/waking-context-preview","owner_any_veil",contextPreviewAsk,wakingContextPreview),
+  route("POST",cast+"/waking-context-preview","owner_any_veil",contextPreviewAsk,wakingContextPreview,"main"),
   route("POST",branch+"/epistemics/who-knows","owner_any_veil",
     obj({...paging,peek,receiptId:opt(id),artifactId:opt(id),wikiSlug:opt(str()),claimId:opt(id)}),whoKnows,"main"),
   route("POST",branch+"/wiki/collections/:collectionId/bulk-triage","owner_any_veil",

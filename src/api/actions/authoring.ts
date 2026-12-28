@@ -33,6 +33,21 @@ export async function readGuidance(c:Context,{layer,includeLayers,...q}:Static<t
   return includeLayers ? readScopedLayers(c,ask) : readScopedFile(c,ask,true);
 }
 
+// A restore resolves its protected path and content indirectly. Check them
+// before a trial, then verify them again while holding the artifact lock.
+export async function quarantined(c:Context,artifactId:string,lock:boolean) {
+  const {sql}=c;
+  const [row]=await sql`select artifact_id,layer,rel_path,content,off_flag,mode,quarantine_reason,quarantined_at,
+    md5(content) revision from rpe_v5.rpe_guidance_artifact
+    where artifact_id=${artifactId} and (layer,world_id,branch_id) in
+      (('global','',''),('world',${c.w},''),('branch',${c.w},${c.b})) and not deleted limit 1 ${lock ? sql`for update` : sql``}`;
+  if (!row) missing();
+  if (effortDocument(row.rel_path)) throw new EffortLocked();
+  protectEffort([row.rel_path,row.content]);
+  if (!row.off_flag || row.quarantine_reason!=="legacy_v3_tool_override" || !safePath(row.rel_path) || !row.rel_path.endsWith(".md")) denied();
+  return row;
+}
+
 export function guidanceWrites(routes: Route[]): Write[] {
   return [{
     name:"guidance.delete_override", description:"Remove an override and inherit guidance without changing effort.",
@@ -67,14 +82,7 @@ export function guidanceWrites(routes: Route[]): Write[] {
     name:"guidance.restore_quarantined", description:"Restore archived guidance at its original layer with an explicit composition mode.",
     schema:fields(schemaFor(routes,branch+quarantine,"POST",obj({mode})),{artifactId:id,mode}),
     async prepare(c,{artifactId,...input}) {
-      const [row] = await c.sql`select artifact_id,layer,rel_path,content,off_flag,mode,quarantine_reason,quarantined_at,
-        md5(content) revision from rpe_v5.rpe_guidance_artifact
-        where artifact_id=${String(artifactId)} and (layer,world_id,branch_id) in
-          (('global','',''),('world',${c.w},''),('branch',${c.w},${c.b})) and not deleted limit 1 for update`;
-      if (!row) missing();
-      if (effortDocument(row.rel_path)) throw new EffortLocked();
-      protectEffort([row.rel_path,row.content]);
-      if (!row.off_flag || row.quarantine_reason!=="legacy_v3_tool_override" || !safePath(row.rel_path) || !row.rel_path.endsWith(".md")) denied();
+      const row=await quarantined(c,String(artifactId),true);
       const after = {mode:input.mode,content:row.content};
       const apply = checked(routes,c,branch+quarantine,input,"POST",{artifactId:String(artifactId)});
       return change("Restore "+row.rel_path+" as "+(input.mode==="append" ? "a supplement." : "a full override."),

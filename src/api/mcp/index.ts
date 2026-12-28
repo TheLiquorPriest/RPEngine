@@ -11,7 +11,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { arr, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { McpActionRegistry, McpDispatcher, createMcpHttpHandler, mcpResult, type RphDaemonHandle } from "rp-harness";
 import { flightLog } from "../../kernel/log";
-import { checkPolicy, EffortLocked, grantViewer, roles, type Args, type Scope } from "../actions/actions";
+import { checkPolicy, trialCall, protectEffort, EffortLocked, grantViewer, roles, type Args, type Scope } from "../actions/actions";
 import { characterView, isCast } from "../actions/projection";
 import { active, verbs } from "../actions/blueprints";
 import { TrackedTimerRegistry } from "../../supervisor";
@@ -97,7 +97,7 @@ export const integrations:Route[]=[
 // tools/call before the domain validator can discard a protected field.
 class Registry extends McpActionRegistry {
   forbidden=false;
-  badRequest=false;
+  faultStatus?:number;
   scope!:Scope;
   private readonly reads=new Set<string>();
   private readonly readVerbs=new Set<string>();
@@ -115,20 +115,21 @@ class Registry extends McpActionRegistry {
     if (typeof action!=="string" || !indirect && action.startsWith("rph_")) return super.callTool(...call);
     const args=(indirect ? input.arguments : input) as Args | undefined;
     const {context:c,role}=this.scope;
-    const read=this.reads.has(action) || args?.dryRun===true && (action.startsWith("bp.") || action==="blueprints.invoke_verb") || action==="blueprints.invoke_verb" &&
+    const read=this.reads.has(action) || action==="blueprints.invoke_verb" &&
       (inspections.has(String(args?.verb)) || this.readVerbs.has(String(args?.blueprintId ?? "")+":"+String(args?.verb ?? "")));
     if (this.inputSchema(action)) (c.owner?.flightLog ?? flightLog).info({
       area:"http",event:"mcp.tool.called",message:"Received a scoped MCP call.",worldId:c.w,branchId:c.b,
-      role,tool:action,data:{readOnly:read,writePolicy:this.scope.writePolicy},
+      role,tool:action,data:{readOnly:read || trialCall(action,args ?? {}) || this.scope.writePolicy==="draft_only",writePolicy:this.scope.writePolicy},
     });
     try {
+      if (!read || action==="blueprints.invoke_verb") protectEffort(args);
       if (action==="cast_mind.configure_seat" && Object.keys(args ?? {}).some(k=>/config|effort|thinking/i.test(k)))
         throw new EffortLocked();
       if (isCast(this.scope) && (action==="cast_mind.configure_seat" || args?.asActorId!=null)) denied();
-      if (!read) checkPolicy(this.scope,args ?? {});
+      if (!read) checkPolicy(this.scope,args ?? {},action);
       const result=await super.callTool(...call);
       const error=(result.structuredContent as {error?:Args} | undefined)?.error;
-      if (result.isError && error?.status===400) this.badRequest=true;
+      if (result.isError && typeof error?.status==="number") this.faultStatus=error.status;
       if (result.isError && (error?.code==="effort_locked" || error?.code==="seat_forbidden" || error?.code==="player_agency_violation")) this.forbidden=true;
       return result;
     } catch (e) {
@@ -213,8 +214,7 @@ export async function mcp(daemon:RphDaemonHandle,owner:NonNullable<Context["owne
     const registry=catalog({context:c,principal,role,writePolicy:grant?.write_policy,client:grant?.label},await active(c),routes);
     handler ??=createMcpHttpHandler(new Discovery(registry));
     const reply=await current.run(registry,()=>handler!(request,principal+"@"+b));
-    if (registry.badRequest) return new Response(reply.body,{status:400,headers:reply.headers});
-    if (registry.forbidden) return new Response(reply.body,{status:403,headers:reply.headers});
+    if (registry.forbidden || registry.faultStatus) return new Response(reply.body,{status:registry.forbidden ? 403 : registry.faultStatus,headers:reply.headers});
     const id=request.headers.get("mcp-session-id");
     if (id && request.method==="DELETE" && reply.ok) for (const s of streams) if (s.id===id) s.close();
     if (!id || reply.status!==405 || request.method!=="GET" || !request.headers.get("accept")?.includes("text/event-stream")) return reply;

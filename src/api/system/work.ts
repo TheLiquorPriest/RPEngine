@@ -134,7 +134,11 @@ export async function systemToolAccess(sql:Sql,catalog:NonNullable<Context["owne
   if (!session || session.archived || spec.name!==call.tool) denied();
   if (session.kind!=="assistant" && session.kind!=="job") return;
   const allowed = policy(spec,session.scope);
-  if (!allowed || allowed.requiresApproval && !call.approved) denied();
+  // CORE §17.5. The registry validates the actual role’s closed schema and
+  // forces rollback. Job ask-first and thread ownership still bind.
+  const unified=spec.deferred && spec.name.includes(".") || ["bp_invoke","clock_advance","wiki_edit","lore_propose"].includes(spec.name);
+  const trial=session.kind==="assistant" && unified && !spec.name.startsWith("turns.") && call.args.dryRun===true;
+  if (!allowed || allowed.requiresApproval && !call.approved && !trial) denied();
   if (call.tool==="file_write" && (typeof call.args.path!=="string" ||
     !call.args.path.startsWith("drafts/") || call.args.path.split("/").includes(".."))) denied();
   const {worldId,branchId,jobId} = session.scope;

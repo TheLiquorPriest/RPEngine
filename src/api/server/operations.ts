@@ -15,6 +15,7 @@ import { integrations } from "../mcp";
 import { finishBatch } from "../mcp/approval";
 import { blueprints } from "../routes/blueprints-upgrade";
 import { atlasCaseboardRoutes } from "../routes/atlas-caseboard";
+import { largoPreviewRoutes } from "../routes/v54-largo-previews";
 import { hamfastRoutes, branchPov } from "../routes/v53-hamfast";
 import { catalogRoute, protectEffort } from "../actions";
 import { effortDocument } from "../actions/actions";
@@ -31,7 +32,7 @@ import { graph } from "../routes/world-cast-wiki";
 import { library } from "../routes/library";
 import { ApiFault, branch, branchKey, head, invalid, key, match, missing, one, world, type Context, type Viewer, type Route } from "./wire";
 
-export const routes: Route[] = [catalogRoute(()=>routes),...hamfastRoutes,...atlasCaseboardRoutes,...skipPreviewRoutes,...promiseRoutes,...liveSettlingRoutes,...artifactRoutes,...windowsWorkspaceRoutes,...studioRoutes,...ingestionEpochRoutes,...systemOpsRoutes,...connectionsAcpRoutes,...hudRoutes,...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
+export const routes: Route[] = [catalogRoute(()=>routes),...hamfastRoutes,...largoPreviewRoutes,...atlasCaseboardRoutes,...skipPreviewRoutes,...promiseRoutes,...liveSettlingRoutes,...artifactRoutes,...windowsWorkspaceRoutes,...studioRoutes,...ingestionEpochRoutes,...systemOpsRoutes,...connectionsAcpRoutes,...hudRoutes,...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
 export type RpeV5Operation = (context: Context, input: Record<string, unknown>) => Promise<unknown>;
 export interface RpeV5ServiceHooks {
   evaluateMacros?: RpeV5Operation;

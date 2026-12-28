@@ -416,6 +416,7 @@ async function startRuntime(options:RpeV5Options) {
         if (typeof input[k]==="string" && /^\d+$/.test(input[k])) input[k]=Number(input[k]);
       authorizeRequest(viewer,reading?"play":route.access,params,input,route.path,method);
       for (const [name, value] of Object.entries(params)) {
+        if (name==="seatRole" && value==="Stage Director" && route.path.endsWith("/company/:seatRole/context-preview")) continue;
         if (name === "docPath" ? value.length > 1024 : !checkId(value)) invalid();
         if (name === "turnSeq" && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)))) invalid();
       }
@@ -438,9 +439,12 @@ async function startRuntime(options:RpeV5Options) {
       }
       const data = await execute(daemon, supervisor, providers, dataDir, services, route, params, viewer, input, req.signal, upload ? req : undefined,events);
       if (method==="DELETE" && params.grantId) inbound.revoke(params.grantId);
-      if (route.path.endsWith("/config") || route.path.endsWith("/evolve-commit"))
+      const preview=input.dryRun===true || input.testPreview===true ||
+        data && typeof data==="object" && "dryRun" in data && data.dryRun===true ||
+        method==="POST" && /\/(?:skip-preview|waking-context-preview|context-preview|sensory-preview|preview-delivery|strike-preview|preflight)$/.test(route.path);
+      if (!preview && (route.path.endsWith("/config") || route.path.endsWith("/evolve-commit")))
         inbound.changed(branchKey(params.worldId,params.branchId ?? String(input.branchId ?? "main")));
-      if (method !== "GET" && params.branchId && !turn && !stopTurn) chord.changed(branchKey(params.worldId, params.branchId));
+      if (!preview && method !== "GET" && params.branchId && !turn && !stopTurn) chord.changed(branchKey(params.worldId, params.branchId));
       if (method === "DELETE" && (parts.length === 2 || parts.length === 4 && parts[2] === "branches")) chord.disconnect(params);
       return data instanceof Response ? data : json(projectSystem(viewer,route.path,data));
     }

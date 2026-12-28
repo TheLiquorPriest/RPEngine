@@ -1,10 +1,12 @@
 // API §§12.2, 13.1–2 and CORE §§12, 15. Keep the HTTP route as the owner
 // of validation, authorization and execution plane, including during consent.
-import { compile, obj, type Schema } from "@earendil-works/pi-schema";
+import { bool, compile, lit, obj, type Schema } from "@earendil-works/pi-schema";
+import { atomic, type Database } from "../../kernel/cow/read";
+import { lockBranch } from "../../kernel/cow/write";
 import type { BlueprintAudience } from "../../blueprints";
 import { seatRoleSchema, type SeatRole } from "../../kernel/types";
 import { authorizeRequest } from "../auth";
-import { ApiFault, branch, denied, invalid, missing, shortId, type Context, type Head, type Params,
+import { ApiFault, branch, denied, ref, invalid, missing, shortId, type Context, type Head, type Params,
   type Route, type Viewer } from "../server/wire";
 
 export type Args = Record<string, unknown>;
@@ -69,15 +71,54 @@ export function protectEffort(value: unknown) {
   }
 }
 
-export function checkPolicy(s: Scope, args: Args) {
+// CORE §17.5. The same lock applies to a helper working under a trial seat.
+export const trialSeat=(s:Scope)=>s.internal && [s.role,...s.parents ?? []].some(r=>r==="Author" || r==="Co-GM");
+export const trialCall=(name:string,args:Args)=>!name.startsWith("turns.") && args.dryRun===true;
+export function writeSchema(schema:Schema,locked:boolean):Schema {
+  const {properties,required}=schema as {properties:Record<string,Schema>;required?:string[]};
+  return {...schema,properties:{...properties,dryRun:locked ? lit(true) : bool()},
+    required:[...(required ?? []).filter(k=>k!=="dryRun"),...locked ? ["dryRun"] : []]};
+}
+
+export function checkPolicy(s: Scope, args: Args, name:string) {
   protectEffort(args);
+  if (trialCall(name,args)) return;
   if (s.internal) {
-    if (s.role==="Assistant" && !s.approved && args.dryRun!==true) denied();
+    if (trialSeat(s) || s.role==="Assistant" && !s.approved) denied();
     return;
   }
   if (s.role === undefined && s.writePolicy === undefined) return; // authenticated owner bearer
   if (s.writePolicy==="allow_writes" && s.role && roles[s.role] && roles[s.role]!=="pov_actor") return;
-  if (s.writePolicy !== "draft_only" && s.writePolicy !== "confirm_writes") denied();
+  if (s.writePolicy==="draft_only" && !name.startsWith("turns.")) return;
+  if (s.writePolicy!=="confirm_writes") denied();
+}
+
+class DryRunRollback extends Error {
+  constructor(readonly result:Args) { super("Discard the completed trial"); }
+}
+
+// atomic chooses a savepoint on a leased connection. The only worker
+// needed by a trial is the isolated Blueprint guest, never a database owner.
+export async function rolledBack(c:Context,run:(trial:Context)=>Promise<Args>):Promise<Args> {
+  c.signal.throwIfAborted();
+  try {
+    return await atomic(c.sql as Database,async tx=>{
+      await lockBranch(tx,ref(c));
+      c.signal.throwIfAborted();
+      const trial:Context={...c,rollbackOnly:true,sql:tx as unknown as Context["sql"],session:undefined,
+        runSync:c.runSync ?? c.owner?.kernel.runSync.bind(c.owner.kernel),
+        embedQuery:undefined,macroBatch:undefined,workspace:c.workspace ?? c.owner?.providers.workspace,
+        owner:c.owner && {...c.owner,notifyBranch:undefined,mcp:undefined,flightLog:undefined,
+          providers:{...c.owner.providers,async invalidateGuidance() { /* Rolled back before publication. */ }}}};
+      const result=await run(trial);
+      await tx`set constraints all immediate`;
+      c.signal.throwIfAborted();
+      throw new DryRunRollback(result);
+    });
+  } catch (error) {
+    if (error instanceof DryRunRollback) return error.result;
+    throw error;
+  }
 }
 
 export function schemaFor(routes: Route[], path: string, method = "GET", fallback?: Schema) {
@@ -108,19 +149,21 @@ export function checked(routes: Route[], c: Context, path: string, args: Args = 
   return async () => {
     // A pending request executes on the branch transaction. Dispatching to
     // another pool here would both lose its savepoint and wait on its own lock.
-    if ("savepoint" in c.sql && !path.includes("/live/") && !path.includes("/turns/")) {
-      const result=await route.run({...c,params:bound},args);
-      if (!(result instanceof Response)) return result as Args;
-      if (!result.ok) invalid("The change was refused.");
-      return await result.json() as Args;
+    let result:unknown;
+    if ("savepoint" in c.sql && (c.rollbackOnly || !path.includes("/live/") && !path.includes("/turns/"))) {
+      result=await route.run({...c,params:bound},args);
+    } else {
+      const owner=c.owner ?? invalid("Open Pending External Requests in System to apply this request.");
+      const {execute}=await import("../server/operations");
+      result=await execute(owner.daemon,owner.kernel,owner.providers,owner.dataDir,{},route,bound,
+        c.viewer,args,c.signal,undefined,owner);
     }
-    const owner = c.owner ?? invalid("Open Pending External Requests in System to apply this request.");
-    const { execute } = await import("../server/operations");
-    const result = await execute(owner.daemon, owner.kernel, owner.providers, owner.dataDir, {}, route, bound,
-      c.viewer, args, c.signal, undefined, owner);
     if (!(result instanceof Response)) return result as Args;
-    const body = await result.json() as Args;
-    if (!result.ok) throw Object.assign(new Error("The change was refused."), body.error);
+    const body=await result.json() as Args;
+    if (!result.ok) {
+      const fault=body.error as ApiFault;
+      throw Object.assign(new ApiFault(fault.code,fault.message,fault.details),{status:result.status});
+    }
     return body;
   };
 }

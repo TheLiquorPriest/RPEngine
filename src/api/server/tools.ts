@@ -27,6 +27,8 @@ import { turnsFor } from "./active-turns";
 import { claimKeys } from "../../pipeline/claims";
 import { ApiFault } from "./wire";
 import { active as activeBlueprints, projectActionsForSeat, protectEffort, type Action, type Scope } from "../actions";
+import { trialCall } from "../actions/actions";
+import { agency } from "../actions/stewardship";
 import { castInline, characterWords, sessionSchema } from "../actions/projection";
 import { pov } from "./blueprint";
 import { scope } from "./template";
@@ -220,7 +222,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       if (inputSchema.properties?.[field]) inputSchema.properties[field].description=description;
     }
     const spec:HostToolSpec={name,description:doc.description,inputSchema,replay:"unsafe"};
-    if (!Object.hasOwn(castInline,name) && name!=="bp_invoke") {
+    if (!Object.hasOwn(castInline,name) && name!=="bp_invoke" && name!=="clock_advance") {
       definitions.push(spec);
       systemDefinitions.push(spec);
       continue;
@@ -233,8 +235,8 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
         if (name==="bp_invoke") continue; // Cast receive only the named, deferred verbs.
         projections[slug]={description:characterWords(doc.description,name),inputSchema:castInline[name as keyof typeof castInline]};
       } else {
-        const schema=role==="Author" && name==="bp_invoke" ?
-          {...inputSchema,properties:{...inputSchema.properties,dryRun:lit(true)}} : inputSchema;
+        const schema=(role==="Author" || role==="Co-GM") && (name==="bp_invoke" || name==="clock_advance") ?
+          {...inputSchema,properties:{...inputSchema.properties,dryRun:lit(true)},required:[...inputSchema.required ?? [],"dryRun"]} : inputSchema;
         projections[slug]={description:doc.description,inputSchema:schema};
       }
     }
@@ -381,7 +383,8 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       role==="Assistant" && name==="lore_propose" ? "wiki.propose_canon" : name;
     const projected=(s:Scope):Action=>projectActionsForSeat(s,routes,mounted).get(actionName) ?? denied();
     const action=actionName.includes(".") ? projected(actionScope) : undefined;
-    const inspecting=!!spec && isInspection(spec) || !!action?.readOnly;
+    const trial=!!action && trialCall(actionName,args);
+    const inspecting=trial || !!spec && isInspection(spec) || !!action?.readOnly;
     if (live && !systemAccess && !inspecting) {
       const keys=(...fields:string[])=>fields.flatMap(k=>typeof args[k]==="string"?[args[k]]:[]);
       const claims=claimKeys({placeIds:keys("placeId","fromPlaceId","toPlaceId"),
@@ -391,7 +394,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       if (claims.length) await live.claims?.acquire(claims);
     }
     // Reads stay pinned to the pre-turn cut. Kernels which require a mutable
-    // head share one private CoW suffix for this take, including dry runs.
+    // head share one private CoW suffix. A trial must never create that suffix.
     const writable=async():Promise<Context>=>{
       if (asOfStateSeq===undefined) return c;
       if (!live?.replayBranch || live.closed || active?.committed) denied();
@@ -401,15 +404,16 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     const consult=async(ids:string[])=>{
       if (!ids.length) return;
       const {roster,violation}=await import("../../pipeline/company/workflows");
+      const refuse=trial ? agency : violation;
       for (const seat of await roster(c.sql,ref(c),[],ids,asOfStateSeq)) {
         if (!seat.human && String(seat.mode)!=="human_only") continue;
-        if (seat.mode!=="free") violation();
+        if (seat.mode!=="free") refuse();
         const [consulted]=await c.sql`SELECT 1 FROM rpe_v5.rpe_turn_seat_context_trace t
           WHERE t.world_id=${w} AND t.branch_id=${b} AND t.literary_turn_seq=${live && active ? active.turnSeq:h.cut.asOfTurnSeq+1}
             AND t.seat_id=${"character:"+seat.entityId} AND t.take_id=coalesce(${live?.takeId ?? null},
               (SELECT take_id FROM rpe_v5.rpe_turn_seat_context_trace WHERE world_id=${w} AND branch_id=${b}
                 AND seat_id=${owner.actorId} ORDER BY literary_turn_seq DESC,state_seq DESC,beat_index DESC LIMIT 1)) LIMIT 1`;
-        if (!consulted) violation();
+        if (!consulted) refuse();
       }
     };
     const mind={ ...ref(c),asOfStateSeq,actorId,callerRole:role,callerSeatId:actorId,who:actorId };
@@ -429,14 +433,14 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       }
       if (actor && role==="Understudy" && (!self || self.understudyMode==="off" ||
           self.understudyMode==="mind" && name!=="cast_mind.recall")) denied();
-      if (live && args.dryRun!==true && (name==="world_graph.transfer_entity" || name==="blueprints.upsert_map_pin" ||
+      if (live && (name==="world_graph.transfer_entity" || name==="blueprints.upsert_map_pin" ||
           name==="realities.transit_portal" || name==="world_graph.upsert_entity" && (args.pose || args.physicalParent))) {
         await consult([args.entityId,...Array.isArray(args.actorIds) ? args.actorIds : []].filter((id):id is string=>typeof id==="string"));
       }
       const {audience,...request}=args;
       const input=bp ? request : args;
       const mutable=!action.readOnly && !(descriptor && isInspection(descriptor.v));
-      const target=mutable || asOfStateSeq!==undefined && specific ? await writable() : c;
+      const target=!trial && (mutable || asOfStateSeq!==undefined && specific) ? await writable() : c;
       try {
         return await (target===c ? action : projected({...actionScope,context:target})).run(input,signal);
       } catch (error) {

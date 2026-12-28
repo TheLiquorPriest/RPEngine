@@ -13,6 +13,13 @@ import { safePath } from "../../guidance/artifacts";
 import { ApiFault, branch, denied, id, invalid, label, missing, ref, revision, type Route, type Context, type Head } from "../server/wire";
 import { change, checked, fields, protectEffort, schemaFor, type Args, type Write } from "./actions";
 
+const genderSchema=oneOf(["male","female"]);
+export function normalizeGender(state:unknown):"male"|"female" {
+  const {gender,pronouns}=(state ?? {}) as {gender?:unknown;pronouns?:{subj?:string;obj?:string}};
+  if (gender==="male" || gender==="female") return gender;
+  return [pronouns?.subj,pronouns?.obj].some(p=>/^(she|her)$/i.test(p ?? "")) ? "female" : "male";
+}
+
 const actor=branch+"/cast/:actorId",entity=branch+"/entities/:entityId";
 export function agency():never {
   throw Object.assign(new ApiFault("player_agency_violation","A player must approve changes to their character’s agency or growth."),{status:403});
@@ -24,6 +31,30 @@ async function person(c:Context,h:Head,actorId:string) {
   const human=who.attributes?.pov===true || who.attributes?.playing==="user" ||
     await isHumanActor(c.sql,h.cut,actorId);
   return {who,seat,human};
+}
+// Reject agency violations before a trial takes the branch lock. Live
+// preparation repeats these checks against the locked revision.
+const protectedSettings=["understudyMode","castLineTrusted","spiritHardHaltTriggers","ideal","voiceFingerprint","geologicalSelf","competenceEnvelope"];
+export function protectAttributes(attributes:unknown) {
+  if (Object.keys(attributes ?? {}).some(k=>["playing","pov","tier3","privateBackstory","playerPersona","competenceEnvelope"].includes(k))) agency();
+}
+export async function authorizeTrial(c:Context,h:Head,name:string,a:Args) {
+  if (name==="cast_mind.merge_duplicate_actor" && a.sourceActorId!==a.targetActorId) {
+    const [from,to]=await Promise.all([person(c,h,String(a.sourceActorId)),person(c,h,String(a.targetActorId))]);
+    if (from.human && !to.human) agency();
+  }
+  if (name==="cast_mind.configure_seat" && protectedSettings.some(k=>k in a) ||
+      name==="cast_mind.upsert_persona" && a.voiceFingerprint!=null ||
+      name==="cast_mind.curate_mind" && ["relationships","growth","tier3"].includes(String(a.section))) {
+    if ((await person(c,h,String(a.actorId))).human) agency();
+  }
+  if (name==="world_graph.upsert_entity" && a.kind==="person") {
+    protectAttributes(a.attributes);
+    if (a.competence && a.entityId && await readState(c.sql,h.cut,String(a.entityId)) &&
+        (await person(c,h,String(a.entityId))).human) agency();
+  }
+  if (name==="world_graph.update_entity" && a.attributes &&
+      (await readState(c.sql,h.cut,String(a.entityId)))?.kind==="person") protectAttributes(a.attributes);
 }
 const pin=(h:Head)=>({expectedHeadSeq:h.n,realityId:h.r});
 
@@ -38,7 +69,7 @@ export function stewardship(routes:Route[],desk:boolean):Write[] {
     async prepare(c,{actorId,...input},h) {
       protectEffort(input);
       const params={actorId:String(actorId)}, {who,seat,human}=await person(c,h,params.actorId);
-      if (human && ["understudyMode","castLineTrusted","spiritHardHaltTriggers","ideal","voiceFingerprint","geologicalSelf","competenceEnvelope"].some(k=>k in input)) agency();
+      if (human && protectedSettings.some(k=>k in input)) agency();
       const keys=Object.keys(input).filter(k=>!Object.hasOwn(revision,k));
       if (!keys.length) invalid();
       const prior:Args={...seat,...seat?.geologicalSelf,speakerColor:seat?.speakerColorOklch ?? who.speakerColor};
@@ -47,11 +78,12 @@ export function stewardship(routes:Route[],desk:boolean):Write[] {
     },
   },{
     name:"cast_mind.upsert_persona",description:"Edit a character’s identity and voice. Private backstory belongs only to the player.",
-    schema:obj({...revision,actorId:id,observableIdentity:opt(str()),privateBackstory:opt(str()),voiceFingerprint:opt(str()),
+    schema:obj({...revision,actorId:id,gender:opt(genderSchema),observableIdentity:opt(str()),privateBackstory:opt(str()),voiceFingerprint:opt(str()),
       outlets:opt(arr(obj({name:label,audience:oneOf(["public","company","self"]),content:str()}))),playerPersona:opt(playerPersonaSchema)}),
-    async prepare(c,{actorId,observableIdentity,privateBackstory,outlets,voiceFingerprint,playerPersona},h) {
+    async prepare(c,{actorId,gender,observableIdentity,privateBackstory,outlets,voiceFingerprint,playerPersona},h) {
       const params={actorId:String(actorId)}, {who,seat,human}=await person(c,h,params.actorId);
-      if ([observableIdentity,privateBackstory,outlets,voiceFingerprint,playerPersona].every(x=>x==null)) invalid();
+      const priorGender=normalizeGender(who),update=gender==null ? {} : {gender};
+      if ([gender,observableIdentity,privateBackstory,outlets,voiceFingerprint,playerPersona].every(x=>x==null)) invalid();
       if (playerPersona && [observableIdentity,privateBackstory,outlets].some(x=>x!=null)) invalid();
       if (!human && (privateBackstory || playerPersona || (outlets as unknown[])?.length)) denied();
       if (human && voiceFingerprint!=null) agency();
@@ -59,13 +91,16 @@ export function stewardship(routes:Route[],desk:boolean):Write[] {
         const old=seat?.playerPersona;
         const next=playerPersona ?? {observableIdentity:observableIdentity ?? old?.observableIdentity ?? "",
           privateBackstory:privateBackstory ?? old?.privateBackstory ?? "",outlets:outlets ?? old?.outlets ?? []};
-        return change("Update the player persona for "+who.canonicalName+".","Player persona",old,next,
-          checked(routes,c,actor+"/persona",{...next as Args,...pin(h)},"PUT",params));
+        return change("Update the player persona for "+who.canonicalName+".","Player persona",
+          {...old,gender:priorGender},{...next as Args,gender:gender ?? priorGender},
+          checked(routes,c,actor+"/persona",{...next as Args,...update,...pin(h)},"PUT",params));
       }
-      if (observableIdentity==null && voiceFingerprint==null) invalid();
-      const prior={observableIdentity:who.attributes?.observableIdentity,voiceFingerprint:seat?.geologicalSelf.voiceFingerprint};
-      const identity=observableIdentity!=null && checked(routes,c,entity,{...pin(h),state:{observableIdentity}},"PATCH",{entityId:params.actorId});
-      return change("Update the identity of "+who.canonicalName+".","Character identity",prior,{observableIdentity,voiceFingerprint},async()=>{
+      if (observableIdentity==null && voiceFingerprint==null && gender==null) invalid();
+      const prior={gender:priorGender,observableIdentity:who.attributes?.observableIdentity,voiceFingerprint:seat?.geologicalSelf.voiceFingerprint};
+      const identity=(observableIdentity!=null || gender!=null) && checked(routes,c,entity,
+        {...pin(h),...update,...observableIdentity!=null && {state:{observableIdentity}}},"PATCH",{entityId:params.actorId});
+      return change("Update the identity of "+who.canonicalName+".","Character identity",prior,
+        {...prior,...update,...observableIdentity!=null && {observableIdentity},...voiceFingerprint!=null && {voiceFingerprint}},async()=>{
         const result=identity ? await identity() : undefined;
         if (voiceFingerprint==null) return result!;
         return checked(routes,c,settings,{...pin(h),expectedHeadSeq:result?.headSeq ?? h.n,voiceFingerprint},"PATCH",params)();
@@ -153,15 +188,16 @@ export function stewardship(routes:Route[],desk:boolean):Write[] {
     },
   },{
     name:"world_graph.update_entity",description:"Edit a world record’s name, aliases, attributes or standing.",
-    schema:obj({...revision,entityId:id,canonicalName:opt(label),aliases:opt(arr(eraAliasSchema)),
+    schema:obj({...revision,entityId:id,gender:opt(genderSchema),canonicalName:opt(label),aliases:opt(arr(eraAliasSchema)),
       attributes:opt(map(unknown())),standing:opt(entityStandingSchema),confirmProtectedUnlock:opt(bool())}),
     async prepare(c,{entityId,attributes,...input},h) {
       const id=String(entityId),old=await readState(c.sql,h.cut,id) ?? missing();
       if (old.standing==="retired") missing();
-      if (old.kind==="person" && Object.keys(attributes ?? {}).some(k=>["playing","pov","tier3","privateBackstory","playerPersona","competenceEnvelope"].includes(k))) agency();
-      if (input.standing==="retired" || attributes==null && !input.canonicalName && !input.aliases && !input.standing) invalid();
-      const before={canonicalName:old.canonicalName,aliases:old.aliases,attributes:old.attributes,standing:old.standing};
-      return change("Update "+old.canonicalName+".","World record",before,{...input,attributes},
+      if (input.gender!=null && old.kind!=="person") invalid("Only a person can have a gender.");
+      if (old.kind==="person") protectAttributes(attributes);
+      if (input.standing==="retired" || attributes==null && !input.canonicalName && !input.aliases && !input.standing && !input.gender) invalid();
+      const before={...old.kind==="person" && {gender:normalizeGender(old)},canonicalName:old.canonicalName,aliases:old.aliases,attributes:old.attributes,standing:old.standing};
+      return change("Update "+old.canonicalName+".","World record",before,{...before,...input,...attributes!=null && {attributes:{...old.attributes,...attributes as Args}}},
         checked(routes,c,entity,{...input,...pin(h),...attributes!=null && {state:attributes}},"PATCH",{entityId:id}));
     },
   },{

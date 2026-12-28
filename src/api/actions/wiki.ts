@@ -8,7 +8,7 @@ import { currentArticle, revisions } from "../../wiki/compiler/articles";
 import { lineage, requireOwner } from "../../wiki/search/scope";
 import { createCanonProposal } from "../../wiki/proposals";
 import { scope } from "../server/template";
-import { branch, conflict, head, id, invalid, missing, revision, seq, shortId, type Context, type Head, type Route } from "../server/wire";
+import { branch, conflict, denied, head, id, invalid, missing, revision, seq, shortId, type Context, type Head, type Route } from "../server/wire";
 import { atRevision, change, checked, fields, inverse, schemaFor, usingRoute, type Args, type Write } from "./actions";
 
 const articles = "/wiki/articles", article = articles + "/:slug", fence = article + "/retcon-fence";
@@ -38,6 +38,25 @@ export async function collections(routes: Route[], c: Context, q: Args) {
     return {...item, status:item.enabled ? "active":"archived", entryCount:item.entryCount ?? row?.entries ?? 0,
       activeZone2Tokens:item.enabled ? item.activeZone2Tokens ?? Number(row?.tokens ?? 0) : 0};
   })};
+}
+
+// A trial returns a preimage, even on a read-only grant. Resolve the winning
+// article before authorizing any preview that could disclose a mind.
+export async function authorizeWikiTrial(c:Context,h:Head,args:Args) {
+  const {sql}=c,s=scope(c,h);
+  const changes=[args,...(args.assignments ?? []) as Args[],...(args.bindings ?? []) as Args[]];
+  if (changes.some(a=>a.tier3Scope || a.layer===3 ||
+      ["shared_belief","character_perspective"].includes(String(a.epistemicTier ?? a.tier)))) denied();
+  const slugs=[...args.slugs as string[] ?? [],...changes.flatMap(a=>typeof a.slug==="string" ? [a.slug] : [])];
+  const books=changes.flatMap(a=>typeof a.collectionId==="string" ? [a.collectionId] : []);
+  if (!slugs.length && !books.length) return;
+  const [mind]=await sql`with ${lineage(sql,s,requireOwner(s),h.at)}, latest as
+    (${revisions(sql,s,books.length ? sql`true` : sql`a.slug=any(${slugs}::text[])`)})
+    select 1 from latest where not deleted and
+      (epistemic_tier in ('shared_belief','character_perspective') or doc->>'layer'='3')
+      and (slug=any(${slugs}::text[]) or collection_id=any(${books}::text[])
+        or legacy_trigger_facet->'memberCollectionIds' ?| ${books}::text[]) limit 1`;
+  if (mind) denied();
 }
 
 async function selection(c:Context,h:Head,slugs?:string[],books?:string[]) {
